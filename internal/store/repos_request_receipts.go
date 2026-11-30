@@ -214,3 +214,39 @@ func requestReceiptNow() float64 {
 func RequestReceiptUpdatedAt(r *RequestReceipt) time.Time {
 	return time.UnixMilli(int64(r.UpdatedAt * 1000)).UTC()
 }
+
+// CleanupRequestReceipts 删除 created_at 早于 before 的请求回执。
+//
+// 幂等窗口只有 2 分钟（requestReceiptStaleAfter），保留 1 天完全足够。
+// 分批删除（每批最多 5000 行）避免一次大 DELETE 长时间持锁、阻塞业务请求；
+// 每批独立事务，失败时已删的批次不回滚，下次继续。
+func (d *DB) CleanupRequestReceipts(ctx context.Context, before time.Time, batch int) (int64, error) {
+	if d == nil || d.SQL == nil || batch <= 0 {
+		return 0, nil
+	}
+	cutoff := float64(before.UnixMilli()) / 1000
+	var total int64
+	for {
+		res, err := d.SQL.ExecContext(ctx, `
+			DELETE FROM request_receipts
+			WHERE rowid IN (
+				SELECT rowid FROM request_receipts
+				WHERE created_at < ?
+				ORDER BY created_at LIMIT ?
+			)`, cutoff, batch)
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < int64(batch) {
+			return total, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+	}
+}

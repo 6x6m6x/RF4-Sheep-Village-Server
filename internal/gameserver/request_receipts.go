@@ -20,6 +20,12 @@ const (
 	requestReceiptWait       = 30 * time.Second
 	requestReceiptPoll       = 10 * time.Millisecond
 	requestReceiptStaleAfter = 2 * time.Minute
+
+	// 请求回执按「保留 1 天、每小时清理一次」自动收缩。
+	// 幂等窗口只有 2 分钟，1 天足够；分批删除避免长事务阻塞业务。
+	requestReceiptCleanupRetention = 24 * time.Hour
+	requestReceiptCleanupPeriod    = 1 * time.Hour
+	requestReceiptCleanupBatch     = 5000
 )
 
 // receiptSkipCmds 是不落回执表的高频命令。
@@ -338,4 +344,41 @@ func panicFailureResult(ctx *Ctx) requestExecutionResult {
 		result.nativeFailure = true
 	}
 	return result
+}
+
+// runRequestReceiptCleanup 定时清理过期请求回执。
+// 启动时先清一次，随后每 1 小时一次；stop 关闭后退出并通知 done。
+func (s *Server) runRequestReceiptCleanup(stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	if s == nil || s.DB == nil {
+		return
+	}
+	s.cleanupRequestReceipts(time.Now())
+	ticker := time.NewTicker(requestReceiptCleanupPeriod)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case now := <-ticker.C:
+			s.cleanupRequestReceipts(now)
+		}
+	}
+}
+
+func (s *Server) cleanupRequestReceipts(now time.Time) {
+	if s == nil || s.DB == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	removed, err := s.DB.CleanupRequestReceipts(ctx,
+		now.Add(-requestReceiptCleanupRetention), requestReceiptCleanupBatch)
+	if err != nil {
+		s.log.Warn("请求回执自动清理失败", "err", err)
+		return
+	}
+	if removed > 0 {
+		s.log.Info("请求回执已自动清理", "rows", removed)
+	}
 }

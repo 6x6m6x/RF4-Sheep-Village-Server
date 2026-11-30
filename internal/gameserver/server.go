@@ -196,9 +196,13 @@ func (s *Server) Serve(ln net.Listener) error {
 	cleanupStop := make(chan struct{})
 	cleanupDone := make(chan struct{})
 	go s.runDrinkUseReceiptCleanup(cleanupStop, cleanupDone)
+	// 请求回执自动清理：保留 1 天、每小时一次，与饮酒回执共用停止信号。
+	receiptCleanupDone := make(chan struct{})
+	go s.runRequestReceiptCleanup(cleanupStop, receiptCleanupDone)
 	defer func() {
 		close(cleanupStop)
 		<-cleanupDone
+		<-receiptCleanupDone
 	}()
 	for {
 		nc, err := ln.Accept()
