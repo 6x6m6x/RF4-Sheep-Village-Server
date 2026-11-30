@@ -175,11 +175,17 @@ func (s *Server) useAlcoholDrink(ctx *Ctx) ([]byte, bool) {
 			if hasNonRestoreValue {
 				isConsumable = false
 			} else {
-				// 纯恢复物品且状态已满：不扣物，回官服「已满」结果码让客户端正常提示，
-				// 而不是 return nil,false 落到通用 handler 弹红字错误。
+				// 纯恢复物品且状态已满：不扣物。
+				// 主食类（食品、以及以饱食为主的可可）回官服结果码 55「已吃饱」；
+				// 其余（咖啡精力满/茶舒适满/药品满血）落回通用 4/8 handler，
+				// 由它回一份合法 800 快照（不扣物、不报错）。
 				_ = tx.Rollback()
-				ctx.ReplyOperationResult(operationResultPlayerFull)
-				return nil, true
+				if cur.Secondary >= foodSatietyFullThreshold &&
+					(restoreKind == "food" || restoreKind == "cocoa") {
+					ctx.ReplyOperationResult(operationResultPlayerFull)
+					return nil, true
+				}
+				return nil, false
 			}
 		}
 	}
