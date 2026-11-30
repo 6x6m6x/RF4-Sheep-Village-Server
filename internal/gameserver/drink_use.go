@@ -122,6 +122,9 @@ func (s *Server) useAlcoholDrink(ctx *Ctx) ([]byte, bool) {
 	// （例：给 Ruby Diamond 酒加"咖啡的精力恢复"，喝酒既得经验也回精力）。
 	// 纯酒类若没配恢复，consumableRestoreForItem 不命中 → isConsumable=false，
 	// 与原行为完全一致。
+	// 后台已配置且启用 = 这瓶由本处理器接管，即使经验/恢复都为 0
+	// （只配自定义效果）也不能落回通用 4/8 handler——那会让客户端红字报错。
+	hasConfiguredEffect := hasEffectCfg && effectCfg.Enabled
 	restoreKind, restoreOverride, isConsumable := consumableEffectRestore(def.ItemID)
 	// 状态机总开关关闭时食品/热饮维持旧行为（落回通用 handler，不扣不恢复）。
 	if isConsumable && !cond.Enabled {
@@ -132,7 +135,7 @@ func (s *Server) useAlcoholDrink(ctx *Ctx) ([]byte, bool) {
 	if isConsumable && restoreKind == "medicine" && !cond.HealthEnabled {
 		isConsumable = false
 	}
-	if !isDrink && !isConsumable {
+	if !isDrink && !isConsumable && !hasConfiguredEffect {
 		return nil, false
 	}
 	if ctx.Sess.Closed() {
@@ -163,24 +166,20 @@ func (s *Server) useAlcoholDrink(ctx *Ctx) ([]byte, bool) {
 			return failed(err)
 		}
 		if ok && !consumableRestoreChanges(cur, restoreKind, cond, restoreOverride) {
-			// 状态条推不动。若这瓶还带经验加成或自定义效果（鱼口/奖杯），
-			// 就不能整瓶拒绝——那会连经验一起吞掉；只跳过恢复部分，物品照常消耗。
-			if isDrink || (hasEffectCfg && (effectCfg.BiteBonus > 0 ||
-				effectCfg.TrophyBonus > 0 || effectCfg.BlueBonus > 0)) {
+			// 状态条推不动。只要这瓶还有恢复之外的价值（经验加成、鱼口/奖杯/蓝冠，
+			// 或后台为它配过经验），就不能整瓶拒绝——那会连经验一起吞掉；
+			// 只跳过恢复部分，物品照常消耗。
+			hasNonRestoreValue := isDrink || (hasConfiguredEffect &&
+				(effectCfg.XPPeak > 0 || effectCfg.BiteBonus > 0 ||
+					effectCfg.TrophyBonus > 0 || effectCfg.BlueBonus > 0))
+			if hasNonRestoreValue {
 				isConsumable = false
 			} else {
-				// 纯恢复物品：扣物只会白白损失一份，拒绝使用。
-				// 主食类（食品、以及以饱食为主的可可）在饱食度已满时仍回官服结果码 55
-				// 显示「已吃饱」（satiety-full-reject 的既有语义）；其余
-				// （咖啡精力满/茶舒适满/药品满血）落回通用 4/8 handler，
-				// 物品原样保留、客户端不显示扣物。
+				// 纯恢复物品且状态已满：不扣物，回官服「已满」结果码让客户端正常提示，
+				// 而不是 return nil,false 落到通用 handler 弹红字错误。
 				_ = tx.Rollback()
-				if cur.Secondary >= foodSatietyFullThreshold &&
-					(restoreKind == "food" || restoreKind == "cocoa") {
-					ctx.ReplyOperationResult(operationResultPlayerFull)
-					return nil, true
-				}
-				return nil, false
+				ctx.ReplyOperationResult(operationResultPlayerFull)
+				return nil, true
 			}
 		}
 	}

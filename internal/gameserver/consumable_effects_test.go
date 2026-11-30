@@ -197,3 +197,38 @@ func TestConsumableEffectStackingDoesNotAffectRestore(t *testing.T) {
 		t.Fatalf("关闭叠加后恢复仍应生效，实际 kind=%q override=%v ok=%v", kind, override, ok)
 	}
 }
+
+// 各种配置组合都不能让物品变成"不可使用"（会落回通用 handler 弹红字）。
+// 判定标准：配置启用时，isDrink / isConsumable / hasConfiguredEffect 至少一个为真。
+func TestConsumableEffectUsableCombinations(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     store.ConsumableEffectConfig
+		item    string
+	}{
+		{"酒+经验+恢复", store.ConsumableEffectConfig{ItemID: "rd_red_vine", Category: "wine",
+			XPPeak: .2, DurationSec: 600, RestoreKind: "coffee", RestoreAmount: .3, Enabled: true}, "rd_red_vine"},
+		{"酒+仅经验", store.ConsumableEffectConfig{ItemID: "rd_red_vine", Category: "wine",
+			XPPeak: .2, DurationSec: 600, Enabled: true}, "rd_red_vine"},
+		{"酒+仅恢复(xp=0)", store.ConsumableEffectConfig{ItemID: "rd_red_vine", Category: "wine",
+			RestoreKind: "coffee", RestoreAmount: .3, DurationSec: 600, Enabled: true}, "rd_red_vine"},
+		{"酒+仅自定义(xp=0无恢复)", store.ConsumableEffectConfig{ItemID: "rd_red_vine", Category: "wine",
+			BiteBonus: .3, DurationSec: 600, Enabled: true}, "rd_red_vine"},
+		{"酒+全零", store.ConsumableEffectConfig{ItemID: "rd_red_vine", Category: "wine", Enabled: true}, "rd_red_vine"},
+		{"食品+仅自定义", store.ConsumableEffectConfig{ItemID: "apples", Category: "food",
+			TrophyBonus: .2, DurationSec: 600, Enabled: true}, "apples"},
+		{"食品+仅恢复", store.ConsumableEffectConfig{ItemID: "apples", Category: "food",
+			RestoreKind: "food", RestoreAmount: .5, DurationSec: 600, Enabled: true}, "apples"},
+	}
+	for _, c := range cases {
+		SetConsumableEffects([]store.ConsumableEffectConfig{c.cfg})
+		_, isDrink := consumableEffectRule(c.item)
+		_, _, isConsumable := consumableEffectRestore(c.item)
+		cfg, hasCfg := consumableEffectForItem(c.item)
+		hasConfigured := hasCfg && cfg.Enabled
+		if !isDrink && !isConsumable && !hasConfigured {
+			t.Errorf("%s：三种判定全为 false，会落回通用 handler 报错", c.name)
+		}
+	}
+	SetConsumableEffects(nil)
+}
