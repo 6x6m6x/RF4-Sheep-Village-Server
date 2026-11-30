@@ -270,11 +270,15 @@ func (d *DB) NamedFishList(ctx context.Context, place string) ([]NamedFish, erro
 	      FROM named_fish`
 	args := []any{}
 	if place != "" {
-		legacy := ""
+		// 旧口径的 place 有两种前缀：loc<NN>_<spot>（如 loc16_25）与
+		// lvl<NN>_<spot>（如 lvl9_20）。两种都要匹配，否则这些水域的
+		// 明星居民查不到，客户端打开面板会一直转圈。
+		legacyLoc, legacyLvl := "", ""
 		if strings.HasPrefix(place, "level_") {
 			if k := strings.Index(place[6:], "_"); k > 0 {
 				if n, err := strconv.Atoi(place[6 : 6+k]); err == nil {
-					legacy = fmt.Sprintf("loc%d_%%", n)
+					legacyLoc = fmt.Sprintf("loc%d_%%", n)
+					legacyLvl = fmt.Sprintf("lvl%d_%%", n)
 				}
 			}
 		}
@@ -282,9 +286,9 @@ func (d *DB) NamedFishList(ctx context.Context, place string) ([]NamedFish, erro
 			SELECT alias FROM loc_alias WHERE loc=(SELECT loc FROM loc_alias WHERE alias=?)
 		)`
 		args = append(args, place, place)
-		if legacy != "" {
-			q += ` OR place LIKE ?`
-			args = append(args, legacy)
+		if legacyLoc != "" {
+			q += ` OR place LIKE ? OR place LIKE ?`
+			args = append(args, legacyLoc, legacyLvl)
 		}
 	}
 	q += ` ORDER BY weight_g DESC`
