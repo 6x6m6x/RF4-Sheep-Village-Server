@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -24,7 +25,51 @@ var (
 	ErrCompetitionState         = errors.New("competition state does not allow this operation")
 	ErrCompetitionNotMember     = errors.New("competition member required")
 	ErrCompetitionOwnerCannotGo = errors.New("competition owner cannot kick self")
+	// ErrCompetitionInsufficientFunds 报名时银币不足，报名与扣款在同一事务内回滚。
+	ErrCompetitionInsufficientFunds = errors.New("insufficient silver for competition entry fee")
 )
+
+// competitionEntryFeeOf 从 CondJSON 取报名门票（协议单位，与 profile.silver 同单位）。
+// 与 gameserver.competitionCond.EntryFee 是同一个字段，玩家看到的 f10=1500 表示 15 银币。
+func competitionEntryFeeOf(condJSON string) int64 {
+	var cond struct {
+		EntryFee int64 `json:"entry_fee,omitempty"`
+	}
+	if json.Unmarshal([]byte(condJSON), &cond) != nil || cond.EntryFee < 0 {
+		return 0
+	}
+	return cond.EntryFee
+}
+
+// debitCompetitionEntryFeeTx 事务内扣报名门票并记流水。fee<=0（免门票）直接跳过。
+// 用 WHERE silver>=? + RowsAffected 判断余额，不足时返回 ErrCompetitionInsufficientFunds
+// 让调用方回滚整个报名事务，绝不允许"报名成功但没扣钱"或"扣了钱没报上名"。
+func debitCompetitionEntryFeeTx(ctx context.Context, tx *sql.Tx, uid int64, fee int64, compID string) error {
+	if fee <= 0 {
+		return nil
+	}
+	now := float64(time.Now().Unix())
+	// 报名玩家可能还没有 profile 行（全新账号），先补建再扣，避免 UPDATE 影响 0 行被误判为余额不足。
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO profile(uid, name, created_ts, updated_ts)
+		VALUES(?, 'player', ?, ?) ON CONFLICT (uid) DO NOTHING`, uid, now, now); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE profile SET silver=silver-?, updated_ts=?
+		WHERE uid=? AND silver>=?`, fee, now, uid, fee)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrCompetitionInsufficientFunds
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO txn(uid, ts, kind, item_id, guid, silver_delta, gold_delta, note)
+		VALUES(?, ?, 'competition_entry', NULL, ?, ?, 0, ?)`,
+		uid, now, compID, -fee, fmt.Sprintf("competition %s entry fee", compID))
+	return err
+}
 
 type Competition struct {
 	ID          string
@@ -100,7 +145,20 @@ func (d *DB) ListCompetitions(ctx context.Context, state *int64) ([]*Competition
 		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	// 官服 6/1 实包：列表里每个赛事对象都带完整参赛者数组 f23。
+	// 6/1 面板的"1/4 人"与"开始比赛"按钮都读这份数据，只查赛事主表会让
+	// f23 为空，表现为 0/4 且房主按钮始终不可用。
+	for _, c := range out {
+		members, err := d.competitionMembers(ctx, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		c.Members = members
+	}
+	return out, nil
 }
 
 func (d *DB) GetCompetition(ctx context.Context, compID string) (*Competition, error) {
@@ -121,8 +179,12 @@ func (d *DB) GetCompetition(ctx context.Context, compID string) (*Competition, e
 }
 
 func (d *DB) competitionMembers(ctx context.Context, compID string) ([]CompetitionMember, error) {
+	// 官服 6/16 实包中房主排在第一位（f1=1），其余参赛者 f1=0。
+	// 客户端按数组顺序识别房主/队长，按 uid 排序会在房主 uid 较大时
+	// 把他排到后面，进而出现"人数算不上房主、开始按钮灰掉"。
 	rows, err := d.SQL.QueryContext(ctx, `
-		SELECT uid, team, ready FROM competition_member WHERE comp_id=? ORDER BY uid`, compID)
+		SELECT uid, team, ready FROM competition_member WHERE comp_id=?
+		ORDER BY team DESC, rowid`, compID)
 	if err != nil {
 		return nil, err
 	}
@@ -146,9 +208,24 @@ func scanCompetitionMembers(rows *sql.Rows) ([]CompetitionMember, error) {
 
 func (d *DB) CompetitionForUser(ctx context.Context, uid int64) (*Competition, error) {
 	var compID string
+	// 6/8/6/10/6/11/6/12 请求都不带比赛 ID，全靠 uid 反查。测试服同一账号
+	// 会留下多场历史赛事：若按 rowid 升序取到最早那场已结束比赛，准备/开始
+	// 会因状态不允许而失败，比赛聊天也会推给上一场的成员。优先取仍在
+	// 报名/进行中的最近一场，没有活跃赛事时才回退到历史记录。
 	err := d.SQL.QueryRowContext(ctx, `
-		SELECT comp_id FROM competition_member WHERE uid=?
-		ORDER BY rowid LIMIT 1`, uid).Scan(&compID)
+		SELECT m.comp_id FROM competition_member m
+		JOIN competition c ON c.id=m.comp_id
+		WHERE m.uid=?
+		ORDER BY CASE WHEN c.state IN (1,2,5) THEN 0 ELSE 1 END, m.rowid DESC
+		LIMIT 1`, uid).Scan(&compID)
+	if err == sql.ErrNoRows {
+		// 老赛事创建时房主没有写进 competition_member，6/12/6/10 请求
+		// 都不带比赛 ID，仅靠成员表反查会让房主"找不到自己的比赛"，
+		// 表现就是点开始毫无反应。回退按 owner 查仍在报名/进行中的赛事。
+		err = d.SQL.QueryRowContext(ctx, `
+			SELECT id FROM competition WHERE owner=? AND state IN (1,2,5)
+			ORDER BY created_ts DESC LIMIT 1`, uid).Scan(&compID)
+	}
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -186,8 +263,17 @@ func (d *DB) CreateCompetition(ctx context.Context, c *Competition, autoJoin boo
 		return err
 	}
 	if autoJoin {
+		// 创建者即首位参赛者：报名与扣门票同一事务，余额不足则比赛也不创建。
+		if err := debitCompetitionEntryFeeTx(ctx, tx, c.Owner, competitionEntryFeeOf(c.CondJSON), c.ID); err != nil {
+			return err
+		}
+		// 官服 6/16 实包：房主在创建后成员状态恒为 f2=2（已准备），
+		// 客户端要求全员（含房主）f2=2 才点亮"开始比赛"按钮。
+		// 本地此前把房主 ready 写成 0（f2=1），参赛者准备好后房主仍无法开始。
+		// 官服创建包里房主 f1=1（队长），玩家加入时 f1=0。
+		// 写成 0 会让客户端认不出房主，开始按钮一直灰着。
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO competition_member(comp_id,uid,team,ready) VALUES(?,?,0,0)`,
+			INSERT INTO competition_member(comp_id,uid,team,ready) VALUES(?,?,1,1)`,
 			c.ID, c.Owner); err != nil {
 			return err
 		}
@@ -204,7 +290,7 @@ func (d *DB) CreateCompetition(ctx context.Context, c *Competition, autoJoin boo
 	}
 	c.Members = nil
 	if autoJoin {
-		c.Members = []CompetitionMember{{UID: c.Owner}}
+		c.Members = []CompetitionMember{{UID: c.Owner, Team: 1, Ready: true}}
 	}
 	return nil
 }
@@ -254,6 +340,11 @@ func (d *DB) JoinCompetition(ctx context.Context, compID string, uid, team int64
 	}
 	if c.MaxMembers > 0 && count >= c.MaxMembers {
 		return nil, false, ErrCompetitionFull
+	}
+	// 扣门票与报名同一事务：幂等检查已在上面完成，重复报名不会再走到这里，
+	// 余额不足直接回滚，不会出现"报名成功但没扣钱"。
+	if err := debitCompetitionEntryFeeTx(ctx, tx, uid, competitionEntryFeeOf(c.CondJSON), compID); err != nil {
+		return nil, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO competition_member(comp_id,uid,team,ready) VALUES(?,?,?,0)`,

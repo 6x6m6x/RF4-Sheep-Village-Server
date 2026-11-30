@@ -1,9 +1,11 @@
 package gameserver
 
 import (
-	"sort"
-	"time"
 	"database/sql"
+	"encoding/json"
+	"sort"
+	"strings"
+	"time"
 
 	"rf4server/internal/proto"
 	"rf4server/internal/store"
@@ -410,14 +412,111 @@ func hSocialRecordFish(ctx *Ctx) ([]byte, bool) {
 	return encodeSocialTree(ctx, v)
 }
 
+// namedFishGUID 把 32 位十六进制鱼标识格式化成客户端使用的 GUID。
+func namedFishGUID(id string) string {
+	if len(id) == 32 && !strings.Contains(id, "-") {
+		return id[0:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:32]
+	}
+	return id
+}
+
+// namedFishFallbackID 在没有结算记录且不知道归属 UID 时，生成一个稳定的
+// history id；正常情况下官方 history.id 是玩家 UID（见 namedFishWire）。
+func namedFishFallbackID(id string) int64 {
+	var h int64
+	for i := 0; i < len(id) && i < 8; i++ {
+		h *= 16
+		switch c := id[i]; {
+		case c >= '0' && c <= '9':
+			h += int64(c - '0')
+		case c >= 'a' && c <= 'f':
+			h += int64(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			h += int64(c-'A') + 10
+		}
+	}
+	return h
+}
+
+// namedFishWire 按官方 24/24 JSON 结构编码一条命名鱼：
+// {"id","systemID","name","history":[{"id","catched","weight","length","baitID"}]}
+// weight 是公斤、length 是米、catched 是 Unix 秒（钓获时刻，不是命名时刻）。
+//
+// history 是数组：官方语义是「这条明星鱼的捕钓历史」，一条命名鱼被反复
+// 钓到会累积多条记录，因此按 catch_log 的钓获时间逐条下发。
+// history.id 取自钓获记录的 uid（玩家账号 ID），客户端据此显示是谁钓到/
+// 放生的这条鱼；曾误填 catch_log 自增行号，面板永远查不到玩家。
+// 没有关联到任何钓获记录时（老数据或后台恢复的虚拟纪录），退化为一条
+// 以命名鱼自身字段构造的记录，保证客户端卡片不会因为空数组而缺行。
+func namedFishWire(nf store.NamedFish, history []store.NamedFishHistory) map[string]any {
+	hist := make([]any, 0, len(history))
+	for _, h := range history {
+		hist = append(hist, map[string]any{
+			"id":      h.ID,
+			"catched": int64(h.CaughtAt),
+			"weight":  float64(h.WeightG) / 1000,
+			"length":  h.LengthM,
+			"baitID":  h.Bait,
+		})
+	}
+	if len(hist) == 0 {
+		fallbackID := nf.UID
+		if fallbackID <= 0 {
+			fallbackID = namedFishFallbackID(nf.FishID)
+		}
+		hist = append(hist, map[string]any{
+			"id":      fallbackID,
+			"catched": int64(nf.CatchTS),
+			"weight":  float64(nf.WeightG) / 1000,
+			"length":  nf.LengthM,
+			"baitID":  nf.Bait,
+		})
+	}
+	return map[string]any{
+		"id":       namedFishGUID(nf.FishID),
+		"systemID": nf.Species,
+		"name":     nf.Name,
+		"history":  hist,
+	}
+}
+
 func hSocialNamedFish(ctx *Ctx) ([]byte, bool) {
 	key := argFirstStr(ctx.Tree)
-	var srv *Server
-	if ctx.Sess != nil {
-		srv = ctx.Sess.Srv
+	entries := make([]any, 0)
+	if s := ctx.Sess.Srv; s != nil && s.DB != nil {
+		rows, err := s.DB.NamedFishList(s.dbCtx(), key)
+		if err != nil {
+			ctx.Log.Error("24/24 命名鱼查询失败", "place", key, "err", err)
+		}
+		for _, nf := range rows {
+			history, err := s.DB.NamedFishHistoryList(s.dbCtx(), nf.FishID)
+			if err != nil {
+				ctx.Log.Error("24/24 命名鱼历史查询失败", "fish", nf.FishID, "err", err)
+			}
+			entries = append(entries, namedFishWire(nf, history))
+		}
+		ctx.Log.Info("24/24 明星居民", "place", key, "count", len(rows))
 	}
-	raw := srv.buildNamedFishPayload(key)
-	return encodeLeaderboardJSON(ctx, raw)
+	// 官服实包（2026-11-25，9 个水域双向包）顶层固定 4 键：
+	// success / modified / placeid / namedfish。modified 是响应生成时刻的
+	// Unix 秒（空榜也一样，紧跟每次请求递增），placeid 回显请求的水域 key。
+	payload := struct {
+		Success   bool   `json:"success"`
+		Modified  int64  `json:"modified"`
+		PlaceID   string `json:"placeid"`
+		NamedFish []any  `json:"namedfish"`
+	}{
+		Success:   true,
+		Modified:  time.Now().Unix(),
+		PlaceID:   key,
+		NamedFish: entries,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		ctx.Log.Error("24/24 JSON 编码失败", "err", err)
+		return []byte{0x00}, true
+	}
+	return encodeSocialTree(ctx, proto.BytesOf(raw))
 }
 
 func maxInt64(a, b int64) int64 {

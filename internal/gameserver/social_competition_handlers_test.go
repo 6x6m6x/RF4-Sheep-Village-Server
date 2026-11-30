@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"rf4server/internal/config"
 	"rf4server/internal/logging"
@@ -215,8 +216,11 @@ func TestSocialHandlersUseRequestedUIDAndWater(t *testing.T) {
 	if err := json.Unmarshal(mustHex(t, v.Hex), &named); err != nil {
 		t.Fatal(err)
 	}
-	if named["placeid"] != "level_x" {
-		t.Fatalf("24/24 named=%v", named)
+	// 空水域也要返回官服完整 4 键，namedfish 是空数组而不是 null。
+	arr, ok := named["namedfish"].([]any)
+	if len(named) != 4 || named["success"] != true || named["placeid"] != "level_x" ||
+		named["modified"] == nil || !ok || len(arr) != 0 {
+		t.Fatalf("24/24 empty named=%v", named)
 	}
 }
 
@@ -308,7 +312,287 @@ func TestCompetitionHandlerLifecycleAndResults(t *testing.T) {
 		t.Fatalf("6/3 result shape=%+v", v)
 	}
 	first := v.Fields[0].Val.Items[0]
-	if *first.Fields[5].Num != 2 || *first.Fields[2].Num != 900 {
+	// 2026-11-27 有分数实包定案：f0=名次、f2=奖励数额（无奖池数据源填 0），
+	// f5=uid。旧的 f2=重量 900 口径已废弃。
+	if *first.Fields[0].Num != 1 || *first.Fields[5].Num != 2 || *first.Fields[2].Num != 0 {
 		t.Fatalf("6/3 ranking first=%+v", first)
+	}
+}
+
+// insertNamedFishCatchLog 写入一条带指定 catch_guid / uid / source 的
+// 钓获记录，用于验证 24/24 的 history 字段与关联约束。
+func insertNamedFishCatchLog(t *testing.T, db *store.DB, uid int64, guid string, ts float64,
+	source, bait string, weightG int64, lengthM float64) {
+	t.Helper()
+	_, err := db.SQL.ExecContext(context.Background(), `
+		INSERT INTO catch_log(ts,loc,spot,fish_key,name_zh,weight_g,length_m,source,
+		                      bait,grade,xp,silver,loc_level,uid,catch_guid)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		ts, "loc16_29", 1, "chan_m", "鲶鱼", weightG, lengthM, source,
+		bait, 4, 100, 200, "level_016_yama", uid, guid)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSocialNamedFishOfficialWireFields 24/24 的 JSON 结构按官方抓包逐字段
+// 断言：顶层 4 键 success/modified/placeid/namedfish；条目含
+// id(GUID)/systemID/name/history；history 是数组，条目含
+// id/catched/weight(公斤)/length(米)/baitID；catched 必须是钓获时刻而非命名时刻。
+func TestSocialNamedFishOfficialWireFields(t *testing.T) {
+	env := newDLineTestEnv(t, 100)
+	ctx := context.Background()
+	const guid = "4a1b2c3d9e0f1a2b3c4d5e6f7a8b9c0d"
+	const catchTS = 1700000000.0
+	const nameTS = 1800000000.0
+	if err := env.db.NamedFishInsert(ctx, &store.NamedFish{
+		FishID: guid, Species: "chan_m", Name: "胖鲶", Owner: "阿海",
+		Place: "level_016_yama", WeightG: 3235, LengthM: 0.655, Grade: 4, TS: nameTS, UID: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	insertNamedFishCatchLog(t, env.db, 100, guid, catchTS, "catch", "spinnerbaits_2238", 3235, 0.655)
+
+	v := env.invoke(t, 24, 24, proto.Args524(proto.StrVal("level_016_yama")))
+	var payload map[string]any
+	if err := json.Unmarshal(mustHex(t, v.Hex), &payload); err != nil {
+		t.Fatal(err)
+	}
+	// 官服实包顶层固定 4 键（2026-11-25 实抓；旧假设"只有 namedfish 一键"已被证伪）。
+	if len(payload) != 4 {
+		t.Fatalf("顶层应有 success/modified/placeid/namedfish 四个键，实得 %v", payload)
+	}
+	if payload["success"] != true {
+		t.Fatalf("success 应为 true，实得 %v", payload["success"])
+	}
+	modified, ok := payload["modified"].(float64)
+	if !ok || modified < 1700000000 || modified > float64(time.Now().Unix())+60 {
+		t.Fatalf("modified 应为响应时刻 Unix 秒，实得 %v", payload["modified"])
+	}
+	if payload["placeid"] != "level_016_yama" {
+		t.Fatalf("placeid 应回显请求水域，实得 %v", payload["placeid"])
+	}
+	arr, ok := payload["namedfish"].([]any)
+	if !ok {
+		t.Fatalf("namedfish 应是数组，实得 %T", payload["namedfish"])
+	}
+	if len(arr) != 1 {
+		t.Fatalf("应返回 1 条命名鱼，实得 %d", len(arr))
+	}
+	entry, ok := arr[0].(map[string]any)
+	if !ok {
+		t.Fatalf("namedfish 元素应是对象，实得 %T", arr[0])
+	}
+	// id 是带连字符的 GUID。
+	if entry["id"] != "4a1b2c3d-9e0f-1a2b-3c4d-5e6f7a8b9c0d" {
+		t.Fatalf("id 应为 GUID 格式，实得 %v", entry["id"])
+	}
+	if entry["systemID"] != "chan_m" {
+		t.Fatalf("systemID 应为鱼种 key，实得 %v", entry["systemID"])
+	}
+	if entry["name"] != "胖鲶" {
+		t.Fatalf("name 应为自定义名，实得 %v", entry["name"])
+	}
+	hist, ok := entry["history"].([]any)
+	if !ok {
+		t.Fatalf("history 应是数组，实得 %T", entry["history"])
+	}
+	if len(hist) != 1 {
+		t.Fatalf("history 应有 1 条，实得 %d", len(hist))
+	}
+	h, ok := hist[0].(map[string]any)
+	if !ok {
+		t.Fatalf("history 元素应是对象，实得 %T", hist[0])
+	}
+	if len(h) != 5 {
+		t.Fatalf("history 条目应含 id/catched/weight/length/baitID 五个字段，实得 %v", h)
+	}
+	// history.id 是钓获玩家 UID（客户端据此显示是谁钓到/放生），不是
+	// catch_log 的自增行号。
+	if id, ok := h["id"].(float64); !ok || int64(id) != 100 {
+		t.Fatalf("history.id 应为玩家 UID 100，实得 %v", h["id"])
+	}
+	// catched 是钓获时刻（Unix 秒），不是命名时刻。
+	if int64(h["catched"].(float64)) != int64(catchTS) {
+		t.Fatalf("catched 应为钓获时刻 %v，实得 %v", int64(catchTS), h["catched"])
+	}
+	if int64(h["catched"].(float64)) == int64(nameTS) {
+		t.Fatalf("catched 错用了命名时刻")
+	}
+	// weight 是公斤（克重 3235 → 3.235 公斤）。
+	if w, ok := h["weight"].(float64); !ok || w != 3.235 {
+		t.Fatalf("weight 应为公斤 3.235，实得 %v", h["weight"])
+	}
+	// length 是米。
+	if l, ok := h["length"].(float64); !ok || l != 0.655 {
+		t.Fatalf("length 应为米 0.655，实得 %v", h["length"])
+	}
+	if h["baitID"] != "spinnerbaits_2238" {
+		t.Fatalf("baitID 应来自 catch_log.bait，实得 %v", h["baitID"])
+	}
+}
+
+// TestSocialNamedFishHistoryMultipleEntries history 是数组：命名鱼被不同
+// 玩家钓到会累积多条记录，应按钓获时间升序全部下发。
+func TestSocialNamedFishHistoryMultipleEntries(t *testing.T) {
+	env := newDLineTestEnv(t, 100)
+	ctx := context.Background()
+	const guid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if err := env.db.NamedFishInsert(ctx, &store.NamedFish{
+		FishID: guid, Species: "chan_m", Name: "众鱼", Owner: "阿海",
+		Place: "level_016_yama", WeightG: 3235, LengthM: 0.655, Grade: 4, TS: 1800000000, UID: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	insertNamedFishCatchLog(t, env.db, 101, guid, 1700000300.0, "catch", "bait_c", 3300, 0.70)
+	insertNamedFishCatchLog(t, env.db, 102, guid, 1700000100.0, "catch", "bait_a", 3000, 0.60)
+	insertNamedFishCatchLog(t, env.db, 103, guid, 1700000200.0, "catch", "bait_b", 3100, 0.65)
+
+	v := env.invoke(t, 24, 24, proto.Args524(proto.StrVal("level_016_yama")))
+	var payload map[string]any
+	if err := json.Unmarshal(mustHex(t, v.Hex), &payload); err != nil {
+		t.Fatal(err)
+	}
+	arr := payload["namedfish"].([]any)
+	entry := arr[0].(map[string]any)
+	hist := entry["history"].([]any)
+	if len(hist) != 3 {
+		t.Fatalf("history 应有 3 条，实得 %d", len(hist))
+	}
+	want := []string{"bait_a", "bait_b", "bait_c"}
+	for i, w := range want {
+		h := hist[i].(map[string]any)
+		if h["baitID"] != w {
+			t.Fatalf("history[%d] 应为 %s（按钓获时间升序），实得 %v", i, w, h["baitID"])
+		}
+	}
+}
+
+// TestSocialNamedFishIgnoresVirtualRecords 关联 catch_log 时必须约束
+// source：后台「恢复纪录」的虚拟纪录不该出现在捕钓历史里。
+//
+// 注意：其他玩家的同 GUID 记录**要**出现 —— 命名鱼是投放到水域里的公共
+// 「明星居民」，任何玩家钓到都进它的捕钓历史。
+func TestSocialNamedFishIgnoresVirtualRecords(t *testing.T) {
+	env := newDLineTestEnv(t, 100)
+	ctx := context.Background()
+	const guid = "cccccccccccccccccccccccccccccccc"
+	if err := env.db.NamedFishInsert(ctx, &store.NamedFish{
+		FishID: guid, Species: "chan_m", Name: "隔离", Owner: "阿海",
+		Place: "level_016_yama", WeightG: 3235, LengthM: 0.655, Grade: 4, TS: 1800000000, UID: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 本玩家的真实钓获。
+	insertNamedFishCatchLog(t, env.db, 100, guid, 1700000100.0, "catch", "bait_own", 1000, 0.50)
+	// 别人的同 GUID 记录（公共明星居民，进历史）。
+	insertNamedFishCatchLog(t, env.db, 999, guid, 1700000200.0, "catch", "bait_foreign", 2000, 0.90)
+	// 本玩家的虚拟纪录（后台恢复纪录），不该出现。
+	insertNamedFishCatchLog(t, env.db, 100, guid, 1700000300.0, "admin_record_restore", "bait_fake", 3000, 1.20)
+
+	v := env.invoke(t, 24, 24, proto.Args524(proto.StrVal("level_016_yama")))
+	var payload map[string]any
+	if err := json.Unmarshal(mustHex(t, v.Hex), &payload); err != nil {
+		t.Fatal(err)
+	}
+	arr := payload["namedfish"].([]any)
+	entry := arr[0].(map[string]any)
+	hist := entry["history"].([]any)
+	if len(hist) != 2 {
+		t.Fatalf("应保留两条真实钓获、排除虚拟纪录，实得 %d：%v", len(hist), hist)
+	}
+	// 每条历史都要带真实玩家 UID，客户端才能显示"谁钓到/放生"。
+	wantUIDs := map[float64]bool{100: true, 999: true}
+	for _, item := range hist {
+		h := item.(map[string]any)
+		if h["baitID"] == "bait_fake" {
+			t.Fatalf("后台恢复纪录不该出现在捕钓历史里：%v", hist)
+		}
+		uid, ok := h["id"].(float64)
+		if !ok || !wantUIDs[uid] {
+			t.Fatalf("history.id 应为钓获玩家 UID(100/999)，实得 %v", h["id"])
+		}
+		delete(wantUIDs, uid)
+	}
+	if len(wantUIDs) != 0 {
+		t.Fatalf("历史应覆盖两位玩家，缺失 %v", wantUIDs)
+	}
+}
+
+// TestSocialNamedFishLegacyPlaceStillVisible 旧口径的命名鱼（place 存
+// 客户端场景名）在按 level key 查询时也要能返回，否则升级前的命名鱼会
+// 在明星居民面板上消失。
+func TestSocialNamedFishLegacyPlaceStillVisible(t *testing.T) {
+	env := newDLineTestEnv(t, 100)
+	ctx := context.Background()
+	if err := env.db.NamedFishInsert(ctx, &store.NamedFish{
+		FishID: "dddddddddddddddddddddddddddddddd", Species: "chan_m", Name: "老鱼",
+		Owner: "老王", Place: "loc16_31", WeightG: 3235, LengthM: 0.655, Grade: 4, TS: 1700000000, UID: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	v := env.invoke(t, 24, 24, proto.Args524(proto.StrVal("level_016_yama")))
+	var payload map[string]any
+	if err := json.Unmarshal(mustHex(t, v.Hex), &payload); err != nil {
+		t.Fatal(err)
+	}
+	arr := payload["namedfish"].([]any)
+	if len(arr) != 1 {
+		t.Fatalf("旧 place 的命名鱼应仍能查到，实得 %d 条", len(arr))
+	}
+	entry := arr[0].(map[string]any)
+	if entry["name"] != "老鱼" {
+		t.Fatalf("应返回旧记录，实得 %v", entry["name"])
+	}
+}
+
+func TestAvatarRelativePathBecomesAbsoluteURL(t *testing.T) {
+	for _, tc := range []struct{ raw, base, want string }{
+		{"/avatars/1000003-abc.png", "https://api.rf4game.ru", "https://api.rf4game.ru/avatars/1000003-abc.png"},
+		{"/avatars/1000003-abc.png", "http://127.0.0.1:7515/", "http://127.0.0.1:7515/avatars/1000003-abc.png"},
+		{"http://x/a.png", "https://api.rf4game.ru", "http://x/a.png"},
+		{"", "https://api.rf4game.ru", ""},
+	} {
+		if got := publicAvatarURL(tc.raw, tc.base); got != tc.want {
+			t.Fatalf("publicAvatarURL(%q,%q)=%q want %q", tc.raw, tc.base, got, tc.want)
+		}
+	}
+}
+
+func TestProfile307F9AvatarURL(t *testing.T) {
+	env := newDLineTestEnv(t, 100)
+	ctx := context.Background()
+	uid := int64(101)
+	if _, err := env.db.EnsureProfile(ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.SQL.ExecContext(ctx, `UPDATE profile SET avatar='/avatars/101-test.png' WHERE uid=?`, uid); err != nil {
+		t.Fatal(err)
+	}
+	env.srv.cfg.AvatarBaseURL = "https://api.rf4game.ru"
+	p, err := env.srv.BuildProfile307(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Fields[9].Str == nil || *p.Fields[9].Str != "https://api.rf4game.ru/avatars/101-test.png" {
+		t.Fatalf("307.f9 avatar=%v", p.Fields[9].Str)
+	}
+}
+
+func TestAvatarURLForGlobalFallback(t *testing.T) {
+	env := newDLineTestEnv(t, 100)
+	const base = "http://26.218.106.164:7515"
+	const global = base + "/avatars/avatar.png"
+	env.srv.cfg.AvatarBaseURL = base
+	env.srv.cfg.AvatarURL = global
+	if got := env.srv.avatarURLFor(""); got != global {
+		t.Fatalf("全局头像回退=%q want %q", got, global)
+	}
+	if got := env.srv.avatarURLFor("/avatars/101-test.png"); got != base+"/avatars/101-test.png" {
+		t.Fatalf("玩家头像优先=%q", got)
+	}
+	env.srv.cfg.AvatarURL = ""
+	if got, want := env.srv.avatarURLFor(""), base+defaultAvatarPath; got != want {
+		t.Fatalf("未设置头像应回退内置默认=%q want %q", got, want)
 	}
 }

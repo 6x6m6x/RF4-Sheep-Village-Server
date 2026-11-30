@@ -79,6 +79,11 @@ type Game struct {
 	Weather       Weather `yaml:"weather"`
 
 	KeepaliveIntervalSec float64 `yaml:"keepalive_interval_sec"` // 2/2 世界时钟推送间隔（秒）
+	// AvatarBaseURL 把 profile.avatar 里相对路径 /avatars/<name> 补成客户端
+	// 可加载的完整 URL。留空时 gameserver 自动用网关对外地址 + HTTP 兼容口。
+	AvatarBaseURL string `yaml:"avatar_base_url"`
+	// AvatarURL 是全局默认头像（完整 HTTP URL）。玩家未单独设置头像时下发。
+	AvatarURL string `yaml:"avatar_url"`
 }
 
 // Weather 控制进程启动时生成的逐日天气 kind 序列。

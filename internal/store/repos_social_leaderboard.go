@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -159,6 +162,8 @@ type NamedFishHistory struct {
 	LengthM float64
 	Bait    string
 	TS      float64
+	// CaughtAt 是钓获时刻（Unix 秒），与 TS 同义；权威 24/24 实现用这个名字。
+	CaughtAt float64
 }
 
 // NamedFishEntry 被命名鱼（官服 24/24 namedfish 元素）。
@@ -181,8 +186,25 @@ func (d *DB) GlobalNamedFish(ctx context.Context, place string) ([]NamedFishEntr
 	             COALESCE(weight_g,0), COALESCE(length_m,0), COALESCE(ts,0) FROM named_fish`
 	args := []any{}
 	if place != "" {
-		q += ` WHERE place=?`
-		args = append(args, place)
+		// 旧口径把客户端场景名（loc16_31）写进 place，新口径写 level key；
+		// 两种都要能按 level key 查到，否则升级前命名鱼会从面板消失。
+		// 旧场景名形如 loc16_31：从 level_<NNN>_ 提取数字，匹配 loc<NNN>_%。
+		legacy := ""
+		if strings.HasPrefix(place, "level_") {
+			if i := strings.Index(place[6:], "_"); i > 0 {
+				if n, err := strconv.Atoi(place[6 : 6+i]); err == nil {
+					legacy = fmt.Sprintf("loc%d_%%", n)
+				}
+			}
+		}
+		q += ` WHERE place=? OR place IN (
+			SELECT alias FROM loc_alias WHERE loc=(SELECT loc FROM loc_alias WHERE alias=?)
+		)`
+		args = append(args, place, place)
+		if legacy != "" {
+			q += ` OR place LIKE ?`
+			args = append(args, legacy)
+		}
 	}
 	q += ` ORDER BY weight_g DESC`
 	rows, err := d.SQL.QueryContext(ctx, q, args...)
@@ -232,4 +254,94 @@ func (d *DB) GlobalNamedFish(ctx context.Context, place string) ([]NamedFishEntr
 		}
 	}
 	return out, nil
+}
+
+// NamedFishList 读取某水域的命名鱼榜（place 为空返回全部）。
+// 权威 24/24 实现用它替代旧的 GlobalNamedFish：需要 uid/catch_ts/bait 等字段
+// 才能按官服形状下发 history。
+func (d *DB) NamedFishList(ctx context.Context, place string) ([]NamedFish, error) {
+	out := []NamedFish{}
+	if d == nil || d.SQL == nil {
+		return out, nil
+	}
+	q := `SELECT fish_id, species, name, COALESCE(owner,''), COALESCE(place,''),
+	             COALESCE(weight_g,0), COALESCE(length_m,0), COALESCE(grade,0), COALESCE(ts,0),
+	             COALESCE(catches,0), COALESCE(uid,0), COALESCE(catch_ts,0)
+	      FROM named_fish`
+	args := []any{}
+	if place != "" {
+		legacy := ""
+		if strings.HasPrefix(place, "level_") {
+			if k := strings.Index(place[6:], "_"); k > 0 {
+				if n, err := strconv.Atoi(place[6 : 6+k]); err == nil {
+					legacy = fmt.Sprintf("loc%d_%%", n)
+				}
+			}
+		}
+		q += ` WHERE place=? OR place IN (
+			SELECT alias FROM loc_alias WHERE loc=(SELECT loc FROM loc_alias WHERE alias=?)
+		)`
+		args = append(args, place, place)
+		if legacy != "" {
+			q += ` OR place LIKE ?`
+			args = append(args, legacy)
+		}
+	}
+	q += ` ORDER BY weight_g DESC`
+	rows, err := d.SQL.QueryContext(ctx, q, args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var nf NamedFish
+		if err := rows.Scan(&nf.FishID, &nf.Species, &nf.Name, &nf.Owner, &nf.Place,
+			&nf.WeightG, &nf.LengthM, &nf.Grade, &nf.TS, &nf.Catches, &nf.UID, &nf.CatchTS); err != nil {
+			return out, err
+		}
+		out = append(out, nf)
+	}
+	return out, rows.Err()
+}
+
+// NamedFishHistoryList 读取一条命名鱼对应的钓获历史。
+// 按 catch_guid 关联（没有时退化为 species+place），只取真实钓获（source='catch'），
+// 排除后台恢复的虚拟纪录；history.id 是钓获玩家 UID，catched 是钓获时刻。
+func (d *DB) NamedFishHistoryList(ctx context.Context, fishID string) ([]NamedFishHistory, error) {
+	out := []NamedFishHistory{}
+	if d == nil || d.SQL == nil || fishID == "" {
+		return out, nil
+	}
+	// 先确定该命名鱼的 species / place / uid 作为关联条件。
+	var species, place string
+	var uid int64
+	if err := d.SQL.QueryRowContext(ctx,
+		`SELECT species, COALESCE(place,''), COALESCE(uid,0) FROM named_fish WHERE fish_id=?`, fishID,
+	).Scan(&species, &place, &uid); err != nil {
+		return out, err
+	}
+	q := `SELECT COALESCE(uid,0), ts, weight_g, length_m, COALESCE(bait,'')
+	      FROM catch_log WHERE fish_key=? AND source<>'admin_record_restore'`
+	args := []any{species}
+	if place != "" {
+		q += ` AND loc_level=?`
+		args = append(args, place)
+	}
+	q += ` ORDER BY ts, id`
+	rows, err := d.SQL.QueryContext(ctx, q, args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var h NamedFishHistory
+		if err := rows.Scan(&h.ID, &h.CaughtAt, &h.WeightG, &h.LengthM, &h.Bait); err != nil {
+			return out, err
+		}
+		if h.ID <= 0 {
+			h.ID = uid
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
 }

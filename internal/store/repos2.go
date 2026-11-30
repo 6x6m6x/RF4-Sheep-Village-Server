@@ -788,16 +788,26 @@ type NamedFish struct {
 	Grade   int64
 	TS      float64
 	Catches int64
+	// CatchID/Bait 来自同一条鱼的结算记录，供 24/24 的 history 条目使用。
+	CatchID int64
+	Bait    string
+	// UID 是命名鱼的归属者（named_fish.owner 存的是玩家昵称，不是 uid）。
+	// 24/24 关联 catch_log 时必须按 uid + source 约束，否则同名鱼的记录会串。
+	UID int64
+	// CatchTS 是这条命名鱼对应钓获记录的落库时刻（Unix 秒），即官方 history
+	// 条目里的 catched；TS 则是命名时刻，两者含义不同。
+	CatchTS float64
 }
 
 func (d *DB) NamedFishGet(ctx context.Context, fishID string) (*NamedFish, error) {
 	row := d.SQL.QueryRowContext(ctx, `
 		SELECT fish_id, species, name, COALESCE(owner,''), COALESCE(place,''),
-		       COALESCE(weight_g,0), COALESCE(length_m,0), COALESCE(grade,0), COALESCE(ts,0), catches
+		       COALESCE(weight_g,0), COALESCE(length_m,0), COALESCE(grade,0), COALESCE(ts,0), catches,
+		       COALESCE(uid,0)
 		FROM named_fish WHERE fish_id=?`, fishID)
 	nf := &NamedFish{}
 	if err := row.Scan(&nf.FishID, &nf.Species, &nf.Name, &nf.Owner, &nf.Place,
-		&nf.WeightG, &nf.LengthM, &nf.Grade, &nf.TS, &nf.Catches); err != nil {
+		&nf.WeightG, &nf.LengthM, &nf.Grade, &nf.TS, &nf.Catches, &nf.UID); err != nil {
 		return nil, err
 	}
 	return nf, nil
@@ -807,10 +817,10 @@ func (d *DB) NamedFishGet(ctx context.Context, fishID string) (*NamedFish, error
 // 不能把 ON CONFLICT DO NOTHING 的 0 行影响误报成命名成功。
 func (d *DB) NamedFishInsert(ctx context.Context, nf *NamedFish) error {
 	res, err := d.SQL.ExecContext(ctx, `
-		INSERT INTO named_fish(fish_id, species, name, owner, place, weight_g, length_m, grade, ts, catches)
-		VALUES(?,?,?,?,?,?,?,?,?,?)
+		INSERT INTO named_fish(fish_id, species, name, owner, place, weight_g, length_m, grade, ts, catches, uid)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (fish_id) DO NOTHING`,
-		nf.FishID, nf.Species, nf.Name, nf.Owner, nf.Place, nf.WeightG, nf.LengthM, nf.Grade, nf.TS, nf.Catches)
+		nf.FishID, nf.Species, nf.Name, nf.Owner, nf.Place, nf.WeightG, nf.LengthM, nf.Grade, nf.TS, nf.Catches, nf.UID)
 	if err != nil {
 		return err
 	}
