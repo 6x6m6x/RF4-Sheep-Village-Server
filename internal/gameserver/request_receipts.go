@@ -33,7 +33,9 @@ const (
 // 这些命令只要求服务端应答，本身没有副作用，重复执行也无害；如果照常
 // 落库，24/1 在移动时约 100 次/秒，会把 request_receipts 撑到千万行。
 var receiptSkipCmds = map[string]bool{
-	"24/1": true, // social/move 位置上报
+	"24/1":  true, // social/move 位置上报
+	"24/19": true, // 资料卡：纯读，列表场景每张卡触发，落回执会多 2 次写事务
+	"24/18": true, // 完整资料页：纯读，同上
 }
 
 type ctxReplyCapture struct {

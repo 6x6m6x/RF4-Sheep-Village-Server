@@ -389,6 +389,15 @@ func (s *Server) EnsurePlayer(ctx context.Context, uid int64) error {
 	if _, _, err := s.removeItemsAndRepairRigs(ctx, uid, nil); err != nil {
 		return fmt.Errorf("修复物品装配引用: %w", err)
 	}
+	// 老玩家短路：SeedStarterBundle 自身的判据就是「背包/钓组/护圈里已有任意物品」，
+	// 这里用完全相同的判据提前判断，避免白构造 33 件 starter（逐件查 item_def、
+	// 钓竿 rebuildRod 约 7 次查询）。判据一致 => 行为零变化；
+	// 物品被卖空的玩家仍会照原逻辑重新播种，与改动前完全相同。
+	if n, err := s.DB.CountItemsByContainers(ctx, uid, []string{"backpack", "rig", "keepnet"}); err != nil {
+		return fmt.Errorf("检查 starter 是否已播种: %w", err)
+	} else if n > 0 {
+		return nil
+	}
 	var parsed struct {
 		Items []struct {
 			ItemID string `json:"item_id"`
