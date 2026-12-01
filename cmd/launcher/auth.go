@@ -33,6 +33,12 @@ func (a *app) withRemoteAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// 远程只读状态接口免登录：另一台机器打开控制中心首页即可看到
+		// 启动/运行状态；所有控制类 API（start/stop/restart 等）仍需 Bearer token。
+		if r.Method == http.MethodGet && isReadOnlyStatusPath(p) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if admin.VerifyToken(secret, r.Header.Get("Authorization")) == "" {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.Header().Set("WWW-Authenticate", "Bearer")
@@ -56,4 +62,14 @@ func isLoopbackRemote(remoteAddr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// isReadOnlyStatusPath 列出远程可免登录读取的状态接口。
+// 只包含 GET 且无副作用的端点；任何会改变服务状态的接口都不在此列。
+func isReadOnlyStatusPath(p string) bool {
+	switch p {
+	case "/api/status", "/api/overview", "/api/hosts":
+		return true
+	}
+	return false
 }
