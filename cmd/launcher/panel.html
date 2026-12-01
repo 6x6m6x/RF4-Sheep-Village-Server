@@ -269,6 +269,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
           </div>
         </div>
       </div>
+      <div class="notice game-msg" id="launchResult" hidden></div>
       <div class="notice bad game-msg" id="lastError" hidden></div>
       <div class="game-msg" id="gameNotice" hidden></div>
 
@@ -889,6 +890,9 @@ function renderStatus(st){
   renderHero(st);
   renderServices(st);
   renderSteps(st);
+  const lres = document.getElementById("launchResult");
+  if(st.launch_result){ lres.hidden = false; lres.textContent = "启动结果：" + st.launch_result; }
+  else lres.hidden = true;
   const err = document.getElementById("lastError");
   if(st.last_error){ err.hidden = false; err.innerHTML = '<span class="grow"></span><button class="btn ghost sm" onclick="showView(\'diag\')">查看日志</button>'; err.querySelector(".grow").textContent = "最近一次出错：" + st.last_error; }
   else err.hidden = true;
