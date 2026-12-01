@@ -93,7 +93,9 @@ func (l adminLogger) Error(msg string, args ...any) { l.l.Error(logMessage(msg, 
 
 func main() {
 	configPath := flag.String("config", "config.yaml", "配置文件路径")
-	panelAddr := flag.String("panel-addr", "127.0.0.1:9500", "控制面板监听地址（仅本机）")
+	// 默认监听所有网卡，双击 launcher 即开启远程管理（http://服务器IP:9500）。
+	// 本机浏览器打开时 normalizeLocal 会把 0.0.0.0 转成 127.0.0.1。
+	panelAddr := flag.String("panel-addr", "0.0.0.0:9500", "控制面板监听地址（默认所有网卡，远程可访问）")
 	adminUser := flag.String("admin-user", "", "初始管理员用户名（默认取配置 admin.username）")
 	adminPass := flag.String("admin-pass", "", "初始管理员密码（默认取配置 admin.password）")
 	staticDB := flag.String("static-db", "", "静态配置库路径（默认取 sqlite.static_path）")
