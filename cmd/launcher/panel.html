@@ -272,7 +272,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
       <div class="notice bad game-msg" id="lastError" hidden></div>
       <div class="game-msg" id="gameNotice" hidden></div>
 
-      <div class="section-title"><h2>开始前确认这三件事</h2><span id="stepsSummary"></span></div>
+      <div class="section-title"><h2>开始前确认这两件事</h2><span id="stepsSummary"></span></div>
       <div class="card steps">
         <div class="step" id="stepServer">
           <div class="step-mark">1</div>
@@ -281,31 +281,11 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
             <p class="step-desc" id="stepServerDesc">服务器会在后台自动启动，出问题时也会自动重启。</p>
           </div>
         </div>
-        <div class="step" id="stepGame">
+        <div class="step" id="stepRemote">
           <div class="step-mark">2</div>
           <div>
-            <div class="step-head"><b>告诉我游戏装在哪里</b><span class="pill idle" id="stepGameState">未设置</span></div>
-            <p class="step-desc">找到游戏安装目录下的 <code>rf4_x64.exe</code>，把它的完整路径粘贴到这里。只需设置一次。</p>
-            <div class="step-body">
-              <div class="path-row">
-                <input id="gamePath" type="text" spellcheck="false" placeholder="例如 D:\Games\RF4\rf4_x64.exe" oninput="markGamePathDirty()" onkeydown="if(event.key==='Enter') saveGamePath()">
-                <button class="btn" id="gameSaveBtn" onclick="saveGamePath()">保存</button>
-              </div>
-              <div class="path-hint">小技巧：在文件夹里按住 Shift 右键点击 rf4_x64.exe，选「复制为路径」。启动时会附带 <code>-region <b id="gameRegion">CN</b></code>。</div>
-            </div>
-          </div>
-        </div>
-        <div class="step" id="stepHosts">
-          <div class="step-mark">3</div>
-          <div>
-            <div class="step-head">
-              <b>让游戏连到服务器</b>
-              <div class="seg" role="radiogroup" aria-label="游戏连接到">
-                <button id="hostsLocalBtn" role="radio" onclick="setHosts('local')">服务器</button>
-                <button id="hostsOfficialBtn" role="radio" onclick="setHosts('official')">官方服务器</button>
-              </div>
-            </div>
-            <p class="step-desc" id="hostsDesc">选「服务器」后，游戏登录时会连到这台电脑；想回官方服务器玩，切回来即可。切换后需要重新登录游戏。</p>
+            <div class="step-head"><b id="stepRemoteTitle">远程管理服务正在运行</b><span class="pill idle" id="stepRemoteState">检查中</span></div>
+            <p class="step-desc" id="stepRemoteDesc">远程管理服务随服务器一起启动，另一台机器可访问控制中心。</p>
           </div>
         </div>
       </div>
@@ -471,7 +451,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "已运行": "Uptime",
   "已连接": "Connected",
   "库未就绪": "Database not ready",
-  "开始前确认这三件事": "Check these three things first",
+  "开始前确认这两件事": "Check these two things first",
   "开始游戏": "Start game",
   "异常": "Error",
   "打开管理后台": "Open admin console",
@@ -646,7 +626,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
     ["^当前版本过旧，建议尽快升级到 (.+)$", "This version is old; upgrade to {0} soon"],
     ["^新版本 (.+) 可以下载了$", "Version {0} is now available"],
     ["^已复制 (.+?) 行$", "Copied {0} lines"],
-    ["^已完成 (.+?)/3$", "{0}/3 done"],
+    ["^已完成 (.+?)/2$", "{0}/2 done"],
     ["^有新的(.+?)可以下载；当前版本也可以继续使用。$", "A new {0} is available; you can keep using the current version."],
     ["^检查于 (.+)$", "Checked {0}"],
     ["^「(.+)」没有正常运行。请在组件表中查看对应进程日志。$", "Component not running properly: {0}. Check its log in the component table."],
@@ -795,7 +775,6 @@ const logState = {};
 let logsReady = false;
 let lastStatus = null;
 let authRequired = false;
-let gamePathDirty = false;
 let activeLog = NAMES[0];
 let currentView = viewFromHash();
 
@@ -885,7 +864,6 @@ function renderStatus(st){
   renderVersionCard(st);
   renderUpdate(st.update);
   renderGameConfig(st);
-  renderHosts(st);
   renderHero(st);
   renderServices(st);
   renderSteps(st);
@@ -900,8 +878,7 @@ function renderHero(st){
   const title = document.getElementById("heroTitle");
   const text = document.getElementById("heroText");
   const primary = document.getElementById("heroPrimary");
-  const hasPath = !!document.getElementById("gamePath").value.trim();
-  const local = st && st.hosts === "local";
+  const hasPath = !!((st && st.game_path) || "").trim();
   const tone = s.tone === "idle" ? "" : s.tone;
   hero.dataset.tone = tone || "idle";
   document.getElementById("heroIcon").innerHTML = s.key === "stopped" ? ICONS.stop : ICONS[s.tone] || ICONS.busy;
@@ -909,8 +886,8 @@ function renderHero(st){
   if(s.key === "running"){
     const up = Math.min(...s.procs.map(p => p.uptime_s || 0));
     title.textContent = "服务器运行中";
-    text.textContent = !hasPath ? "还差一步：在下方填写游戏位置，就能从这里直接开始游戏。"
-      : !local ? "游戏目前会连到官方服务器。想玩服务器，请在下方第 3 步切换。"
+    text.textContent = !hasPath
+      ? "游戏位置尚未配置，请在服务端设置后开始游戏。"
       : "一切就绪，可以开始游戏了。已稳定运行 " + humanUptime(up) + "。";
     primary.textContent = "开始游戏";
     primary.disabled = !hasPath || primary.dataset.busy === "1";
@@ -947,12 +924,12 @@ function heroPrimary(){
 
 function renderSteps(st){
   const s = serverState(st);
-  const set = (id, done, pillText, pillTone) => {
+  const set = (id, done, pillText, pillTone, icon) => {
     const step = document.getElementById(id);
     step.classList.toggle("done", done);
     step.classList.toggle("todo", !done);
-    const n = {stepServer:"1", stepGame:"2", stepHosts:"3"}[id];
-    step.querySelector(".step-mark").innerHTML = done ? ICONS.check : n;
+    const n = {stepServer:"1", stepRemote:"2"}[id];
+    step.querySelector(".step-mark").innerHTML = done ? ICONS.check : (icon || n);
     if(pillText !== undefined){
       const pill = document.getElementById(id + "State");
       pill.textContent = pillText;
@@ -961,12 +938,17 @@ function renderSteps(st){
   };
   const serverPill = {running:["运行中","ok"], init:["准备中","warn"], starting:["启动中","warn"], stopped:["已停止","idle"], failed:["异常","bad"], partial:["部分运行","warn"], offline:["连接不上","bad"]}[s.key];
   set("stepServer", s.key === "running", serverPill[0], serverPill[1]);
-  const hasPath = !!((st && st.game_path) || document.getElementById("gamePath").value || "").trim();
-  set("stepGame", hasPath, hasPath ? "已设置" : "未设置", hasPath ? "ok" : "warn");
-  const hostsDone = !!(st && st.hosts === "local");
-  set("stepHosts", hostsDone);
-  const done = [s.key === "running", hasPath, hostsDone].filter(Boolean).length;
-  document.getElementById("stepsSummary").textContent = st ? (done === 3 ? "全部完成" : `已完成 ${done}/3`) : "状态读取中断";
+  // 远程管理服务：能读到 /api/status 即为运行中，读不到为异常。
+  const remoteOK = !!st;
+  set("stepRemote", remoteOK, remoteOK ? "运行中" : "异常", remoteOK ? "ok" : "bad");
+  const rt = document.getElementById("stepRemoteTitle");
+  if(rt) rt.textContent = remoteOK ? "远程管理服务正在运行" : "远程管理服务异常";
+  const rd = document.getElementById("stepRemoteDesc");
+  if(rd) rd.textContent = remoteOK
+    ? "远程管理服务随服务器一起启动，另一台机器可访问控制中心。"
+    : "读不到服务状态，请确认 launcher 正在运行、9500 端口已放行。";
+  const done = [s.key === "running", remoteOK].filter(Boolean).length;
+  document.getElementById("stepsSummary").textContent = st ? (done === 2 ? "全部完成" : `已完成 ${done}/2`) : "状态读取中断";
 }
 
 function renderServices(st){
@@ -1167,40 +1149,9 @@ async function dismissUpdate(){
   }
 }
 
-// ---- 游戏连接（hosts 解析）----
-function renderHosts(st){
-  const mode = (st && st.hosts) || "unknown";
-  const lb = document.getElementById("hostsLocalBtn"), ob = document.getElementById("hostsOfficialBtn");
-  lb.classList.toggle("on", mode === "local");
-  ob.classList.toggle("on", mode === "official");
-  lb.setAttribute("aria-checked", String(mode === "local"));
-  ob.setAttribute("aria-checked", String(mode === "official"));
-  const desc = document.getElementById("hostsDesc");
-  desc.textContent = mode === "local"
-    ? "已设置好：游戏登录时会连到这台电脑上的服务器。想回官方服务器玩，切回来并重新登录游戏即可。"
-    : mode === "official"
-    ? "现在游戏会连到官方服务器。选「服务器」后，重新登录游戏即可连到这台电脑。"
-    : "读不到当前设置。选一个选项即可，切换后需要重新登录游戏。";
-}
-
-async function setHosts(mode){
-  const btns = [document.getElementById("hostsLocalBtn"), document.getElementById("hostsOfficialBtn")];
-  btns.forEach(b => b.disabled = true);
-  try{
-    const r = await apiFetch(`/api/hosts?mode=${mode}`, {method:"POST"});
-    if(!r.ok) throw new Error(await readAPIError(r, "切换失败"));
-    await refresh();
-  }catch(e){
-    setGameNotice("切换游戏连接失败：" + (e.message || String(e)), "bad");
-  }finally{
-    btns.forEach(b => b.disabled = false);
-  }
-}
-
 function renderOffline(){
   setHealth("bad", "连接中断");
   renderUpdate(null);
-  renderHosts(null);
   renderHero(null);
   renderVersionCard(null);
   renderServices(null);
@@ -1215,7 +1166,6 @@ function renderNeedAuth(){
   const hint = document.getElementById("healthText");
   if(hint) hint.textContent = "请先登录管理后台";
   renderUpdate(null);
-  renderHosts(null);
   renderHero(null);
   renderVersionCard(null);
   renderServices(null);
@@ -1232,20 +1182,10 @@ function setHealth(tone, text){
 
 // ---- 游戏启动 ----
 function renderGameConfig(st){
-  const input = document.getElementById("gamePath");
-  if(!gamePathDirty && document.activeElement !== input){
-    input.value = st.game_path || "";
-  }
-  document.getElementById("gameRegion").textContent = st.game_region || "CN";
   const s = serverState(st);
   const map = {running:["ok","服务器运行中"], init:["warn","正在准备"], starting:["warn","正在启动"], stopped:["bad","服务器已停止"], failed:["bad","有组件异常"], partial:["warn","部分运行"]};
   const [tone, text] = map[s.key] || ["bad","连接中断"];
   setHealth(tone, text);
-}
-
-function markGamePathDirty(){
-  gamePathDirty = true;
-  if(lastStatus) renderHero(lastStatus);
 }
 
 function setGameNotice(message, type=""){
@@ -1262,45 +1202,12 @@ async function readAPIError(r, fallback){
   try{ return (await r.json()).error || fallback; }catch(e){ return fallback; }
 }
 
-async function saveGamePath(silent=false){
-  const input = document.getElementById("gamePath");
-  const path = input.value.trim().replace(/^"(.*)"$/, "$1");
-  input.value = path;
-  if(!path){
-    setGameNotice("请先填写 rf4_x64.exe 的完整路径。", "bad");
-    return false;
-  }
-  const saveBtn = document.getElementById("gameSaveBtn");
-  saveBtn.disabled = true;
-  try{
-    const r = await apiFetch("/api/game/config", {
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({path})
-    });
-    if(!r.ok) throw new Error(await readAPIError(r, "保存失败"));
-    const data = await r.json();
-    input.value = data.path;
-    document.getElementById("gameRegion").textContent = data.region || "CN";
-    gamePathDirty = false;
-    if(!silent) setGameNotice("已保存游戏位置。", "ok");
-    await refresh();
-    return true;
-  }catch(e){
-    setGameNotice(e.message || String(e), "bad");
-    return false;
-  }finally{
-    saveBtn.disabled = false;
-  }
-}
-
 async function launchGame(){
   const btn = document.getElementById("heroPrimary");
   btn.disabled = true;
   btn.dataset.busy = "1";
   btn.textContent = "正在启动游戏…";
   try{
-    if(gamePathDirty && !(await saveGamePath(true))) return;
     const r = await apiFetch("/api/game/launch", {
       method:"POST",
       headers:{"Content-Type":"application/json"},
