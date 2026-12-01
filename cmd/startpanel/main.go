@@ -47,7 +47,11 @@ var (
 	pGetClientRect   = user32.NewProc("GetClientRect")
 	pSetTimer        = user32.NewProc("SetTimer")
 	pLoadCursor      = user32.NewProc("LoadCursorW")
-	pGetModuleHandle = kernel32.NewProc("GetModuleHandleW")
+	pGetModuleHandle      = kernel32.NewProc("GetModuleHandleW")
+	pCreateToolhelpSnap   = kernel32.NewProc("CreateToolhelp32Snapshot")
+	pProcess32First       = kernel32.NewProc("Process32FirstW")
+	pProcess32Next        = kernel32.NewProc("Process32NextW")
+	pCloseHandle          = kernel32.NewProc("CloseHandle")
 	pInvalidateRect  = user32.NewProc("InvalidateRect")
 	pCreateBrush     = gdi32.NewProc("CreateSolidBrush")
 	pDeleteObject    = gdi32.NewProc("DeleteObject")
@@ -105,6 +109,20 @@ type paintStruct struct {
 }
 
 type rect struct{ left, top, right, bottom int32 }
+
+// PROCESSENTRY32W：进程枚举结构（thlpd 用不到，size 必须正确）。
+type processEntry32 struct {
+	Size              uint32
+	CntUsage          uint32
+	Th32ProcessID     uint32
+	Th32DefaultHeapID uintptr
+	Th32ModuleID      uint32
+	CntThreads        uint32
+	Th32ParentProcessID uint32
+	PriClassBase      int32
+	Flags             uint32
+	ExeFile           [260]uint16
+}
 
 func main() {
 	defer func() { _ = recover() }()
@@ -205,13 +223,30 @@ type procStat struct {
 	info string
 }
 
+// procRunning 用 Windows 进程快照直接枚举，不启动任何子进程
+// （tasklist 会在 windowsgui 程序下弹黑窗，绝对不能用）。
 func procRunning(name string) procStat {
-	out, err := exec.Command("tasklist", "/FI", "IMAGENAME eq "+name, "/NH").Output()
-	if err != nil {
+	const th32csSnapProcess = 0x00000002
+	snap, _, _ := pCreateToolhelpSnap.Call(th32csSnapProcess, 0)
+	if snap == 0 || snap == ^uintptr(0) {
 		return procStat{false, "检测失败"}
 	}
-	if strings.Contains(strings.ToLower(string(out)), strings.ToLower(name)) {
-		return procStat{true, "运行中"}
+	defer pCloseHandle.Call(snap)
+	var e processEntry32
+	e.Size = uint32(unsafe.Sizeof(e))
+	r, _, _ := pProcess32First.Call(snap, uintptr(unsafe.Pointer(&e)))
+	if r == 0 {
+		return procStat{false, "检测失败"}
+	}
+	for {
+		exeName := syscall.UTF16ToString(e.ExeFile[:])
+		if strings.EqualFold(exeName, name) {
+			return procStat{true, "运行中"}
+		}
+		r, _, _ = pProcess32Next.Call(snap, uintptr(unsafe.Pointer(&e)))
+		if r == 0 {
+			break
+		}
 	}
 	return procStat{false, "未运行"}
 }
