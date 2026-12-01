@@ -235,12 +235,15 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 	// ——首轮实测徽章"48分钟"恒定不变即此（hook dump start=142192696=W购+48）。
 	// 因此下发编码取：**f2=剩余游戏分钟、f4=W+3**，代回公式恰输出真实剩余，
 	// 推送间隔内随 W 自然递减；叠加购票（剩余>单次时长）同样精确。
-	// 到期条目不再下发：客户端徽章按条目存在性渲染，保留会让图标在到期
-	// 后残留（2026-11-05 实测）；限购由服务端 3/38 拒绝并回业务失败文案。
+	// 下发口径：只要买过（purchases>0）就下发条目——客户端购买面板按
+	// f1=purchases 显示「已购买 N 次」，限购锁死（purchases=3/remaining=0）
+	// 必须保留条目，否则面板显示未购买、与官服行为不符。
+	// 剩余时长为 0 时 f2=0 且 f4(start)=0：客户端徽章公式
+	// 剩余=f2+min(f4,W+3)-W-3 = -W-3 < 0，按不存在渲染，不会残留「还剩0天」。
 	tripStates, _ := s.DB.TripStates(ctx, uid)
 	vouchers := make([]*proto.Value, 0, len(tripStates))
 	for _, st := range tripStates {
-		if st.Purchases <= 0 || st.RemainingSec <= 0 {
+		if st.Purchases <= 0 {
 			continue
 		}
 		remainGameMin := int64(st.RemainingSec * 24 / 60)
@@ -249,7 +252,7 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 		}
 		var started uint32
 		var start int64
-		if st.LastConsumeTS > 0 {
+		if st.RemainingSec > 0 && st.LastConsumeTS > 0 {
 			started = 1
 			start = wNow + 3
 		}

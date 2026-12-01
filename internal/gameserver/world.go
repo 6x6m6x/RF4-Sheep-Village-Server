@@ -606,9 +606,24 @@ func hPlaceTripTx(ctx *Ctx) ([]byte, bool) {
 		return nil, false
 	}
 	if purchases >= tripMaxPurchases {
-		ctx.Log.Info("3/38 购买次数已达上限", "place", place, "purchases", purchases)
-		ctx.ReplyFailure("System.InvalidOperationException", "该钓鱼游购买次数已达上限")
-		return nil, true
+		// 官服行为：购买面板读档案 f23.f1=purchases 显示「已购买 3 次」，
+		// 客户端据此本地拦截并提示「已经购买三次」，不会走到 3/38。
+		// 服务端收到越权请求时回一份未变化的档案（不扣款、不写库），
+		// 既非红字、也不会让客户端误判购买成功；档案里的 purchases=3 会让
+		// 面板继续保持「已购买 3 次」状态。
+		ctx.Log.Info("3/38 购买次数已达上限，回档案不扣款", "place", place, "purchases", purchases)
+		_ = tx.Rollback()
+		p, perr := srv.BuildProfile307W(cctx, uid, worldTotalGameMin(time.Now()))
+		if perr != nil {
+			ctx.Log.Warn("3/38 限购档案构造失败", "err", perr)
+			return nil, false
+		}
+		body, berr := proto.EncodeValue(p, ctx.Sess.Table())
+		if berr != nil {
+			return nil, false
+		}
+		ctx.Sess.Push2_1()
+		return body, true
 	}
 	if gold {
 		if walletErr := applyWalletTx(cctx, tx, uid, 0, -price,

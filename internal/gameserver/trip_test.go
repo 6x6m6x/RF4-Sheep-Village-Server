@@ -271,12 +271,18 @@ func TestPlaceTripPurchaseCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := tripTestCtx(srv, uid, tripArgs(place, false, 29800), true)
-	if body, handled := hPlaceTripTx(ctx); !handled || body != nil {
-		t.Fatalf("超限购票应回业务失败: handled=%v body=%v", handled, body != nil)
+	body, handled := hPlaceTripTx(ctx)
+	if !handled || body == nil {
+		t.Fatalf("超限购票应回未变化档案（非红字）: handled=%v body=%v", handled, body != nil)
 	}
 	remaining, _, purchases := tripStateRow(t, srv, uid, place)
 	if purchases != 3 || remaining != 18000 {
 		t.Fatalf("超限后状态不应变化: remaining=%.0f purchases=%d", remaining, purchases)
+	}
+	// 档案 f23 必须仍带该地点 purchases=3，客户端购买面板据此显示「已购买 3 次」。
+	vouchers := profileVouchers(t, srv, uid)
+	if len(vouchers) != 1 || u64Of(vouchers[0].Fields[1].Num) != 3 {
+		t.Fatalf("超限后 f23 应显示已买 3 次: %v", vouchers)
 	}
 }
 
