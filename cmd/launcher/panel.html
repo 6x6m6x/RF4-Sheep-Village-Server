@@ -251,7 +251,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
         <div class="hero" id="hero" data-tone="busy">
           <div class="hero-icon" id="heroIcon"></div>
           <div class="hero-copy">
-            <h1 id="heroTitle">正在连接本地服务器…</h1>
+            <h1 id="heroTitle">正在连接服务器…</h1>
             <p id="heroText">稍等片刻，状态会自动刷新。</p>
           </div>
           <div class="hero-actions">
@@ -269,7 +269,6 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
           </div>
         </div>
       </div>
-      <div class="notice game-msg" id="launchResult" hidden></div>
       <div class="notice bad game-msg" id="lastError" hidden></div>
       <div class="game-msg" id="gameNotice" hidden></div>
 
@@ -278,7 +277,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
         <div class="step" id="stepServer">
           <div class="step-mark">1</div>
           <div>
-            <div class="step-head"><b>本地服务器在运行</b><span class="pill idle" id="stepServerState">检查中</span></div>
+            <div class="step-head"><b>服务器在运行</b><span class="pill idle" id="stepServerState">检查中</span></div>
             <p class="step-desc" id="stepServerDesc">服务器会在后台自动启动，出问题时也会自动重启。</p>
           </div>
         </div>
@@ -300,13 +299,13 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
           <div class="step-mark">3</div>
           <div>
             <div class="step-head">
-              <b>让游戏连到本地服务器</b>
+              <b>让游戏连到服务器</b>
               <div class="seg" role="radiogroup" aria-label="游戏连接到">
-                <button id="hostsLocalBtn" role="radio" onclick="setHosts('local')">本地服务器</button>
+                <button id="hostsLocalBtn" role="radio" onclick="setHosts('local')">服务器</button>
                 <button id="hostsOfficialBtn" role="radio" onclick="setHosts('official')">官方服务器</button>
               </div>
             </div>
-            <p class="step-desc" id="hostsDesc">选「本地服务器」后，游戏登录时会连到这台电脑；想回官方服务器玩，切回来即可。切换后需要重新登录游戏。</p>
+            <p class="step-desc" id="hostsDesc">选「服务器」后，游戏登录时会连到这台电脑；想回官方服务器玩，切回来即可。切换后需要重新登录游戏。</p>
           </div>
         </div>
       </div>
@@ -387,7 +386,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "/admin/ · 本页": "/admin/ · this page",
   "1 · 先确认「游戏本体路径」": "1 · Confirm the game path first",
   "2 · 点「开始游戏」": "2 · Click \"Start game\"",
-  "3 · 连本地服务器还是官方": "3 · Local server or official",
+  "3 · 连服务器还是官方": "3 · Server or official",
   "4 · 管理后台能做什么": "4 · What the admin console does",
   "5 · 出问题了看哪里": "5 · Where to look when something breaks",
   "6 · 存档与备份": "6 · Save data and backups",
@@ -398,7 +397,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "、": ", ",
   "。": ".",
   "「": "\"",
-  "「让游戏连到本地服务器」里选本地，游戏登录时会连到这台电脑；想回官方服就切回官方，然后重新登录游戏。切换只改本机 hosts，不改游戏文件。": "Under \"Make the game connect to the local server\", pick local and game sign-in connects to this PC; to go back to the official server, switch back and sign in to the game again. Switching only changes this PC's hosts file, not the game files.",
+  "「让游戏连到服务器」里选本地，游戏登录时会连到这台电脑；想回官方服就切回官方，然后重新登录游戏。切换只改本机 hosts，不改游戏文件。": "Under \"Make the game connect to the server\", pick local and game sign-in connects to this PC; to go back to the official server, switch back and sign in to the game again. Switching only changes this PC's hosts file, not the game files.",
   "」": "\"",
   "」「": ", ",
   "」没有正常运行。可以先试试重启；如果反复出现，请到「诊断」查看日志。": "\" is not running properly. Try restarting; if it keeps happening, check logs under Diagnostics.",
@@ -511,8 +510,8 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "未知": "Unknown",
   "未设置": "Not set",
   "未读取": "Not read",
-  "本地服务器": "Local server",
-  "本地服务器在运行": "Local server is running",
+  "服务器": "Server",
+  "服务器在运行": "Server is running",
   "本地构建": "Local build",
   "本项目免费开源，作者未收取任何费用，谨防被骗，四个QQ交流群：379233540、225460820、1128152596、1134665746": "This project is free and open source; the author charges nothing. Beware of scams. Four QQ groups: 379233540, 225460820, 1128152596, 1134665746.",
   "构建": "Build",
@@ -535,14 +534,14 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "正在连接": "Connecting",
   "正在连接…": "Connecting…",
   "正在连接更新服务器…": "Connecting to the update server…",
-  "正在连接本地服务器…": "Connecting to the local server…",
+  "正在连接服务器…": "Connecting to the server…",
   "正在重试…": "Retrying…",
   "正式版": "stable release",
   "没有可复制的日志。": "No logs to copy.",
   "没有警告或错误。": "No warnings or errors.",
   "没能启动游戏：": "Could not launch the game: ",
   "游戏已启动，窗口出现可能需要几秒钟。": "The game has launched; its window may take a few seconds to appear.",
-  "游戏目前会连到官方服务器。想玩本地服务器，请在下方第 3 步切换。": "The game connects to the official server now. To play on the local server, switch in step 3 below.",
+  "游戏目前会连到官方服务器。想玩服务器，请在下方第 3 步切换。": "The game connects to the official server now. To play on the server, switch in step 3 below.",
   "游戏连接到": "The game connects to",
   "游戏逻辑": "Game logic",
   "游戏逻辑和登录与连接进程的标准输出。": "Standard output of the game logic and login & connection processes.",
@@ -555,7 +554,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "状态读取中断": "Status read interrupted",
   "状态连接中断，已保留当前后台页面。": "Status connection lost; the current admin page is kept.",
   "玩家数据库": "Player database",
-  "现在游戏会连到官方服务器。选「本地服务器」后，重新登录游戏即可连到这台电脑。": "The game connects to the official server now. Choose \"Local server\", then sign in to the game again to connect to this PC.",
+  "现在游戏会连到官方服务器。选「服务器」后，重新登录游戏即可连到这台电脑。": "The game connects to the official server now. Choose \"Server\", then sign in to the game again to connect to this PC.",
   "登录": "Sign in",
   "登录与连接": "Login & connection",
   "登录后才能改玩家数据、保存设置。不登录也能看总览、商店、参数、水域这些页面，玩家管理会拦着。": "Signing in is required to edit player data and save settings. You can still browse dashboard, shop, tunables and waters without signing in; player management stays locked.",
@@ -581,7 +580,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "见 config.yaml": "See config.yaml",
   "角色存档": "Character saves",
   "角色数据都在本目录的": "Character data lives in",
-  "让游戏连到本地服务器": "Make the game connect to the local server",
+  "让游戏连到服务器": "Make the game connect to the server",
   "诊断与日志": "Diagnostics & logs",
   "请先填写 rf4_x64.exe 的完整路径。": "Enter the full path to rf4_x64.exe first.",
   "请先登录管理后台": "Please sign in to the admin console first",
@@ -608,13 +607,13 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "远程访问需要先在「管理后台」登录；登录成功后本页会自动恢复。": "Remote access requires signing in to the Admin Console first; this page resumes automatically after login.",
   "连不上": "Can't connect",
   "连不上管理后台": "Can't reach the admin console",
-  "连接上本地服务器后会自动打开管理后台。": "The admin console opens automatically once the local server is reachable.",
+  "连接上服务器后会自动打开管理后台。": "The admin console opens automatically once the server is reachable.",
   "连接不上": "Not connected",
-  "连接不上本地服务器": "Can't connect to the local server",
+  "连接不上服务器": "Can't connect to the server",
   "连接中断": "Connection lost",
   "连接中断，暂时无法读取服务状态。": "Connection lost; service status is temporarily unavailable.",
-  "选「本地服务器」后，游戏登录时会连到这台电脑。想回官方服务器玩，切回来并重新登录游戏即可。": "After choosing \"Local server\", game sign-in goes to this PC. To play on the official server again, switch back and sign in to the game once more.",
-  "选「本地服务器」后，游戏登录时会连到这台电脑；想回官方服务器玩，切回来即可。切换后需要重新登录游戏。": "After choosing \"Local server\", game sign-in goes to this PC; to play on the official server again, switch back. Sign in to the game again after switching.",
+  "选「服务器」后，游戏登录时会连到这台电脑。想回官方服务器玩，切回来并重新登录游戏即可。": "After choosing \"Server\", game sign-in goes to this PC. To play on the official server again, switch back and sign in to the game once more.",
+  "选「服务器」后，游戏登录时会连到这台电脑；想回官方服务器玩，切回来即可。切换后需要重新登录游戏。": "After choosing \"Server\", game sign-in goes to this PC; to play on the official server again, switch back. Sign in to the game again after switching.",
   "遇到问题反馈时，请附上这里的内容": "Please include the content here when reporting issues",
   "邮件 / 审计": "Mail / audit",
   "部分运行": "Partly running",
@@ -890,9 +889,6 @@ function renderStatus(st){
   renderHero(st);
   renderServices(st);
   renderSteps(st);
-  const lres = document.getElementById("launchResult");
-  if(st.launch_result){ lres.hidden = false; lres.textContent = "启动结果：" + st.launch_result; }
-  else lres.hidden = true;
   const err = document.getElementById("lastError");
   if(st.last_error){ err.hidden = false; err.innerHTML = '<span class="grow"></span><button class="btn ghost sm" onclick="showView(\'diag\')">查看日志</button>'; err.querySelector(".grow").textContent = "最近一次出错：" + st.last_error; }
   else err.hidden = true;
@@ -914,7 +910,7 @@ function renderHero(st){
     const up = Math.min(...s.procs.map(p => p.uptime_s || 0));
     title.textContent = "服务器运行中";
     text.textContent = !hasPath ? "还差一步：在下方填写游戏位置，就能从这里直接开始游戏。"
-      : !local ? "游戏目前会连到官方服务器。想玩本地服务器，请在下方第 3 步切换。"
+      : !local ? "游戏目前会连到官方服务器。想玩服务器，请在下方第 3 步切换。"
       : "一切就绪，可以开始游戏了。已稳定运行 " + humanUptime(up) + "。";
     primary.textContent = "开始游戏";
     primary.disabled = !hasPath || primary.dataset.busy === "1";
@@ -936,7 +932,7 @@ function renderHero(st){
     text.textContent = "「" + bad.join("」「") + "」没有正常运行。可以先试试重启；如果反复出现，请到「诊断」查看日志。";
     primary.textContent = "重启服务器"; primary.dataset.mode = "restart"; primary.disabled = false;
   }else{
-    title.textContent = "连接不上本地服务器";
+    title.textContent = "连接不上服务器";
     text.textContent = "启动器可能已经退出。请重新打开「启动服务器」，再刷新本页面。";
     primary.textContent = "开始游戏"; primary.disabled = true;
   }
@@ -1183,7 +1179,7 @@ function renderHosts(st){
   desc.textContent = mode === "local"
     ? "已设置好：游戏登录时会连到这台电脑上的服务器。想回官方服务器玩，切回来并重新登录游戏即可。"
     : mode === "official"
-    ? "现在游戏会连到官方服务器。选「本地服务器」后，重新登录游戏即可连到这台电脑。"
+    ? "现在游戏会连到官方服务器。选「服务器」后，重新登录游戏即可连到这台电脑。"
     : "读不到当前设置。选一个选项即可，切换后需要重新登录游戏。";
 }
 
@@ -1348,7 +1344,7 @@ function syncAdminFrame(){
   start.textContent = "重试";
   if(!lastStatus){
     title.textContent = "正在连接";
-    text.textContent = "连接上本地服务器后会自动打开管理后台。";
+    text.textContent = "连接上服务器后会自动打开管理后台。";
     start.disabled = true;
     return;
   }

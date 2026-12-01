@@ -72,10 +72,6 @@ type app struct {
 	trayReady bool
 	trayColor int
 	trayTip   string
-
-	// 启动结果摘要：StartAll 结论写一次，拼进托盘提示并通过 /api/status 暴露。
-	launchResultMu sync.RWMutex
-	launchResult   string
 }
 
 type logger interface {
@@ -99,7 +95,7 @@ func main() {
 	adminUser := flag.String("admin-user", "", "初始管理员用户名（默认取配置 admin.username）")
 	adminPass := flag.String("admin-pass", "", "初始管理员密码（默认取配置 admin.password）")
 	staticDB := flag.String("static-db", "", "静态配置库路径（默认取 sqlite.static_path）")
-	noBrowser := flag.Bool("no-browser", false, "启动时不自动打开浏览器（无头/远程管理场景）；托盘菜单仍可手动打开")
+	noBrowser := flag.Bool("no-browser", true, "启动时不自动打开浏览器（无头/远程管理场景）；托盘菜单仍可手动打开")
 	flag.Parse()
 
 	// ---- 工作目录解析：依次在 CWD、exe 目录和 exe 上级目录寻找 config.yaml。
@@ -239,10 +235,8 @@ func main() {
 	go func() {
 		if err := app.sup.StartAll(); err != nil {
 			app.log.Error("进程启动失败: " + err.Error())
-			app.setLaunchResult("启动失败: " + err.Error())
 			return
 		}
-		app.setLaunchResult("启动成功：游戏服务已拉起")
 		if app.cfg.Launcher.HostsSwitch {
 			if err := hostsSetLocal(hostsFilePath(), loginDomains(app.cfg)); err != nil {
 				app.log.Warn("hosts 自动切换失败（请以管理员身份运行 launcher）: " + err.Error() +
@@ -346,44 +340,14 @@ func updateTrayIcon(a *app) {
 	a.adminMu.RLock()
 	adminReady := a.adminSrv != nil
 	a.adminMu.RUnlock()
-	var tip string
 	switch {
 	case running == 2 && adminReady:
-		tip = "fish-localserver：全部就绪" // 绿
+		a.setTray(0, "fish-localserver：全部就绪") // 绿
 	case running > 0 || adminReady:
-		tip = fmt.Sprintf("fish-localserver：%d/2 游戏服务，管理后台=%v", running, adminReady) // 黄
+		a.setTray(1, fmt.Sprintf("fish-localserver：%d/2 游戏服务，管理后台=%v", running, adminReady)) // 黄
 	default:
-		tip = "fish-localserver：已停止" // 红
+		a.setTray(2, "fish-localserver：已停止") // 红
 	}
-	// 把启动结果附在托盘提示末尾（远程可在 /api/status 看到同一结论）。
-	if r := a.launchResultSnapshot(); r != "" {
-		tip += " | " + r
-	}
-	a.setTray(tipColor(running, adminReady), tip)
-}
-
-func tipColor(running int, adminReady bool) int {
-	switch {
-	case running == 2 && adminReady:
-		return 0
-	case running > 0 || adminReady:
-		return 1
-	default:
-		return 2
-	}
-}
-
-func (a *app) setLaunchResult(v string) {
-	a.launchResultMu.Lock()
-	a.launchResult = v
-	a.launchResultMu.Unlock()
-	updateTrayIcon(a)
-}
-
-func (a *app) launchResultSnapshot() string {
-	a.launchResultMu.RLock()
-	defer a.launchResultMu.RUnlock()
-	return a.launchResult
 }
 
 // setTray 记录并应用托盘图标/提示。systray 未就绪时只记录状态，
@@ -436,7 +400,6 @@ func (a *app) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"current_version": buildinfo.Version,
 		"update":          update,
 		"update_status":   a.updateHealthSnapshot(),
-		"launch_result":   a.launchResultSnapshot(),
 	})
 }
 
