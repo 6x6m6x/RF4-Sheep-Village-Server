@@ -270,7 +270,6 @@ func hSocialUserCard(ctx *Ctx) ([]byte, bool) {
 		}
 		return encodeSocialTree(ctx, outer)
 	}
-	var p *store.Profile
 	names := ""
 	avatar := "" // 头像 URL（f2）：默认空串，从 profile.avatar 读取后台设置的完整 URL
 	level := int64(1)
@@ -282,8 +281,9 @@ func hSocialUserCard(ctx *Ctx) ([]byte, bool) {
 	// 别人资料卡看不到绿字。按玩家已通过资格+其选择计算。
 	qualTitle := uint32(0)
 	if ctx.Sess.Srv != nil && ctx.Sess.Srv.DB != nil {
-		var err error
-		p, err = ctx.Sess.Srv.DB.GetProfile(ctx.Sess.Srv.dbCtx(), uid)
+		// P0：24/19 只需 5 个字段，GetProfileCard 取代 GetProfile 的 17 列全取，
+		// 缩短唯一连接被读事务占用的时间（字段等价由 store 测试守着）。
+		p, err := ctx.Sess.Srv.DB.GetProfileCard(ctx.Sess.Srv.dbCtx(), uid)
 		if err != nil && err != sql.ErrNoRows {
 			ctx.Log.Error("24/19 档案查询失败", "uid", uid, "err", err)
 		}

@@ -214,6 +214,34 @@ func (s *Server) waterwayTrophyAfterCatch(ctx context.Context, uid int64, locLev
 	return []*store.Item{it}
 }
 
+// trophyDefinedWaters 一次查出所有配了奖杯物品的水域 systemID。
+// itemID 规则见 waterwayTrophyItemID：trophy_level_<去掉 level_ 前缀的水域号>。
+// 与逐域查询同一数据源 item_def，只是把 18 次点查压成 1 次范围查。
+func (s *Server) trophyDefinedWaters(ctx context.Context) map[string]bool {
+	out := map[string]bool{}
+	if s == nil || s.DB == nil {
+		return out
+	}
+	rows, err := s.DB.SQL.QueryContext(ctx,
+		`SELECT item_id FROM item_def WHERE item_id LIKE 'trophy_level_%'`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var itemID string
+		if rows.Scan(&itemID) != nil {
+			continue
+		}
+		suffix := strings.TrimPrefix(itemID, waterwayTrophyItemPrefix)
+		if suffix == "" {
+			continue
+		}
+		out["level_"+suffix] = true
+	}
+	return out
+}
+
 // ensureWaterwayTrophies 巡检所有水域，补发已经集齐但还没拿到的奖杯。登录、打开
 // 稀有鱼面板时调用，覆盖「离线期间集齐」与「升级前就已完成」两种历史情况。
 func (s *Server) ensureWaterwayTrophies(ctx context.Context, uid int64) []*store.Item {
@@ -242,8 +270,15 @@ func (s *Server) ensureWaterwayTrophies(ctx context.Context, uid int64) []*store
 	if err := rows.Err(); err != nil {
 		return nil
 	}
+	// P0：一次取出所有"有奖杯定义"的水域，避免每水域再单独查 item_def。
+	// 判定口径不变——grantWaterwayTrophy 内部仍按同一 itemID 校验，这里只是
+	// 提前跳过没有定义的域（原实现也会跳过），不新增/漏发任何奖杯。
+	defined := s.trophyDefinedWaters(ctx)
 	var out []*store.Item
 	for _, loc := range locs {
+		if !defined[loc] {
+			continue
+		}
 		it, gerr := s.grantWaterwayTrophy(ctx, uid, loc)
 		if gerr != nil {
 			s.log.Warn("水域奖杯巡检单点失败", "uid", uid, "water", loc, "err", gerr)

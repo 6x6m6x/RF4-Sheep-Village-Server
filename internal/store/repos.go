@@ -41,6 +41,42 @@ func (d *DB) EnsureProfile(ctx context.Context, uid int64) (*Profile, error) {
 	return d.GetProfile(ctx, uid)
 }
 
+// ProfileCard 是 24/19 玩家资料卡真正用到的 5 个字段。
+// 单卡场景 GetProfile 取 17 列是浪费：SQLite 唯一连接被读查询占用更久。
+type ProfileCard struct {
+	UID    int64
+	Name   string
+	Avatar string
+	Level  int64
+	Role   int64
+	Region string
+}
+
+// GetProfileCard 只取玩家卡的 5 个字段（avatar 旧库缺失时降级为空串）。
+// 字段口径必须与 GetProfile 完全一致——24/19 从 GetProfile 切过来不改变任何下发值。
+func (d *DB) GetProfileCard(ctx context.Context, uid int64) (*ProfileCard, error) {
+	avatarSel := ""
+	if d.HasAvatarColumn() {
+		avatarSel = "COALESCE(avatar,''), "
+	}
+	row := d.SQL.QueryRowContext(ctx, `
+		SELECT uid, name, level, role, COALESCE(region,'CN'), `+avatarSel+`1
+		FROM profile WHERE uid=?`, uid)
+	var c ProfileCard
+	var avatar sql.NullString
+	var dummy int
+	dest := []any{&c.UID, &c.Name, &c.Level, &c.Role, &c.Region}
+	if avatarSel != "" {
+		dest = append(dest, &avatar)
+	}
+	dest = append(dest, &dummy)
+	if err := row.Scan(dest...); err != nil {
+		return nil, err
+	}
+	c.Avatar = avatar.String
+	return &c, nil
+}
+
 // GetProfile 取档案。avatar 列在极旧的库快照里可能不存在，降级为空串。
 func (d *DB) GetProfile(ctx context.Context, uid int64) (*Profile, error) {
 	avatarSel := ""
