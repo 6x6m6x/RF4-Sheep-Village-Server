@@ -443,7 +443,7 @@ func hCompetitionLoad(ctx *Ctx) ([]byte, bool) {
 	if db == nil {
 		return competitionNull(ctx)
 	}
-	c, err := db.CompetitionForUser(ctx.Sess.Srv.dbCtx(), ctx.Sess.Userid)
+	c, err := db.ActiveCompetitionForUser(ctx.Sess.Srv.dbCtx(), ctx.Sess.Userid)
 	if err != nil {
 		ctx.Log.Error("6/2 当前竞赛查询失败", "err", err)
 		return competitionNull(ctx)
@@ -613,7 +613,7 @@ func firstCompetitionID(ctx *Ctx) string {
 // （实测 6/8=空 args、6/10=单个 bool），必须按 uid 反查，否则操作静默失败。
 // 返回对象而非 null，与官服 6/7/6/2 一致，避免客户端状态机收到 null 后卡死黑屏。
 func currentCompetitionObject(ctx *Ctx, db *store.DB) (*store.Competition, error) {
-	return db.CompetitionForUser(ctx.Sess.Srv.dbCtx(), ctx.Sess.Userid)
+	return db.ActiveCompetitionForUser(ctx.Sess.Srv.dbCtx(), ctx.Sess.Userid)
 }
 
 // competitionIDFromRequest 优先用请求显式携带的比赛 ID；官服多数操作命令不带，
@@ -636,7 +636,7 @@ func hCompetitionJoin(ctx *Ctx) ([]byte, bool) {
 	}
 	compID := firstCompetitionID(ctx)
 	if compID == "" {
-		c, err := db.CompetitionForUser(ctx.Sess.Srv.dbCtx(), ctx.Sess.Userid)
+		c, err := db.ActiveCompetitionForUser(ctx.Sess.Srv.dbCtx(), ctx.Sess.Userid)
 		if err != nil || c == nil {
 			return competitionNull(ctx)
 		}
@@ -745,7 +745,7 @@ func pushCompetitionCatch(ctx *Ctx, uid int64, fishKey string, weightG int64) {
 	if db == nil || ctx.Sess == nil {
 		return
 	}
-	c, err := db.CompetitionForUser(ctx.Sess.Srv.dbCtx(), uid)
+	c, err := db.ActiveCompetitionForUser(ctx.Sess.Srv.dbCtx(), uid)
 	if err != nil || c == nil || c.State != store.CompetitionRunning {
 		return
 	}
@@ -973,7 +973,7 @@ func hCompetitionTestJoin(ctx *Ctx) ([]byte, bool) {
 	if db == nil {
 		return competitionNull(ctx)
 	}
-	c, err := db.CompetitionForUser(ctx.Sess.Srv.dbCtx(), ctx.Sess.Userid)
+	c, err := db.ActiveCompetitionForUser(ctx.Sess.Srv.dbCtx(), ctx.Sess.Userid)
 	if err != nil || c == nil {
 		return competitionNull(ctx)
 	}

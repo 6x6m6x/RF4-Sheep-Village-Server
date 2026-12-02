@@ -272,3 +272,69 @@ func TestCompetitionForUserFallsBackToOwner(t *testing.T) {
 		t.Fatalf("按 owner 回退反查失败: got=%+v err=%v", got, err)
 	}
 }
+
+// TestActiveCompetitionForUserIgnoresFinished 回归：官服行为是比赛结束后
+// 赛事从列表销毁，上线/加载时不得拿到已结束赛事（否则客户端反复弹确认框）。
+// 只有玩家主动查 6/3 结果时才允许 CompetitionForUser 回退到历史赛事。
+func TestActiveCompetitionForUserIgnoresFinished(t *testing.T) {
+	db := openSocialTestDB(t)
+	ctx := context.Background()
+	c := &Competition{
+		ID: "finished-only", Name: "已结束的比赛", State: CompetitionFinished, Owner: 88,
+		MaxMembers: 4, CondJSON: `{"win_cond":2}`, DurationSec: 3600,
+	}
+	if err := db.CreateCompetition(ctx, c, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE competition SET state=3 WHERE id='finished-only'`); err != nil {
+		t.Fatal(err)
+	}
+	// 旧函数仍应返回已结束赛事（6/3 结果查询需要）。
+	legacy, err := db.CompetitionForUser(ctx, 88)
+	if err != nil || legacy == nil || legacy.ID != "finished-only" {
+		t.Fatalf("CompetitionForUser 应保留历史赛事供结果查询: %+v %v", legacy, err)
+	}
+	// 新函数只查活跃，已结束赛事应不可见。
+	active, err := db.ActiveCompetitionForUser(ctx, 88)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active != nil {
+		t.Fatalf("ActiveCompetitionForUser 不应返回已结束赛事, 实得 %+v", active)
+	}
+}
+
+// TestListCompetitionsHidesFinished 回归：官服比赛结束后从列表销毁。
+// 6/1 列表不应再列出已结束(state=3)/已中止(state=0)赛事。
+func TestListCompetitionsHidesFinished(t *testing.T) {
+	db := openSocialTestDB(t)
+	ctx := context.Background()
+	for _, row := range []struct {
+		id    string
+		state int64
+	}{
+		{"done-1", CompetitionFinished},
+		{"abort-1", CompetitionAborted},
+		{"live-1", CompetitionRegistration},
+	} {
+		c := &Competition{
+			ID: row.id, Name: row.id, State: row.state, Owner: 99,
+			MaxMembers: 4, CondJSON: `{"win_cond":2}`, DurationSec: 3600,
+		}
+		if err := db.CreateCompetition(ctx, c, true); err != nil {
+			t.Fatal(err)
+		}
+		if row.state == CompetitionFinished || row.state == CompetitionAborted {
+			if _, err := db.SQL.ExecContext(ctx, `UPDATE competition SET state=? WHERE id=?`, row.state, row.id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	rows, err := db.ListCompetitions(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "live-1" {
+		t.Fatalf("列表应只含活跃赛事 live-1, 实得 %+v", rows)
+	}
+}

@@ -489,3 +489,64 @@ func TestCompetitionStartPushesUpdateWhenFireAndForget(t *testing.T) {
 		t.Fatalf("6/12 应把赛事切到进行中，实得 %+v err=%v", c, err)
 	}
 }
+
+// TestFinishedCompetitionNotRePrompted 回归：官服行为是确认框只在比赛结束
+// 那一刻弹一次，且结束后赛事从列表销毁。若库里残留已结束赛事：
+//   - 6/2 load 必须返回 null（不再反复弹确认结果）
+//   - 6/1 列表不得包含它
+//   - 6/3 主动查成绩仍能拿到结果（成绩记录不丢）
+func TestFinishedCompetitionNotRePrompted(t *testing.T) {
+	env := newDLineTestEnv(t, 1000003)
+	registerCompetitionHandlers(env.srv.dispatch)
+	ctx := context.Background()
+
+	created := env.invoke(t, 6, 4, proto.Args524(
+		proto.StrVal("杯赛"), proto.StrVal("level_a"), proto.U32(4), proto.U32(2),
+	))
+	compID := *created.Fields[0].Str
+	if _, _, err := env.db.JoinCompetition(ctx, compID, 1000005, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.StartCompetition(ctx, compID, 1000003); err != nil {
+		t.Fatal(err)
+	}
+	// 写一条渔获供计分，然后把赛事置为已结束（模拟结算后残留）。
+	if err := env.db.CatchLogInsert(ctx, 1000005, "level_a", 1, "perch", "鲈鱼",
+		900, 0.3, "keep", "worm", 3, 10, 5, "level_a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.SQL.ExecContext(ctx,
+		`UPDATE competition SET state=3, finished_ts=? WHERE id=?`, float64(time.Now().Unix()), compID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) 6/2 load：已结束赛事残留时，当前赛事必须为空（不再弹确认框）。
+	loaded := env.invoke(t, 6, 2, nil)
+	if loaded.Kind != proto.KindNull {
+		t.Fatalf("6/2 load 不应返回已结束赛事, 实得 %s", loaded.Kind)
+	}
+
+	// 2) 6/1 列表：不得包含已结束赛事（Args 形状：f0=code "3", 其后为赛事项）。
+	list := env.invoke(t, 6, 1, nil)
+	if list.Kind != proto.KindArgs || len(list.Items) != 0 {
+		t.Fatalf("6/1 列表应为空（0 个赛事项）, 实得 kind=%s items=%d", list.Kind, len(list.Items))
+	}
+	if list.Code == nil || *list.Code != "3" {
+		t.Fatalf("6/1 code 应为 3, 实得 %v", list.Code)
+	}
+
+	// 3) 6/3 结果：主动查成绩仍能拿到（玩家能看到刚比完的结果）。
+	res := env.invoke(t, 6, 3, nil)
+	if res.Class != "kabpkpdlcbc" || res.Fields[0].Val == nil || len(res.Fields[0].Val.Items) == 0 {
+		t.Fatalf("6/3 应返回成绩条目, 实得 %+v", res)
+	}
+	found := false
+	for _, row := range res.Fields[0].Val.Items {
+		if uid := row.Fields[5].Num; uid != nil && *uid == 1000005 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("6/3 成绩应含上鱼玩家 1000005, 实得 %+v", res.Fields[0].Val.Items)
+	}
+}

@@ -133,7 +133,11 @@ func (d *DB) ListCompetitions(ctx context.Context, state *int64) ([]*Competition
 		err  error
 	)
 	if state == nil {
-		rows, err = d.SQL.QueryContext(ctx, `SELECT `+competitionCols+` FROM competition ORDER BY created_ts, id`)
+		// 官服行为：比赛结束后赛事从列表销毁。排除已结束(3)/已中止(0)，
+		// 否则玩家一进游戏就在 6/1 列表看到历史赛事并反复弹确认结果。
+		// 显式传 state 的调用（后台按状态筛选）保持原样，不受此过滤影响。
+		rows, err = d.SQL.QueryContext(ctx,
+			`SELECT `+competitionCols+` FROM competition WHERE state NOT IN (0,3) ORDER BY created_ts, id`)
 	} else {
 		rows, err = d.SQL.QueryContext(ctx, `SELECT `+competitionCols+` FROM competition WHERE state=? ORDER BY created_ts, id`, *state)
 	}
@@ -208,6 +212,35 @@ func scanCompetitionMembers(rows *sql.Rows) ([]CompetitionMember, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// ActiveCompetitionForUser 只返回仍在报名/进行中/创建态的赛事，不回退历史。
+//
+// 官服行为：比赛结束后赛事从列表销毁，客户端上线/加载时不应拿到已结束赛事
+// （否则会反复弹"确认比赛结果"）。6/2 load、6/8/6/10/6/12 操作、6/7 加入、
+// 渔获推送等"当前赛事"场景都用本函数；只有 6/3 主动查成绩才用
+// CompetitionForUser（允许回退到已结束赛事读取 standings）。
+func (d *DB) ActiveCompetitionForUser(ctx context.Context, uid int64) (*Competition, error) {
+	var compID string
+	err := d.SQL.QueryRowContext(ctx, `
+		SELECT m.comp_id FROM competition_member m
+		JOIN competition c ON c.id=m.comp_id
+		WHERE m.uid=? AND c.state IN (1,2,5)
+		ORDER BY m.rowid DESC
+		LIMIT 1`, uid).Scan(&compID)
+	if err == sql.ErrNoRows {
+		// 老赛事房主未写成员行，按 owner 反查活跃赛事。
+		err = d.SQL.QueryRowContext(ctx,
+			`SELECT id FROM competition WHERE owner=? AND state IN (1,2,5)
+			 ORDER BY created_ts DESC LIMIT 1`, uid).Scan(&compID)
+	}
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return d.GetCompetition(ctx, compID)
 }
 
 func (d *DB) CompetitionForUser(ctx context.Context, uid int64) (*Competition, error) {
