@@ -2,8 +2,8 @@
 import { h, api, post, icon, toast, errText, pageHead, section, callout, badge, Form, savebar, setLeaveGuard, confirmDialog, render } from '../core.js';
 
 const STYLES = [
-  ['realistic', '真实鱼汛', '鱼按习性、天气、位置和饵料决定咬不咬。要研究钓点、选对饵，更接近真实钓鱼。', '下面七项规则中，除欢乐时光外全部开启'],
-  ['legacy', '全随机', '任何鱼都可能咬任何饵，出鱼完全随机。轻松，适合随便玩玩。', '下面七项规则中，除欢乐时光外全部关闭'],
+  ['realistic', '真实鱼汛', '鱼按习性、天气、位置和饵料决定咬不咬。要研究钓点、选对饵，更接近真实钓鱼。', '下面八项规则中，除欢乐时光与探鱼器回声外全部开启'],
+  ['legacy', '全随机', '任何鱼都可能咬任何饵，出鱼完全随机。轻松，适合随便玩玩。', '下面八项规则中，除欢乐时光与探鱼器回声外全部关闭'],
 ];
 export const RULE_SWITCHES = [
   ['bite_gate_enabled', '饵要对口', '拟饵不会钓到不吃拟饵的鱼（如泥鳅、鲤科鱼）；钓层不对时几乎不咬。', '0'],
@@ -13,6 +13,7 @@ export const RULE_SWITCHES = [
   ['marine_layer_enabled', '海钓水层影响', '开启后海钓钓组按海钓状态机修正水层：下沉按相对进度过渡，贴底为 0.93；关闭时回到旧的拟饵实时水层/固定贴底。', '0'],
   ['fish_bait_rules_enabled', '鱼会挑饵', '根据钩上挂的饵决定会来哪些鱼。每种鱼爱吃什么在「鱼饵偏好」里设置。', '0'],
   ['happy_hour_enabled', '欢乐时光', '会员专享，每日在线钓鱼累计 1 小时：经验 +50%、鱼口 +10%、熟练度 +25%；普通玩家无欢乐时光。', '1'],
+  ['sonar_echo', '探鱼器回声', '开启后船上探鱼器显示鱼群回声；关闭只回空网格（看起来像探鱼器坏了）。默认开，只有客户端解不开回波包反复断线时才关。', '1'],
 ];
 const SPAWN = [
   ['grade_ratio', '按比例出鱼', '直接设定未达标、合格、奖杯、蓝冠四档鱼各占多少。最直观。'],
@@ -89,7 +90,7 @@ export default async function rules() {
   return h('div', { class: 'page' },
     pageHead('玩法规则', '决定钓鱼玩起来是什么感觉。具体数字（咬钩快慢、经验倍率等）在「数值调整」里改。'),
     section({
-      title: '玩法风格', desc: '一键切换下面六项规则的组合。',
+      title: '玩法风格', desc: '一键切换下面七项规则的组合。',
       actions: cur === 'mixed' ? badge('自定义组合', 'warn') : null,
       body: h('div', { class: 'stack' }, styleCards, cur === 'mixed' ? callout('info', '下面的规则被单独改过，不属于任何一种预设。选择上面任一风格会整体覆盖。') : null),
     }),

@@ -11,7 +11,7 @@ const (
 	csCreated     = "adhajflcpcd" // CS_CREATED     创建 Ticks
 	csUpdated     = "iingicaldbk" // CS_UPDATED     更新 FILETIME
 	csStateEnum   = "hgaijieklek" // CS_STATE_ENUM  状态位
-	csSubtype     = "dbgaheblmei" // CS_SUBTYPE_ENUM
+	csItemMarks   = "dbgaheblmei" // 物品标记位（pfapfdlnfbj：位1=收藏 Favorite，位16=禁用删除/出售）
 	csQty         = "ljnnpokapig" // 数量（可堆叠件）
 	csQtyAbsolute = "mlapkoadfnh" // 数量为绝对个数（组合包条目开关；true 不再乘子物定义默认量）
 	csCustomName  = "phoglfnffah" // 自定义名称（客户端制作时填写的名字）

@@ -770,6 +770,15 @@ const (
 // （实测 461g 鱼被磨损账记成 6.57kg 拉力）。口径见 specs/changes/reel-wear-pull-unit/spec.md。
 const newtonPerKgf = 9.80665
 
+// fishPullFloorN 是 obj27#8 拉力的浮点保护下限（牛）。官方抓包最小样本 10g 棱鲱
+// f8=0.186N，0.5N 旧下限会把几十克小鱼抬回大鱼量级（PR #645）。
+const fishPullFloorN = 0.05
+
+// fishPullCeilingNPerKg 是物理上界（牛/公斤体重），兜住 Force 残留/tunable 误配
+// 导致的小鱼下发大鱼级 f8（PR #645）。客户端行为 400 本地兜底以体重×10~30×g 为界，
+// 服务端取 40×g 留余量，不影响任何官服锚点。
+const fishPullCeilingNPerKg = 40 * newtonPerKgf
+
 // fishPullParam 逐鱼种拉力参数：f8 = w_kg × (K0 + Slope·ln(w_kg))（牛）。
 // K0 = 1kg 体重时的 k（N/kg）；Slope = k 对 ln(w_kg) 的斜率。
 // 2026-11-16/17 断电抢救包 53 条 14/14 A 级样本（累计 84 条）发现鱼种分两类：
@@ -1180,10 +1189,10 @@ func (s *Server) fishFightPullFor(f *RolledFish) float64 {
 			pull = verifiedForcePerGram * float64(f.WeightG)
 		}
 		if k := s.tunableF("fight_power_scale", 1.0); k > 0 && k != 1.0 {
-			pull = math.Max(0.5, math.Round(pull*k*10000)/10000)
+			pull = math.Max(fishPullFloorN, math.Round(pull*k*10000)/10000)
 		}
 		profile := s.fishFightProfileFor(f)
-		return math.Max(0.5, math.Round(pull*profile.ForceScale*10000)/10000)
+		return fishPullFinalize(pull*profile.ForceScale, f.WeightG)
 	}
 	if pull <= 0 {
 		wKg := math.Max(0.01, float64(f.WeightG)/1000)
@@ -1195,14 +1204,19 @@ func (s *Server) fishFightPullFor(f *RolledFish) float64 {
 		pull = wKg * (p.K0 + slope*math.Log(wKg))
 	}
 	if k := s.tunableF("fight_power_scale", 1.0); k > 0 && k != 1.0 {
-		// 与主路径同为 0.05N 浮点保护下限（PR #516 复审 P2-3）：官方 10g
-		// 棱鲱 f8=0.186N，scale=0.5 应得 0.093N，0.5N 旧下限会把小鱼抬回。
-		pull = math.Max(0.05, math.Round(pull*k*10000)/10000)
+		pull = math.Max(fishPullFloorN, math.Round(pull*k*10000)/10000)
 	}
-	// 官方无 0.5N 下限：2026-11-16 抓包 10g 棱鲱 f8=0.186N、24g 欧鲌 0.424N。
-	// 下限只防浮点归零（最小 wKg 0.01kg×K0≈0.19N，实际到不了），legacy 分支
-	// 的旧 0.5N 下限保持不动。
-	return math.Max(0.05, math.Round(pull*10000)/10000)
+	return fishPullFinalize(pull, f.WeightG)
+}
+
+// fishPullFinalize 是 obj27#8 拉力的公共收尾：物理上界 → 浮点下限 → 四位小数。
+// 官方与 legacy 两个分支都必须经过它，避免 fight_legacy_model=1 时异常 f8 漏过。
+func fishPullFinalize(pull float64, weightG int64) float64 {
+	wKg := math.Max(0.01, float64(weightG)/1000)
+	if pull > wKg*fishPullCeilingNPerKg {
+		pull = wKg * fishPullCeilingNPerKg
+	}
+	return math.Max(fishPullFloorN, math.Round(pull*10000)/10000)
 }
 
 // fishFightPullKgfFor 把 27.f8 的鱼拉力（牛）换算成公斤力，供与渔轮泄力、锁轮承力

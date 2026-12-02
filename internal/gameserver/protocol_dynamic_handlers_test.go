@@ -96,9 +96,10 @@ func TestDynamicProtocolHandlersShapeAndEcho(t *testing.T) {
 		if got := f0.StrOr(); got != "loc12_01" {
 			t.Fatalf("1/10 f0=%q, 期望 loc12_01", got)
 		}
+		// 出厂默认回真网格：loc12_01 按资产几何是 522 格（宽 116/4 × 长 72/4）。
 		grid := dec.Field(1).Val
-		if grid == nil || grid.Kind != proto.KindArgs || grid.ArgCodeStr() != sonarCellArgCode || grid.ArgCount() != 0 {
-			t.Fatalf("1/10 f1 应为空 args(%s)，实得 %#v", sonarCellArgCode, grid)
+		if grid == nil || grid.Kind != proto.KindArgs || grid.ArgCodeStr() != sonarCellArgCode || grid.ArgCount() != 522 {
+			t.Fatalf("1/10 f1 应为 loc12_01 的 522 格 args(%s)，实得 %#v", sonarCellArgCode, grid)
 		}
 		if reason := srv.dispatch.checkRegisteredResponse(1, 10, body, srv.Table()); reason != "" {
 			t.Fatalf("1/10 合同守卫误拒: %s", reason)

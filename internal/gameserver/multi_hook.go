@@ -330,7 +330,9 @@ func (s *Server) applyMultiHookPullBudget(fish []*RolledFish, strengthKg, pullK 
 			continue
 		}
 		base := s.fishFightPullFor(f) / scale
-		f.Force = math.Max(0.5, math.Round(base*ratio*10000)/10000)
+		// 只压缩不放大：旧 0.5N 下限会把 10g 小鱼（≈0.19N）反抬到 0.5N，而 Force
+		// 还会被 fight_power_scale 回乘，进一步偏离体重（PR #516 的同类问题）。
+		f.Force = math.Min(base, math.Max(fishPullFloorN, math.Round(base*ratio*10000)/10000))
 	}
 }
 

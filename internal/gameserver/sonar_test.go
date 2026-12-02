@@ -412,11 +412,8 @@ func TestSonarSynthesisKeepsSchoolDepthBandWithoutProfile(t *testing.T) {
 
 func TestSonarHandlerReturnsEmbeddedGrid(t *testing.T) {
 	srv, _ := newRigTestServer(t)
-	// 默认 sonar_echo=0 只回空网格，这里显式打开
-	// 回声以验证网格生成逻辑本身。
-	if err := srv.DB.TunableSet(context.Background(), "sonar_echo", "1", "test"); err != nil {
-		t.Fatal(err)
-	}
+	// 默认就是开：全新库没有 tunables 行，1/10 该直接回真网格。
+	// 显式关闭的路径见 TestSonarEchoIsOnByDefault 的反面与未知水域用例。
 	registerDynamicProtocolHandlers(srv.dispatch)
 	body, ok := hDynamicSonar(dynamicTestCtx(srv, rigRequestTree(t, proto.StrVal("loc12_01"))))
 	if !ok {
@@ -441,6 +438,63 @@ func TestSonarHandlerReturnsEmbeddedGrid(t *testing.T) {
 		t.Fatalf("1/10 合同守卫误拒: %s", reason)
 	}
 }
+
+// 出厂默认就要能看见回声：全新库里没有 tunables 行，1/10 也必须回真网格。
+// 522 是资产 loc12_01 的几何算出来的格子数（宽 116/4 × 长 72/4），
+// 不是照抄实现的取值路径——实现换成别的采样方式，这条仍然该过。
+func TestSonarEchoIsOnByDefault(t *testing.T) {
+	srv, db := newRigTestServer(t)
+	var rows int
+	if err := db.SQL.QueryRow(`SELECT COUNT(*) FROM tunables WHERE key='sonar_echo'`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("前置条件不成立：新库不该有 sonar_echo 行，实得 %d 行", rows)
+	}
+	registerDynamicProtocolHandlers(srv.dispatch)
+	body, ok := hDynamicSonar(dynamicTestCtx(srv, rigRequestTree(t, proto.StrVal("loc12_01"))))
+	if !ok {
+		t.Fatal("1/10 声呐未处理")
+	}
+	decoded, _, err := proto.DecodeValue(body, 0, srv.Table())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cells := decoded.Field(1).Val
+	if cells == nil || cells.Kind != proto.KindArgs || cells.ArgCodeStr() != sonarCellArgCode || cells.ArgCount() != 522 {
+		t.Fatalf("默认应回 loc12_01 的 522 格回波，实得 %#v", cells)
+	}
+}
+
+// TestSonarEchoExplicitlyOffReturnsEmptyGrid 守 spec 的边界：旧库显式写 sonar_echo=0
+// 时必须保持关闭。默认值改成 1 只改「库里没有这一行」的语义，不能把显式关闭的实例一并打开。
+// 走 1/10 协议入口而不是直接调 synthesizeSonar：要让 tunableF 的取值路径一起被覆盖。
+func TestSonarEchoExplicitlyOffReturnsEmptyGrid(t *testing.T) {
+	srv, db := newRigTestServer(t)
+	if err := db.TunableSet(context.Background(), "sonar_echo", "0", "test"); err != nil {
+		t.Fatal(err)
+	}
+	srv.execAdminCmd(&AdminCommand{Op: "reload_tunables"})
+
+	registerDynamicProtocolHandlers(srv.dispatch)
+	body, ok := hDynamicSonar(dynamicTestCtx(srv, rigRequestTree(t, proto.StrVal("loc12_01"))))
+	if !ok {
+		t.Fatal("1/10 声呐未处理")
+	}
+	decoded, _, err := proto.DecodeValue(body, 0, srv.Table())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f0 := decoded.Field(0)
+	if got := f0.StrOr(); got != "loc12_01" {
+		t.Fatalf("显式关闭时 f0 仍应是请求水域，实得 %q", got)
+	}
+	cells := decoded.Field(1).Val
+	if cells == nil || cells.Kind != proto.KindArgs || cells.ArgCodeStr() != sonarCellArgCode || cells.ArgCount() != 0 {
+		t.Fatalf("显式关闭时应回空 args(%s)，实得 %#v", sonarCellArgCode, cells)
+	}
+}
+
 func TestSonarProfileLookup(t *testing.T) {
 	db := connectTestDB(t)
 	if _, err := db.SQL.Exec(`

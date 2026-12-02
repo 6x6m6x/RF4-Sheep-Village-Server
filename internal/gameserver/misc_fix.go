@@ -34,27 +34,44 @@ func init() {
 // 4/9 items/suflag
 // ---------------------------------------------------------------------------
 
-// hItemSetFlag 处理 4/9 items/suflag，对一批物品置位或清位状态标记。
+// hItemSetFlag 处理 4/9 items/suflag，对一批物品置位或清位标记。
 //
-// 请求中的 GUID 和整数都从整棵树收集。至少两个整数时，
-// flag=ints[0]、op=ints[1]；只有一个整数时执行置位。op 非 0 使用 cur|flag，
-// op 为 0 使用 cur&^flag。未知 GUID 或没有状态字段的物品会被跳过。
-// 响应为容器快照 800，与 4/6、4/7 使用相同的 rigSnapshot800 构造。
+// 实机抓包的形态是 [组号, flag, op]：收藏一件背包物品 = 顶层整数 [0, 1, 1]
+// + 该物品 GUID。旧实现固定按两参 [flag, op] 取数，三参时把组号 0 当成了
+// flag、把真正的 flag 1 当成 op，实际没有置位任何位，客户端表现为「点了收藏
+// 没反应」。兼容旧形态：两个整数按 [flag, op]，一个整数按「置位」。
+//
+// flag 只接受 u16 范围内的已知实义位（bit1 收藏、bit16 禁删/售、bit256 钓鱼游），
+// 越界位或未知位的置位请求直接拒绝并记日志。未知 GUID 或没有标记位字段的物品跳过。
+// 响应为容器快照 800（rigSnapshot800）。
+//
+// 标记写 dbgaheblmei（pfapfdlnfbj，位1=收藏 Favorite），不能写 hgaijieklek：
+// 后者是服务端状态位（复古/限量/手工/损坏），客户端的收藏星标读的是前者，
+// 写进状态位就会「点了收藏但星标不亮」（字段语义见 wiregen/tables.go）。
+//
+// 刷新通道：写库后逐件推 4/21（删旧）+ 4/22（新树）。实测该客户端只有在物品
+// 对象被重新创建时才重读收藏位：4/22 单推、4/20、800 响应的更新段、以及回 null
+// 都不会刷新界面（详见下方推送处注释）。4/21 命中当前打开的物品时，客户端会
+// 把详情面板当成「物件消失」收起；这个副作用已被用户明确接受（方案 2）。
 func hItemSetFlag(ctx *Ctx) ([]byte, bool) {
 	srv := ctx.Sess.Srv
 	if !srv.requireDB(ctx) {
 		return nil, false
 	}
 	guids := deepGUIDs(ctx.Tree)
-	ints := treeIntsDeep(ctx.Tree)
-	var flag, op uint64
-	switch {
-	case len(ints) >= 2:
-		flag, op = ints[0], ints[1]
-	case len(ints) == 1:
-		flag, op = ints[0], 1
+	flag, op, hasFlag := itemFlagArgs(ctx.Tree)
+	if !hasFlag {
+		return srv.rigSnapshot800(ctx), true
+	}
+	if !validItemMarkRequest(flag, op) {
+		ctx.Log.Warn("4/9 拒绝未知标记位", "flag", fmt.Sprintf("0x%x", flag), "op", op,
+			"guids", len(guids))
+		return srv.rigSnapshot800(ctx), true
 	}
 	cctx := ctx.Sess.pushCtx()
+	changed := 0
+	resync := 0
+	pushGuids := make([]string, 0, len(guids))
 	for _, g := range guids {
 		row, err := srv.DB.GetItemByGUID(cctx, g)
 		if err != nil || row == nil || row.UID != ctx.Sess.Userid {
@@ -64,25 +81,120 @@ func hItemSetFlag(ctx *Ctx) ([]byte, bool) {
 		if ferr != nil {
 			continue
 		}
-		idx := fieldIdxByCS(row.WireClass, csStateEnum)
-		if idx < 0 || idx >= len(fields) {
-			continue // 该类没有状态位字段
+		before, after, ok := setItemMarks(fields, row.WireClass, flag, op)
+		if !ok {
+			continue // 该类没有标记位字段
 		}
-		cur := u64Of(fields[idx].Num) & 0xFFFFFFFF
-		var nw uint64
-		if op != 0 {
-			nw = cur | flag
-		} else {
-			nw = cur &^ flag
+		if before == after {
+			// 位本来就是这个值：不写库，但仍补发一轮 4/21+4/22。客户端丢帧导致
+			// 界面与库失步时，再点一次收藏即可自愈（4/9 本身幂等）。
+			if flag == 0 {
+				continue
+			}
+			resync++
+			pushGuids = append(pushGuids, row.GUID)
+			continue
 		}
-		nw &= 0xFFFFFFFF
-		fields[idx].Num = ptrU64(nw)
 		if fj, jerr := FieldsToJSON(fields); jerr == nil {
-			_ = srv.DB.UpdateItemFields(cctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID)
+			if uerr := srv.DB.UpdateItemFields(cctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID); uerr == nil {
+				changed++
+				pushGuids = append(pushGuids, row.GUID)
+			}
 		}
 	}
-	ctx.Log.Info("4/9 标记", "count", len(guids), "flag", fmt.Sprintf("0x%x", flag), "op", op)
+	// 写库成功后逐件推「4/21 删旧 + 4/22 推新树」。
+	//
+	// 这是唯一能让客户端重读收藏位的通道：实测该客户端只有在物品对象被重新
+	// 创建时才读 dbgaheblmei（4/22 单推对已存在 GUID 无效；4/20 无效；800 响应
+	// 的更新段也无效；回 null 时客户端也不会本地落地）。代价是 4/21 会让客户端
+	// 把当前打开的物品面板当成「物件消失」而收起——这是已知且被接受的取舍。
+	pushed := 0
+	for _, g := range pushGuids {
+		row, err := srv.DB.GetItemByGUID(cctx, g)
+		if err != nil || row == nil || row.UID != ctx.Sess.Userid {
+			continue
+		}
+		tree, terr := srv.ItemToTree(cctx, row)
+		if terr != nil || tree == nil {
+			continue
+		}
+		del := ctx.Sess.Push(4, 21, proto.Args524(proto.GuidArr([]string{row.GUID})))
+		add := ctx.Sess.Push(4, 22, proto.Args(proto.S("61"), tree))
+		if del != 0 && add != 0 {
+			pushed++
+		}
+	}
+	ctx.Log.Info("4/9 标记", "count", len(guids), "changed", changed, "resync", resync,
+		"pushed", pushed, "flag", fmt.Sprintf("0x%x", flag), "op", op)
 	return srv.rigSnapshot800(ctx), true
+}
+
+// 物品标记位（dbgaheblmei / pfapfdlnfbj）是 u16 枚举，已知实义位：
+// bit1 收藏星标、bit16 禁用删除/出售（解锁钥匙）、bit256 钓鱼游临时物品。
+const (
+	itemMarkFavorite = uint64(1)
+	itemMarkNoDelete = uint64(1 << 4)
+	itemMarkTrip     = uint64(1 << 8)
+	itemMarkMask     = uint64(0xFFFF)
+	itemMarkAllowed  = itemMarkFavorite | itemMarkNoDelete | itemMarkTrip
+)
+
+// validItemMarkRequest 校验 4/9 的 flag/op：置位只允许已知实义位，
+// 清位不受白名单限制（清位不会引入新状态）。
+func validItemMarkRequest(flag, op uint64) bool {
+	if flag&^itemMarkMask != 0 {
+		return false
+	}
+	return op == 0 || flag&^itemMarkAllowed == 0
+}
+
+// itemFlagArgs 从 4/9 顶层参数取 [组号, flag, op]。
+// 只收集顶层整数：物品树里的 obj 字段号不能参与定位（treeIntsDeep 会混入）。
+func itemFlagArgs(v *proto.Value) (flag, op uint64, ok bool) {
+	ints := treeIntsTop(v)
+	switch {
+	case len(ints) >= 3:
+		return ints[len(ints)-2], ints[len(ints)-1], true
+	case len(ints) == 2:
+		return ints[0], ints[1], true
+	case len(ints) == 1:
+		return ints[0], 1, true
+	}
+	return 0, 0, false
+}
+
+// treeIntsTop 只收集 args 顶层的整数，不深入 obj / 数组。
+func treeIntsTop(v *proto.Value) []uint64 {
+	if v == nil || (v.Kind != proto.KindArgs && v.Kind != proto.KindValList) {
+		return nil
+	}
+	out := make([]uint64, 0, len(v.Items))
+	for _, it := range v.Items {
+		if it != nil && (it.Kind == proto.KindU32 || it.Kind == proto.KindU64) {
+			out = append(out, it.Num)
+		}
+	}
+	return out
+}
+
+// setItemMarks 在 fields 上按 flag/op 置位或清位物品标记位（dbgaheblmei）。
+// 返回改动前后的位值；该类没有标记位字段或 flag 不合法时 ok=false。
+func setItemMarks(fields []proto.Field, class string, flag, op uint64) (before, after uint64, ok bool) {
+	idx := fieldIdxByCS(class, csItemMarks)
+	if idx < 0 || idx >= len(fields) {
+		return 0, 0, false
+	}
+	if !validItemMarkRequest(flag, op) {
+		return 0, 0, false
+	}
+	before = u64Of(fields[idx].Num) & itemMarkMask
+	if op != 0 {
+		after = (before | flag) & itemMarkMask
+	} else {
+		after = before &^ flag
+	}
+	fields[idx].Num = ptrU64(after)
+	return before, after, true
 }
 
 // ---------------------------------------------------------------------------
@@ -347,8 +459,9 @@ func formatAdminSystemChat(msg string) string {
 
 // buildChatEchoPushKind 与 buildChatEchoPush 相同，但可指定 401.f0 消息类型。
 // ★ 玩家发言只能用 0/1/2：其它 kind 是官方钓获播报模板（如 25=超级稀有鱼{0},{1}、
-//   26=稀有鱼{0},{1}），会把玩家发言渲染成固定模板文本，故禁用。
-//   0=普通、1=id带中括号、2=管理员同款黄（id被客户端掩码成 *****）。
+//
+//	26=稀有鱼{0},{1}），会把玩家发言渲染成固定模板文本，故禁用。
+//	0=普通、1=id带中括号、2=管理员同款黄（id被客户端掩码成 *****）。
 func buildChatEchoPushKind(kind int, loc, msg string, uid uint64, users uint32) *proto.Value {
 	msgObj := wiregen.MustMakeObj("lfbdbaffeai", map[int]*proto.Value{
 		0: proto.U32(uint32(kind)),

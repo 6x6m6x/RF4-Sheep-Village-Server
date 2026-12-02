@@ -33,7 +33,7 @@ func TestBrokenRodItemTreeCarriesDamageBits(t *testing.T) {
 	}
 
 	stateIdx := fieldIdxByCS(tree.Class, csStateEnum)
-	subIdx := fieldIdxByCS(tree.Class, csSubtype)
+	subIdx := fieldIdxByCS(tree.Class, csItemMarks)
 	if stateIdx < 0 || subIdx < 0 {
 		t.Fatalf("竿类缺少状态字段 state=%d sub=%d", stateIdx, subIdx)
 	}

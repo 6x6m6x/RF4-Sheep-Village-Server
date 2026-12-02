@@ -38,7 +38,6 @@ $('close-banner').onclick=()=>document.getElementById('head_banner').hidden=true
 $('customize-name-btn').onclick=async()=>{if(!token){requestLogin();return;}const name=$('customize-name').value.trim();if(!name){$('customize-message').textContent='请输入新昵称';return;}if(busy)return;busy=true;$('customize-name-btn').disabled=true;try{const r=await api('/api/customize/name','POST',{name});$('customize-message').textContent='改名成功，花费 '+(profile&&profile.premium?35:50)+' 金币';toast('改名成功，花费 '+(profile&&profile.premium?35:50)+' 金币',true);if(profile)render({...profile,username:r.name,nickname:r.name,goldMinor:r.goldMinor});await refresh();}catch(e){$('customize-message').textContent=e.message;toast('改名失败：'+e.message,false);}finally{busy=false;$('customize-name-btn').disabled=false;}};
 $('customize-avatar-btn').onclick=async()=>{if(!token){requestLogin();return;}const f=$('customize-file').files&&$('customize-file').files[0];if(!f){$('customize-message').textContent='请选择图片';return;}if(busy)return;busy=true;$('customize-avatar-btn').disabled=true;try{const fd=new FormData();fd.append('file',f);const response=await fetch('/portal/api/customize/avatar',{method:'POST',headers:{Authorization:'Bearer '+token},body:fd});const r=await response.json();if(!response.ok)throw Error(r.error||'上传失败');$('customize-message').textContent='头像已更新，花费 '+(profile&&profile.premium?35:50)+' 金币';toast('头像已更新，花费 '+(profile&&profile.premium?35:50)+' 金币',true);if(profile)render({...profile,avatar:r.avatar,goldMinor:r.goldMinor});await refresh();}catch(e){$('customize-message').textContent=e.message;toast('头像更新失败：'+e.message,false);}finally{busy=false;$('customize-avatar-btn').disabled=false;}};
 render(null);
-})();
 // 银币兑换金币：非会员 2000000 银分/100 金分；会员 1800000（倍率 +0.2）。
 $('exchange-btn').onclick=async()=>{
   if(!token){requestLogin();return;}
@@ -56,3 +55,4 @@ $('exchange-btn').onclick=async()=>{
   }catch(e){$('exchange-message').textContent=e.message;toast('兑换失败：'+e.message,false);}
   finally{busy=false;$('exchange-btn').disabled=!token;}
 };
+})();

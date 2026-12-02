@@ -300,6 +300,15 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 			hhState = 3
 		}
 	}
+	// 307.f19 = 比赛报名预算（官服实包初始 5000=50 银币，本地 300 银币，报名按门票递减）。
+	// 此前错填 p.Bank（测试服全 0），导致创建/编辑比赛面板显示"支出限额 0"无法设门票。
+	// 读不到时回退默认额度，不阻塞登录。
+	competitionBudget := store.CompetitionBudgetDefault
+	if s.DB != nil {
+		if remaining, err := s.DB.CompetitionBudget(ctx, uid, time.Now()); err == nil {
+			competitionBudget = remaining
+		}
+	}
 	return wiregen.MakeObj("ghfbofgdflm", map[int]*proto.Value{
 		0:  proto.U32(uint32(p.UID)),
 		1:  proto.StrVal(p.Name),
@@ -320,7 +329,7 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 		16: proto.U32(uint32(rareCatches)),
 		17: proto.StrVal(p.Email),
 		18: proto.U32(uint32(socialRegionCode(p.Region))), // 用户补丁：307 f18=cddnjehkknm 是区域枚举(4=CN)，原误填 Role 导致自己看自己没国旗
-		19: proto.U64(uint64(p.Bank)),
+		19: proto.U64(uint64(competitionBudget)),
 		20: proto.ArrayOf(hexOf(houseItems)),
 		21: proto.Str(nil),
 		22: proto.ArrayOf(hexOf(placeItems)), // 已买断地点（f22 只承载买断，钓鱼游不进 f22）

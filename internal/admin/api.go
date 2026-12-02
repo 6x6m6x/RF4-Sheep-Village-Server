@@ -125,11 +125,11 @@ func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server 
 	mux.HandleFunc("POST /api/fish/spawn_mode", auth(s.handleSpawnModeSet))
 	mux.HandleFunc("GET /api/fish/bite_mode", s.handleBiteModeGet) // 匿名只读：不登录也能看
 	mux.HandleFunc("POST /api/fish/bite_mode", auth(s.handleBiteModeSet))
-	mux.HandleFunc("GET /api/weather/maps", s.handleWeatherMapList)      // 匿名只读
+	mux.HandleFunc("GET /api/weather/maps", s.handleWeatherMapList) // 匿名只读
 	mux.HandleFunc("PUT /api/weather/control", auth(s.handleWeatherControlSave))
 	mux.HandleFunc("DELETE /api/weather/control", auth(s.handleWeatherControlReset))
 	// 升级经验曲线（全局运营配置）
-	mux.HandleFunc("GET /api/levelxp/list", s.handleLevelXPList)      // 匿名只读
+	mux.HandleFunc("GET /api/levelxp/list", s.handleLevelXPList) // 匿名只读
 	mux.HandleFunc("PUT /api/levelxp/config", auth(s.handleLevelXPSave))
 	mux.HandleFunc("DELETE /api/levelxp/config", auth(s.handleLevelXPReset))
 	mux.HandleFunc("GET /api/hooks/profiles", s.handleHookProfiles) // 匿名只读：不登录也能看
@@ -490,6 +490,25 @@ func (s *Server) validateEventStageGiftItems(ctx context.Context, value string) 
 	return nil
 }
 
+// boolTunableKeys 是只接受 "0"/"1" 的开关型 tunable。
+// 集中成一张表：新增开关只加一行，不必改判断链，也不会漏掉值域校验。
+// 包含上游 15 项 + 我方定制 4 项 + PR648 的 sonar_echo。
+var boolTunableKeys = map[string]bool{
+	"fish_ecology_enabled": true, "fish_bait_rules_enabled": true,
+	"fish_distribution_enabled": true, "fish_weather_enabled": true,
+	"marine_layer_enabled": true, "happy_hour_enabled": true,
+	"grade_ratio_enabled": true, "fish_hunt_enabled": true,
+	"two_stage_hunt_enabled": true, "hook_nibble_enabled": true,
+	"event_anniversary_enabled": true, "event_newyear_enabled": true,
+	"condition_health_enabled": true, "condition_fishing_pause_enabled": true,
+	"bite_pace_enabled": true,
+	// 我方定制开关（不能丢 0/1 校验）
+	"fish_catch_channel": true, "fish_escape_channel": true,
+	"gear_assistant_enabled": true, "loot_box_trophy_guarantee": true,
+	// PR648 探鱼器回声
+	"sonar_echo": true,
+}
+
 // tunableRange 是数值型 tunable 的合法区间 [min, max]。
 // 下限不是随手取的：它要保证「这个值在数字层面真的有意义」，而不只是「>0 合法」。
 type tunableRange struct {
@@ -533,7 +552,7 @@ func (s *Server) handleTunableSet(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, "参数错误")
 		return
 	}
-	if (req.Key == "bite_pace_enabled" || req.Key == "condition_fishing_pause_enabled" || req.Key == "condition_health_enabled" || req.Key == "event_anniversary_enabled" || req.Key == "event_newyear_enabled" || req.Key == "fish_bait_rules_enabled" || req.Key == "fish_catch_channel" || req.Key == "fish_distribution_enabled" || req.Key == "fish_ecology_enabled" || req.Key == "fish_escape_channel" || req.Key == "fish_hunt_enabled" || req.Key == "fish_weather_enabled" || req.Key == "gear_assistant_enabled" || req.Key == "grade_ratio_enabled" || req.Key == "happy_hour_enabled" || req.Key == "hook_nibble_enabled" || req.Key == "loot_box_trophy_guarantee" || req.Key == "marine_layer_enabled" || req.Key == "two_stage_hunt_enabled") && req.Value != "0" && req.Value != "1" {
+	if boolTunableKeys[req.Key] && req.Value != "0" && req.Value != "1" {
 		httpError(w, 400, "开关只能为 0 或 1")
 		return
 	}
@@ -787,7 +806,7 @@ type playerRow struct {
 	Silver      int64   `json:"silver"`
 	Gold        int64   `json:"gold"`
 	Bank        int64   `json:"bank"`
-	Avatar  string  `json:"avatar"` // 头像 URL：玩家列表也下发，便于他人查看
+	Avatar      string  `json:"avatar"` // 头像 URL：玩家列表也下发，便于他人查看
 	Banned      bool    `json:"banned"`
 	Online      bool    `json:"online"`
 	OnlineKnown bool    `json:"online_known"`

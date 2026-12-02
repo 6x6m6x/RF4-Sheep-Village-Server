@@ -795,8 +795,9 @@ func sonarZoneForPoint(levelKey string, x, z float64) (int, bool) {
 }
 
 func (s *Server) sonarResponse(ctx context.Context, systemID string, c fishRollContext) (*proto.Value, error) {
-	// 默认只回 15003 空网格；需要回波时用运行参数 sonar_echo=1 打开。
-	if s.tunableF("sonar_echo", 0) < 1 {
+	// 默认回真网格：出厂就该看得见鱼，别让玩家对着空屏猜是不是坏了。
+	// 想退回 15003 空网格（例如遇到客户端解不开 15005）把运行参数 sonar_echo 置 0。
+	if s.tunableF("sonar_echo", 1) < 1 {
 		return makeEmptySonarResponse(systemID)
 	}
 	profile := s.sonarProfileFor(ctx, systemID)

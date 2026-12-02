@@ -48,6 +48,10 @@ func debitCompetitionEntryFeeTx(ctx context.Context, tx *sql.Tx, uid int64, fee 
 	if fee <= 0 {
 		return nil
 	}
+	// 同时扣玩家档案 307.f19 的每日报名预算（官服实包该字段随报名按门票递减）。
+	if _, err := debitCompetitionBudgetTx(ctx, tx, uid, fee, time.Now()); err != nil {
+		return err
+	}
 	now := float64(time.Now().Unix())
 	// 报名玩家可能还没有 profile 行（全新账号），先补建再扣，避免 UPDATE 影响 0 行被误判为余额不足。
 	if _, err := tx.ExecContext(ctx, `

@@ -136,8 +136,7 @@ function loginView() {
   err,
   h('div', { class: 'field' }, h('label', { for: 'lu', text: '账号' }), user),
   h('div', { class: 'field' }, h('label', { for: 'lp', text: '密码' }), pass),
-  submit,
-  h('div', { class: 'hint', html: '忘记密码？账号和密码写在服务器目录的 <code>config.yaml</code> 里（<code>admin.username</code> / <code>admin.password</code>）。发布包默认是 <code>admin</code> / <code>admin123</code>。' }));
+  submit);
   return h('div', { class: 'login' }, form);
 }
 

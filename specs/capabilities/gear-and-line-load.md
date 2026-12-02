@@ -9,6 +9,13 @@
   这条边界由 `TestFightReelWearBoundaryUsesKgfNotNewton` 锁定。
   - ❌ 把牛数直接当公斤灌进磨损账 → 任何 ≥ 约 0.3kg 的鱼都判超限，全程打滑或全程过载
     （`specs/changes/reel-wear-pull-unit` 的实测根因）。
+- ✅ f8 有统一上下限：下限 `fishPullFloorN = 0.05N` 只防浮点归零，上界
+  `fishPullCeilingNPerKg = 40×g ≈ 392N/kg` 兜住 Force 残留与 tunable 误配；
+  官方分支与 legacy 分支都必须过 `fishPullFinalize` 收尾，由
+  `TestSmallFishPullStaysPhysical`、`TestSmallFishPullClampsAbsurdForce`、
+  `TestLegacyModelClampsAbsurdForce` 锁定。
+  - ❌ 固定 0.5N 下限 → 几十克小鱼被抬回大鱼量级（PR #516、PR #645 连踩两次）。
+  - ❌ 只在官方分支钳制、legacy 分支提前 return → `fight_legacy_model=1` 时异常 f8 直接下发。
 
 ## 2. 断线按实际放线量扣
 
