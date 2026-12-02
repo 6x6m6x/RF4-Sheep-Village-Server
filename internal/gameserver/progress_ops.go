@@ -423,6 +423,10 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 		// 奖杯/蓝冠与破纪录经聊天频道播报；普通鱼由结算卡展示。
 		if !res.replayed {
 			s.notifyFishLanded(ctx.Sess, pending, res.isRecord)
+			// 比赛中上鱼必须推 6/15（f0=3）给全体参赛成员：赛事频道的鱼名/
+			// 体重就靠这条事件。比赛补丁合入时 pushCompetitionCatch 从未接线，
+			// 导致比赛频道既不显示鱼也不刷新体重成绩。非比赛时该函数静默返回。
+			pushCompetitionCatch(ctx, uid, pending.Species, pending.WeightG)
 		}
 	}
 
