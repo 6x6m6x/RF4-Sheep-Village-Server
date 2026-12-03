@@ -146,7 +146,7 @@ export default async function shop(params) {
         x.has_override ? btn('恢复默认', async () => {
           if (!(await confirmDialog({ title: `把「${x.name || x.item_id}」恢复默认？`, desc: '价格和库存回到游戏自带的数值。', confirm: '恢复' }))) return;
           try { await post('/api/stores/items/reset', { store_id: storeId, item_id: x.item_id }); toast('已恢复默认'); load(); } catch (e) { toast(errText(e), 'bad'); }
-        }, 'ghost sm')) : null))) : [h('tr', {}, h('td', { colspan: 5 }, empty(Q || ONLY_CHANGED || ONLY_ABNORMAL ? '没有符合条件的商品' : '这个商店没有商品')))]));
+        }, 'ghost sm') : null)))) : [h('tr', {}, h('td', { colspan: 5 }, empty(Q || ONLY_CHANGED || ONLY_ABNORMAL ? '没有符合条件的商品' : '这个商店没有商品')))]));
   };
   async function load() {
     try {
