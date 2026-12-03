@@ -1,13 +1,13 @@
-// 商店：直接在表格里改价格和库存，底部统一保存。
+// 商店：直接在表格里改价格和库存，底部统一保存（管理中心原版逻辑）。
 import { h, api, apiList, post, toast, errText, pageHead, badge, btn, empty, loading, Form, savebar, setLeaveGuard, searchBox, debounce, confirmDialog, fmt, navigate, render, toggleEl } from '../core.js';
 import { itemIcon } from '../widgets.js';
 
 const money = (c) => (Number(c || 0) / 100).toFixed(2).replace(/\.00$/, '');
 let Q = '';
 let ONLY_CHANGED = false;
-// 小工具的筛选/高亮：异常 = 库存 1 或 1000，或双价均为 0。
-const isSus = (x) => x.stock === 1 || x.stock === 1000 || (x.silver === 0 && x.gold === 0);
-let ONLY_SUS = false;
+// 异常判定：库存为 1/1000 或双价为 0（与同步接口的 only_abnormal 同口径）。
+const isAbnormal = (x) => x.stock === 1 || x.stock === 1000 || (x.silver === 0 && x.gold === 0);
+let ONLY_ABNORMAL = false;
 let BRAND = '';
 let GEARKIND = '';
 
@@ -40,8 +40,8 @@ export default async function shop(params) {
   const mapSel = h('select', { class: 'select', onchange: (e) => { MAP = e.target.value; drawList(); } },
     maps.map((k) => h('option', { value: k, text: `${mapLabel(k)}（${stores.filter((s) => (s.map_key || '') === k).length}）`, selected: k === MAP })));
   drawList();
-  // 同步卡片：与「消耗品效果 · 叠加规则」同款——标题/说明 + 开关组（每项带说明）+ 卡片内执行按钮。
-  // 数据源为本管理中心，目标钓鱼站由服务端按 is_fishing 判定，前端伪造不了。
+
+  // 新增：同步卡片（与「消耗品效果 · 叠加规则」同款）。目标由服务端按 is_fishing 判定。
   const fishingCount = stores.filter((s) => s.is_fishing).length;
   const syncInputs = {};
   const mkSync = (key, labelText, helpText, checked) => {
@@ -81,15 +81,17 @@ export default async function shop(params) {
           mkSync('stock', '同步库存', '默认关闭；开启后库存也一并覆盖。', false),
           mkSync('abnormal', '只覆盖异常商品', '开启后只写库存 1/1000 或双价为 0 的行，正常商品不动。', true))),
       syncBtn));
+
   const side = h('div', { class: 'card master' }, h('div', { style: { padding: '12px' } }, h('div', { class: 'field' }, h('label', { text: '地图' }), mapSel)), listBox);
-  // 同步面板与商品表格同处右栏，等宽；tableHost 单独承载表格，加载时不覆盖同步面板。
+  // 同步面板与商品表格同处右栏、等宽；tableHost 单独承载表格，加载时不覆盖同步面板。
   const tableHost = h('div', {}, loading(6));
   const main = h('div', {}, syncPanel, tableHost);
   const root = h('div', { class: 'page' },
-    pageHead(cur ? `商店 · ${mapLabel(cur.map_key)} · ${storeKind(cur.store_id) || cur.store_id}` : '商店', '修改商品价格和库存，保存后立即生效。<span class="dot sus"></span> 黄色行 = 异常商品（库存 1/1000 或双价为 0）。'),
+    pageHead(cur ? `商店 · ${mapLabel(cur.map_key)} · ${storeKind(cur.store_id) || cur.store_id}` : '商店', '修改商品价格和库存，保存后立即生效。库存卖完会自动补到 1000。'),
     h('div', { class: 'master-detail', style: { gridTemplateColumns: '240px minmax(0,1fr)' } }, side, main));
   if (!storeId) { tableHost.replaceChildren(h('div', { class: 'card' }, empty('没有商店数据'))); return root; }
 
+  // 原版保存逻辑：Form + 底部浮动 savebar，统一保存。
   const form = new Form();
   let items = [];
   savebar(form, {
@@ -129,22 +131,22 @@ export default async function shop(params) {
   const draw = () => {
     const rows = items.filter((x) =>
       (!ONLY_CHANGED || x.has_override) &&
-      (!ONLY_SUS || isSus(x)) &&
+      (!ONLY_ABNORMAL || isAbnormal(x)) &&
       (!BRAND || (x.brand || '') === BRAND) &&
       (!GEARKIND || (x.gear_kind || '') === GEARKIND));
     count.textContent = `显示 ${rows.length} / ${items.length} 件`;
-    tbody.replaceChildren(...(rows.length ? rows.map((x) => h('tr', { class: isSus(x) ? 'sus' : '' },
+    tbody.replaceChildren(...(rows.length ? rows.map((x) => h('tr', { style: isAbnormal(x) ? { background: 'var(--warn-soft)' } : {} },
       h('td', {}, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, itemIcon(x.item_id), h('div', {}, h('b', { text: x.name || x.item_id }), h('span', { class: 'sub mono', text: x.item_id })))),
       cell(x, 'silver', money(x.silver), money(x.base_silver)),
       cell(x, 'gold', money(x.gold), money(x.base_gold)),
       cell(x, 'stock', String(x.stock), fmt(x.base_stock)),
       h('td', {}, h('div', { class: 'row', style: { flexWrap: 'nowrap' } },
-        isSus(x) ? badge('不对劲', 'warn') : null,
-        x.has_override ? badge('已修改') : null,
+        isAbnormal(x) ? badge('异常', 'warn') : null,
+        x.has_override ? badge('已修改', 'warn') : null,
         x.has_override ? btn('恢复默认', async () => {
-        if (!(await confirmDialog({ title: `把「${x.name || x.item_id}」恢复默认？`, desc: '价格和库存回到游戏自带的数值。', confirm: '恢复' }))) return;
-        try { await post('/api/stores/items/reset', { store_id: storeId, item_id: x.item_id }); toast('已恢复默认'); load(); } catch (e) { toast(errText(e), 'bad'); }
-      }, 'ghost sm')) : null))) : [h('tr', {}, h('td', { colspan: 5 }, empty(Q || ONLY_CHANGED ? '没有符合条件的商品' : '这个商店没有商品')))]));
+          if (!(await confirmDialog({ title: `把「${x.name || x.item_id}」恢复默认？`, desc: '价格和库存回到游戏自带的数值。', confirm: '恢复' }))) return;
+          try { await post('/api/stores/items/reset', { store_id: storeId, item_id: x.item_id }); toast('已恢复默认'); load(); } catch (e) { toast(errText(e), 'bad'); }
+        }, 'ghost sm')) : null))) : [h('tr', {}, h('td', { colspan: 5 }, empty(Q || ONLY_CHANGED || ONLY_ABNORMAL ? '没有符合条件的商品' : '这个商店没有商品')))]));
   };
   async function load() {
     try {
@@ -159,7 +161,7 @@ export default async function shop(params) {
         Q = v; load();
       }, 300), Q)),
       filtersBox,
-      toggleEl({ checked: ONLY_SUS, label: '只看不对劲的', onChange: (v) => { ONLY_SUS = v; draw(); } }),
+      toggleEl({ checked: ONLY_ABNORMAL, label: '只看异常', onChange: (v) => { ONLY_ABNORMAL = v; draw(); } }),
       toggleEl({ checked: ONLY_CHANGED, label: '只看改过的', onChange: (v) => { ONLY_CHANGED = v; draw(); } }),
       h('span', { class: 'spacer' }), count),
     h('div', { class: 'table-wrap', style: { maxHeight: 'calc(100vh - 260px)' } }, h('table', { class: 'table' },
