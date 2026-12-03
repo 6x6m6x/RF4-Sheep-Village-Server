@@ -143,3 +143,44 @@ func assertStaticShadowCounts(t *testing.T, db *DB, mainPath string) {
 		t.Fatalf("主库路径=%q want=%q", db.Path, mainPath)
 	}
 }
+
+// TestOpenEscapesSpecialCharsInPath 覆盖路径含 `#` 的库：`file:<path>` 不转义时
+// `#` 会被当成 URI 片段分隔符，SQLite 实际打开的是截断后的另一个文件，表现为
+// 数据写到错误位置或迁移在已经建过列的老库上重放。Windows 不允许 `?` 作为文件名，
+// 这里只覆盖 `#`；`?` 与 `#` 走同一条转义规则。
+func TestOpenEscapesSpecialCharsInPath(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "with#hash", "rf4.db")
+	truncated := filepath.Join(base, "with")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("打开含 # 的库: %v", err)
+	}
+	if err := db.Migrate(); err != nil {
+		_ = db.Close()
+		t.Fatalf("迁移含 # 的库: %v", err)
+	}
+	if err := db.KVSet(context.Background(), "k", "v"); err != nil {
+		_ = db.Close()
+		t.Fatalf("写入含 # 的库: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("关闭含 # 的库: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("数据库未落在给定路径: %v", err)
+	}
+	if _, err := os.Stat(truncated); !os.IsNotExist(err) {
+		t.Fatalf("file: URI 在 # 处截断，生成了错误路径 %s", truncated)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("重开含 # 的库: %v", err)
+	}
+	defer reopened.Close()
+	got, ok, err := reopened.KVGet(context.Background(), "k")
+	if err != nil || !ok || got != "v" {
+		t.Fatalf("重开后数据不符: v=%q ok=%v err=%v", got, ok, err)
+	}
+}

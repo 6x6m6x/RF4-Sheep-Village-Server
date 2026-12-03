@@ -4,7 +4,7 @@ import { auditLabel, AUDIT_LABELS } from '../labels.js';
 
 const KINDS = [
   ['all', '全部', null],
-  ['player', '玩家', /^(player_update|grant_item|item_delete|keepnet_|skill_|kick|ban|mail_)/],
+  ['player', '玩家', /^(player_update|grant_item|item_delete|keepnet_|skill_|kick|ban|mail_|delete_player)/],
   ['play', '钓鱼玩法', /^(tunable|fish_|bite_mode|spawn_mode|hook_profile|bait_rule)/],
   ['shop', '商店', /^shop_/],
   ['login', '登录', /^login$/],

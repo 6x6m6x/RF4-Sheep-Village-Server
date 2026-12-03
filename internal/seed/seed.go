@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -112,7 +113,7 @@ func Ensure(ctx context.Context, cfg *config.Config, staticPath, adminUser, admi
 		}
 	}
 
-	if _, err := db.EnsureProfile(ctx, cfg.Game.DefaultUserid); err != nil {
+	if _, err := db.EnsureProfile(ctx, cfg.Game.DefaultUserid); err != nil && !errors.Is(err, store.ErrPlayerDeleted) {
 		return nil, fmt.Errorf("默认档案创建失败: %w", err)
 	}
 	if adminUser != "" {

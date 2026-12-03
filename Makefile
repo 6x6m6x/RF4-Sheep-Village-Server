@@ -34,8 +34,9 @@ test: vet doccheck
 	$(GO) test ./...
 
 # Requires playwright plus RF4_TEST_BROWSER pointing at an installed Chromium/Edge binary.
+# 串行执行：多文件并行时浏览器实例与 CPU 抖动会让 2–3 秒级等待偶发超时。
 ui-test:
-	node --test internal/admin/*_ui_test.cjs
+	node --test --test-concurrency=1 internal/admin/*_ui_test.cjs
 
 vet:
 	$(GO) vet ./...

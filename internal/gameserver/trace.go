@@ -34,6 +34,13 @@ var traceHexMax = func() int {
 // traceSkip 排除高频命令，避免 14/7 和 2/2 淹没日志。
 var traceSkip = map[string]bool{"14/7": true, "2/2": true, "2/1": true, "24/1": true}
 
+// traceCommand 报告某条命令是否输出 TRACE 行：总开关打开且不在高频排除表里。
+// 入站请求（dispatch.go）、出站推送（session.go）与回执重放（request_receipts.go）
+// 共用这一判断，保证被排除的高频命令在收发两侧都不打 TRACE 行。
+func traceCommand(cmd string) bool {
+	return traceCmds && !traceSkip[cmd]
+}
+
 // traceHexHead 取字节串前 n 字节的十六进制（超出部分用 …+K 标注长度）。
 func traceHexHead(b []byte, n int) string {
 	if len(b) <= n {

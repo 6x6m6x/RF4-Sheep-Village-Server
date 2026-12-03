@@ -291,8 +291,8 @@ func TestBiteOffWireLeaderBreaksItself(t *testing.T) {
 // 不能复用张力断线的 30/6。
 func TestBiteOffEscapeUsesOwnReasonCode(t *testing.T) {
 	t.Parallel()
-	if got, ok := escapeTemplateKind["牙齿咬断钓组"]; !ok || got != 10 {
-		t.Fatalf("咬断原因码=%d ok=%v，期望 10", got, ok)
+	if got, ok := escapeReasons["牙齿咬断钓组"]; !ok || got.kind != 10 {
+		t.Fatalf("bite-off reason code=%d ok=%v, want 10", got.kind, ok)
 	}
 }
 

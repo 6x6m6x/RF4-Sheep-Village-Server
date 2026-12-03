@@ -236,3 +236,43 @@ func TestAdminListenAllInterfaces(t *testing.T) {
 		}
 	}
 }
+
+func TestGameRegionComesFromGateway(t *testing.T) {
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"default", "", "CN"},
+		{"Russian region", "gateway:\n  region: RU\n", "RU"},
+		{"Chinese region", "gateway:\n  region: CN\n", "CN"},
+		{"other region", "gateway:\n  region: EN\n", "EN"},
+		{"no separate game region", "gateway:\n  region: CN\ngame:\n  region: RU\n", "CN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Game.Region != tc.want {
+				t.Fatalf("got %q, want %q", cfg.Game.Region, tc.want)
+			}
+		})
+	}
+}
+
+func TestGatewayRegionEnvOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("gateway:\n  region: CN\nlauncher:\n  game_region: US\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RF4_GATEWAY_REGION", "RU")
+	t.Setenv("RF4_GAME_CLIENT_REGION", "EN")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Gateway.Region != "RU" || cfg.Game.Region != "RU" || cfg.Launcher.GameRegion != "EN" {
+		t.Fatalf("region overrides: gateway=%q game=%q launcher=%q", cfg.Gateway.Region, cfg.Game.Region, cfg.Launcher.GameRegion)
+	}
+}

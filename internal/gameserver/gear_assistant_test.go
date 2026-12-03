@@ -27,7 +27,7 @@ func TestGearAssistantCommandsAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := decodeWrappedBytes(t, env.invoke(t, 24, 19, proto.Args524(proto.U32(uint32(gearAssistantUID)))))
-	if card.TypeID != 2002 || card.Fields[1].StrOr() != gearAssistantName || card.Fields[3].U32() != 0 {
+	if card.TypeID != 2002 || card.Fields[1].StrOr() != chatText("zh", msgGearAssistantName) || card.Fields[3].U32() != 0 {
 		t.Fatalf("invalid assistant card: %+v", card)
 	}
 	lastReply := func() string {

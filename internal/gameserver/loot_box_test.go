@@ -2,6 +2,7 @@ package gameserver
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net"
 	"testing"
@@ -644,5 +645,50 @@ func TestLootBoxGoldCustomRange(t *testing.T) {
 	mean := float64(sum) / n
 	if math.Abs(mean-cfg.targetMean) > 5 {
 		t.Fatalf("自定义范围均值 %.2f 偏离目标 %.0f 超过 5 分", mean, cfg.targetMean)
+	}
+}
+
+func TestLootRewardNamesUseTranslationsAndFallback(t *testing.T) {
+	for _, tc := range []struct {
+		language       string
+		translatedName string
+	}{
+		{"zh", "原始名称"},
+		{"ru", "Ручейник"},
+		{"en", "Caddisfly larva"},
+	} {
+		language := tc.language
+		for _, itemID := range []string{"caddisfly", "untranslated-loot"} {
+			for _, configured := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/configured=%t", language, itemID, configured), func(t *testing.T) {
+					env := newDLineTestEnv(t, 1000001)
+					setChatTestLanguage(t, env.srv, language)
+					for _, query := range []string{
+						`INSERT INTO item_def(numeric_id,item_id,category,kind,brand,attrs_json) VALUES(900001,?,27,'bait','','{}')`,
+						`INSERT INTO item_catalog(item_id,name,name_zh,kind,numeric_id) VALUES(?,'Source name','原始名称','bait',900001)`,
+						`INSERT INTO shop_item(store_id,item_id,silver,gold,stock) VALUES('fishing_store_01',?,100,0,10)`,
+					} {
+						if _, err := env.db.SQL.Exec(query, itemID); err != nil {
+							t.Fatal(err)
+						}
+					}
+					def := lootBoxDef{ID: "custom"}
+					if configured {
+						def.Rewards = []lootBoxReward{{ItemID: itemID, Qty: 1, Weight: 1}}
+					}
+					gotID, qty, name := env.srv.pickLootReward(t.Context(), def)
+					want := "原始名称"
+					if itemID == "caddisfly" {
+						want = tc.translatedName
+					}
+					if gotID != itemID || qty != 1 || name != want {
+						t.Fatalf("got (%s, %d, %q), want (%s, 1, %q)", gotID, qty, name, itemID, want)
+					}
+					if got := env.srv.chatItemName(t.Context(), "missing-item"); got != "missing-item" {
+						t.Fatalf("missing item fallback: %q", got)
+					}
+				})
+			}
+		}
 	}
 }

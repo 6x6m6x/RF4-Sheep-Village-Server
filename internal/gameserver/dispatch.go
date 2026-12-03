@@ -199,7 +199,7 @@ func (s *Server) handleEnvelopePayload(sess *Session, payload []byte) {
 	// expect_response：尾字节 0x00 期望响应 / 0x01 fire-and-forget；缺失按期望处理
 	expect := env.Expect == nil || *env.Expect == 0
 	ctx.ExpectResponse = expect
-	if traceCmds && !traceSkip[cmd] {
+	if traceCommand(cmd) {
 		sess.log.Info("TRACE 收", "cmd", cmd, "expect", expect,
 			"len", len(env.Body), "hex", traceHexHead(env.Body, traceHexMax))
 	}

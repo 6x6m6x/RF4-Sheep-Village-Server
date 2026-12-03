@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"rf4server/internal/i18n"
 	"rf4server/internal/proto"
 	"rf4server/internal/store"
 	"rf4server/internal/wiregen"
@@ -105,13 +106,13 @@ func (s *Server) ensureQualificationCups(ctx context.Context, uid int64) []*stor
 		}
 		if it := s.grantQualificationCup(ctx, uid, branch, cup); it != nil {
 			granted = append(granted, it)
-			names = append(names, cup.NameZh)
+			names = append(names, i18n.ItemName(s.chatLanguage(), cup.ItemID, cup.NameZh))
 		}
 	}
 	if permanentDone == qualificationBranches {
 		if it := s.grantQualificationCup(ctx, uid, 0, qualificationTotalCup); it != nil {
 			granted = append(granted, it)
-			names = append(names, qualificationTotalCup.NameZh)
+			names = append(names, i18n.ItemName(s.chatLanguage(), qualificationTotalCup.ItemID, qualificationTotalCup.NameZh))
 		}
 	}
 	if len(names) > 0 {
@@ -123,7 +124,7 @@ func (s *Server) ensureQualificationCups(ctx context.Context, uid int64) []*stor
 // broadcastQualificationCups 把一次巡检新发的奖杯合并成一条聊天播报。
 // 老档首次登录（28/2 兜底）可能一次补发多枚，逐条播报会刷屏，故合并。
 func (s *Server) broadcastQualificationCups(uid int64, names []string) {
-	text := qualificationCupsBroadcastText(names)
+	text := qualificationCupsBroadcastText(names, s.chatLanguage())
 	if text == "" {
 		return
 	}
@@ -133,16 +134,14 @@ func (s *Server) broadcastQualificationCups(uid int64, names []string) {
 }
 
 // qualificationCupsBroadcastText 把若干奖杯名拼成一条播报；空输入返回空串。
-func qualificationCupsBroadcastText(names []string) string {
+func qualificationCupsBroadcastText(names []string, language string) string {
 	if len(names) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("获得奖赏：")
+	b.WriteString(chatText(language, msgRewardReceived))
 	for _, n := range names {
-		b.WriteString("「")
-		b.WriteString(n)
-		b.WriteString("」")
+		b.WriteString(fmt.Sprintf(chatText(language, msgRewardName), n))
 	}
 	return b.String()
 }

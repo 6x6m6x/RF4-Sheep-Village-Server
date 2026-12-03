@@ -73,6 +73,7 @@ type Gateway struct {
 }
 
 type Game struct {
+	Region        string  `yaml:"-"`      // Derived from Gateway.Region; not a separate configuration option.
 	Tunnel        Tunnel  `yaml:"tunnel"` // 与 Gateway.Tunnel 相同配置
 	ObsAddr       string  `yaml:"obs_addr"`
 	DefaultUserid int64   `yaml:"default_userid"` // 单账号模式下使用的固定 userid
@@ -187,6 +188,7 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	cfg.applyEnvOverrides()
+	cfg.Game.Region = cfg.Gateway.Region
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -278,6 +280,7 @@ func (c *Config) applyEnvOverrides() {
 	envStr("RF4_GATEWAY_LOGIN_COMPAT_ADDR", &c.Gateway.LoginCompatAddr)
 	envStr("RF4_GATEWAY_REALTIME_ADDR", &c.Gateway.RealtimeAddr)
 	envStr("RF4_GATEWAY_ADVERTISE_HOST", &c.Gateway.AdvertiseHost)
+	envStr("RF4_GATEWAY_REGION", &c.Gateway.Region)
 	envStr("RF4_GATEWAY_CERT", &c.Gateway.CertFile)
 	envStr("RF4_GATEWAY_KEY", &c.Gateway.KeyFile)
 	envStr("RF4_GATEWAY_USERID_MAP_FILE", &c.Gateway.UseridMapFile)

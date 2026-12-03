@@ -28,13 +28,13 @@ func (s *Server) notifyFishHooked(sess *Session, fish RolledFish, rod string) bo
 	if rod == "" {
 		return false
 	}
-	text := fmt.Sprintf("[上钩] %s：%s %d.%03dkg", s.hookedRodLabel(sess.Userid, rod),
-		s.speciesZhName(s.dbCtx(), fish.Species), fish.WeightG/1000, fish.WeightG%1000)
+	text := fmt.Sprintf(s.chatText(msgFishHooked), s.hookedRodLabel(sess.Userid, rod),
+		s.speciesChatName(s.dbCtx(), fish.Species), fish.WeightG/1000, fish.WeightG%1000)
 	return sess.Push(24, 27, buildChatEchoPush("", text, uint64(sess.Userid), 1)) != 0
 }
 
 func (s *Server) hookedRodLabel(uid int64, rod string) string {
-	label := fmt.Sprintf("鱼竿（%s）", shortGUID(rod))
+	label := fmt.Sprintf(s.chatText(msgRodLabel), shortGUID(rod))
 	if s.DB == nil {
 		return label
 	}
@@ -44,7 +44,7 @@ func (s *Server) hookedRodLabel(uid int64, rod string) string {
 		// ListShortcuts 已按槽位排序；同一竿绑定多个快捷键时取最小编号。
 		for _, shortcut := range shortcuts {
 			if strings.EqualFold(shortcut.GUID, rod) {
-				return fmt.Sprintf("快捷栏%d号竿", shortcut.Slot)
+				return fmt.Sprintf(s.chatText(msgRodShortcut), shortcut.Slot)
 			}
 		}
 	}
@@ -55,7 +55,7 @@ func (s *Server) hookedRodLabel(uid int64, rod string) string {
 		LEFT JOIN rig r ON r.guid=i.guid AND r.uid=i.uid
 		LEFT JOIN item_catalog c ON c.item_id=i.item_id
 		WHERE i.uid=? AND i.guid=?`, uid, rod).Scan(&name); err == nil && name != "" {
-		return fmt.Sprintf("%s（%s）", name, shortGUID(rod))
+		return fmt.Sprintf(s.chatText(msgRodNamed), name, shortGUID(rod))
 	}
 	return label
 }

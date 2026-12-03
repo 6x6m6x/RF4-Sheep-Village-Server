@@ -183,7 +183,7 @@ type lootBoxDef struct {
 
 // defaultLootBoxDefs 内置兜底：5% 概率钓到"活动礼包"，随机开出一件商店商品。
 var defaultLootBoxDefs = []lootBoxDef{
-	{ID: "event_box", Name: "福袋", Chance: 0.05},
+	{ID: "event_box", Chance: 0.05},
 }
 
 // lootBoxDefs 读当前生效的礼包表：优先 kv.loot_box_defs，解析失败用内置兜底。
@@ -427,18 +427,22 @@ func (s *Server) grantLootBoxRandomItem(ctx context.Context, sess *Session, def 
 			s.log.Warn("福袋载体发放失败", "uid", sess.Userid, "carrier", def.CarrierItem, "err", cerr)
 		}
 	}
-	display := name
-	if display == "" {
-		display = itemID
-	}
-	prefix := "钓到了" + def.Name
+	boxName := s.lootBoxChatName(def)
+	prefix := s.chatText(msgLootCaught) + boxName
 	if reason == "保底" {
-		prefix = "上星保底：" + def.Name
+		prefix = s.chatText(msgLootGuaranteed) + boxName
 	}
-	sess.pushSystemChat(fmt.Sprintf("%s，开出：%s ×%d", prefix, display, qty))
+	sess.pushSystemChat(fmt.Sprintf(s.chatText(msgLootOpened), prefix, name, qty))
 	s.log.Info("礼包开出", "uid", sess.Userid, "box", def.ID, "item", itemID, "qty", qty,
 		"reason", reason, "fish", catchSpecies(catch), "grade", catchGrade(catch))
 	return itemID
+}
+
+func (s *Server) lootBoxChatName(def lootBoxDef) string {
+	if strings.TrimSpace(def.Name) == "" {
+		return s.chatText(msgLootBoxName)
+	}
+	return def.Name
 }
 
 // catchSpecies 安全取鱼种名（catch 可能为 nil）。
@@ -469,7 +473,7 @@ func (s *Server) pickLootReward(ctx context.Context, def lootBoxDef) (itemID str
 					if q <= 0 {
 						q = 1
 					}
-					return r.ItemID, q, s.lootItemName(ctx, r.ItemID)
+					return r.ItemID, q, s.chatItemName(ctx, r.ItemID)
 				}
 				x -= r.Weight
 			}
@@ -512,7 +516,7 @@ func (s *Server) pickRandomShopItem(ctx context.Context) (itemID string, qty int
 		return "", 0, ""
 	}
 	itemID = candidates[rand.Intn(len(candidates))]
-	return itemID, 1, s.lootItemName(ctx, itemID)
+	return itemID, 1, s.chatItemName(ctx, itemID)
 }
 
 // lootItemName 取物品中文名（缺省回退 item_id）。

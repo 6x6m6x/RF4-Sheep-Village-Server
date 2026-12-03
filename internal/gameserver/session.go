@@ -163,7 +163,7 @@ func (s *Session) Push(main, sub uint8, body *proto.Value) uint32 {
 	}
 	callID := uint32(s.Srv.nextCallID(s.Token))
 	env := proto.BuildRequestEnvelope(callID, main, sub, append(bodyBytes, 0x01))
-	if traceCmds {
+	if traceCommand(cmdKey(main, sub)) {
 		s.log.Info("TRACE 推", "cmd", cmdKey(main, sub), "len", len(bodyBytes),
 			"hex", traceHexHead(bodyBytes, traceHexMax))
 	}

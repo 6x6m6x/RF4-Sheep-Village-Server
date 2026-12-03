@@ -425,11 +425,11 @@ func TestExtrasNotPushedByDefault(t *testing.T) {
 // 要知道这杆另外几尾进了护网、一共多重。
 func TestMultiHookKeepChatText(t *testing.T) {
 	t.Parallel()
-	got := multiHookKeepChat([]*store.KeepnetEntry{{WeightG: 2794}, {WeightG: 2178}, {WeightG: 627}})
+	got := multiHookKeepChat([]*store.KeepnetEntry{{WeightG: 2794}, {WeightG: 2178}, {WeightG: 627}}, "zh")
 	if !strings.Contains(got, "另入护 3 尾") || !strings.Contains(got, "合计 5.60 kg") {
 		t.Fatalf("播报文案不符，得到 %q", got)
 	}
-	if got := multiHookKeepChat(nil); !strings.Contains(got, "0 尾") || !strings.Contains(got, "0.00 kg") {
+	if got := multiHookKeepChat(nil, "zh"); !strings.Contains(got, "0 尾") || !strings.Contains(got, "0.00 kg") {
 		t.Fatalf("空列表也要给出确定文案，得到 %q", got)
 	}
 }

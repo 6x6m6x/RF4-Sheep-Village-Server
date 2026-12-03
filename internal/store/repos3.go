@@ -264,6 +264,46 @@ func (d *DB) AuditLogWriteTx(ctx context.Context, tx *sql.Tx, admin, action, tar
 	return err
 }
 
+// WritePlayerDeleteDoneAudit 写删除完成审计。
+//
+// 去重维度是「每个受理的删除请求最多一条完成记录」而不是「每个 target 永久一条」：
+// 本机固定 UID / IP 映射玩家删除后重登会复用原 UID，再删时必须能留下第二条完成记录。
+// 完成记录可能由 gameserver（删除成功后）或 admin（确认档案消失后）写，两边共用
+// 这条计数条件，谁先写谁生效，不会重复。
+//
+// 不能用单条 INSERT ... SELECT：它会先读计数再升级写锁，admin 与 gameserver 是
+// 两个进程，另一方在读完计数后提交就会让本语句以 SQLITE_BUSY_SNAPSHOT(517) 失败，
+// 完成审计静默丢失。这里先空更新取写锁，再在同一临界区里读计数并条件插入。
+func (d *DB) WritePlayerDeleteDoneAudit(ctx context.Context, admin, target, detail string) error {
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// 空更新不改变数据，但语句本身会先取得 SQLite 写锁（见 repos_drink_bonus.go）。
+	if _, err := tx.ExecContext(ctx, `UPDATE audit_log SET id=id WHERE 0`); err != nil {
+		return err
+	}
+	var accepted, done int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM audit_log WHERE action='delete_player' AND target=?`, target).Scan(&accepted); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM audit_log WHERE action='delete_player_done' AND target=?`, target).Scan(&done); err != nil {
+		return err
+	}
+	if done >= accepted {
+		return tx.Commit()
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO audit_log(admin, action, target, detail, ts) VALUES(?, 'delete_player_done', ?, ?, ?)`,
+		admin, target, detail, float64(time.Now().Unix())); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // AuditEntry 审计行。
 type AuditEntry struct {
 	ID     int64

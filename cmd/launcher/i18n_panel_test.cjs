@@ -5,6 +5,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { chromium } = require('playwright');
 
 const html = fs.readFileSync(path.join(__dirname, 'panel.html'), 'utf8');
 
@@ -21,6 +22,7 @@ function loadPanelTr(lang) {
   return win.__rf4Tr;
 }
 
+<<<<<<< D:/用户文档/Mod/2026-11-14-12-56-52/work/_ours.tmp
 const CJK = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
 
 test('en 下 last_error 原文逐字保留，只翻前缀标签', () => {
@@ -31,6 +33,82 @@ test('en 下 last_error 原文逐字保留，只翻前缀标签', () => {
   assert.equal(tr('最近一次出错：' + long), 'Last error: ' + long);
   assert.equal(tr('最近一次出错：游戏逻辑（现在：固定 1 秒）'), 'Last error: 游戏逻辑（现在：固定 1 秒）');
 });
+=======
+function productionLangSwitchScript() {
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'internal', 'panelui', 'panelui.go'), 'utf8');
+  const m = src.match(/func langSwitchScript\(\) string \{\s*return `([\s\S]*?)`\s*\}/);
+  assert.ok(m, 'panelui.go 里找不到 langSwitchScript 的生产脚本');
+  return m[1];
+}
+
+test('9500 语言菜单 Esc 后焦点回到按钮', async () => {
+  const browser = await chromium.launch({ executablePath: process.env.RF4_TEST_BROWSER });
+  try {
+    const page = await browser.newPage();
+    const items = ['zh', 'en', 'ru', 'ja', 'fr'].map((c) =>
+      `<a class="ls-item" role="menuitemradio" aria-checked="${c === 'en'}" href="?lang=${c}">${c}</a>`).join('');
+    await page.setContent(`${productionLangSwitchScript()}` +
+      `<nav id="lang-switch"><details class="ls"><summary class="ls-btn">English</summary>` +
+      `<div class="ls-menu" role="menu">${items}</div></details></nav>`);
+    await page.locator('summary').focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('details.ls').evaluate((e) => e.open), true, 'Enter 未展开菜单');
+    await page.waitForFunction(() => document.activeElement?.classList.contains('ls-item'));
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('ls-item')), true,
+      '展开后焦点未落到当前语言项');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('details.ls').evaluate((e) => e.open), false, 'Esc 未收起菜单');
+    await page.waitForFunction(() => document.activeElement?.matches('#lang-switch summary'));
+    assert.equal(await page.evaluate(() => document.activeElement?.matches('#lang-switch summary')), true,
+      'Esc 后焦点未回到语言按钮');
+  } finally {
+    await browser.close();
+  }
+});
+
+function productionLangSwitchScript() {
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'internal', 'panelui', 'panelui.go'), 'utf8');
+  const m = src.match(/func langSwitchScript\(\) string \{\s*return `([\s\S]*?)`\s*\}/);
+  assert.ok(m, 'panelui.go 里找不到 langSwitchScript 的生产脚本');
+  return m[1];
+}
+
+test('9500 语言菜单 Esc 后焦点回到按钮', async () => {
+  const browser = await chromium.launch({ executablePath: process.env.RF4_TEST_BROWSER });
+  try {
+    const page = await browser.newPage();
+    const items = ['zh', 'en', 'ru', 'ja', 'fr'].map((c) =>
+      `<a class="ls-item" role="menuitemradio" aria-checked="${c === 'en'}" href="?lang=${c}">${c}</a>`).join('');
+    await page.setContent(`${productionLangSwitchScript()}` +
+      `<nav id="lang-switch"><details class="ls"><summary class="ls-btn">English</summary>` +
+      `<div class="ls-menu" role="menu">${items}</div></details></nav>`);
+    await page.locator('summary').focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('details.ls').evaluate((e) => e.open), true, 'Enter 未展开菜单');
+    await page.waitForFunction(() => document.activeElement?.classList.contains('ls-item'));
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('ls-item')), true,
+      '展开后焦点未落到当前语言项');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('details.ls').evaluate((e) => e.open), false, 'Esc 未收起菜单');
+    await page.waitForFunction(() => document.activeElement?.matches('#lang-switch summary'));
+    assert.equal(await page.evaluate(() => document.activeElement?.matches('#lang-switch summary')), true,
+      'Esc 后焦点未回到语言按钮');
+  } finally {
+    await browser.close();
+  }
+});
+
+for (const lang of ['en', 'ru', 'fr']) {
+  test(lang + ' 下 last_error 原文逐字保留，只翻前缀标签', () => {
+    const tr = loadPanelTr(lang);
+    const long = '写存档失败：角色 12345 的背包数据（第 3 页）校验不通过，已经回滚到上一个快照，请检查磁盘权限';
+    assert.ok(long.length >= 40);
+    const out = tr('最近一次出错：' + long);
+    assert.ok(out.includes(long), lang + ' 把服务器原文改写了：' + out);
+    assert.equal(CJK.test(out.replace(long, '')), false, lang + ' 前缀仍是中文：' + out);
+  });
+}
+>>>>>>> D:/用户文档/Mod/2026-11-14-12-56-52/work/_theirs.tmp
 
 test('en 下 UI 文案照常翻译，zh 页不做任何替换', () => {
   const en = loadPanelTr('en');

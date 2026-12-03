@@ -265,7 +265,10 @@ func brandMatches(brand string, brands []string) bool {
 }
 
 // augmentShopShelf 补齐货架，返回补齐后的货架与新增条数。
-func (d *DB) augmentShopShelf(ctx context.Context, def shopStoreDefinition, shelf []*ShopPrice) ([]*ShopPrice, int, error) {
+//
+// overrides 是该店的后台覆盖价：它不会让商品上架，但会作为本店生效价参与
+// 箱装折算——覆盖价落在箱位上时，同组生成行必须按覆盖后的档位重算。
+func (d *DB) augmentShopShelf(ctx context.Context, def shopStoreDefinition, shelf []*ShopPrice, overrides map[string]shopOverrideValue) ([]*ShopPrice, int, error) {
 	// 用户补丁：工坊店(kind=2)上游货架为空 → 客户端"原件库房"全显示缺货。
 	// 代码层补一份全品类配件货架（不动静态库）；只在还没有配件行时补。
 	if def.Kind == 2 {
@@ -298,17 +301,29 @@ func (d *DB) augmentShopShelf(ctx context.Context, def shopStoreDefinition, shel
 	have := make(map[string]bool, len(shelf))
 	cats := make(map[int64]bool)
 	bookIDs := shopBookIDs(def)
-	// 本店货架里已有的真实价：单件价与各饵料的已知箱价（可能在 DB 之外，
-	// 例如来自内嵌 kind 模板），箱装估价优先用它们。
+	// 本店货架里已有的生效价：单件价与各饵料的已知箱价（可能在 DB 之外，
+	// 例如来自内嵌 kind 模板），箱装估价优先用它们；后台覆盖价优先于实录价。
 	shelfBase := make(map[string]int64, len(shelf))
 	shelfBoxes := make(map[string]map[int64]int64, 256)
+	// 覆盖价先单独收集，验过可信性才并入折算档位：一次误录入（例如把 20 箱
+	// 多打一位）不能把真实大箱档挤出可信集，再放大到同组的生成行上。
+	overrideBoxes := make(map[string]map[int64]int64, 16)
+	shelfSilver := func(p *ShopPrice) int64 {
+		if ov, ok := overrides[p.ItemID]; ok && ov.Silver.Valid {
+			return ov.Silver.Int64
+		}
+		return p.Silver
+	}
 	for _, p := range shelf {
 		if p == nil {
 			continue
 		}
 		have[p.ItemID] = true
+		if silver := shelfSilver(p); silver > 0 {
+			shelfBase[p.ItemID] = silver
+		}
+		// 折算档位只收真实货架价；覆盖价是否可信要等整组真实档收齐后再判。
 		if p.Silver > 0 {
-			shelfBase[p.ItemID] = p.Silver
 			if base, packs, ok := splitBoxSKU(p.ItemID); ok {
 				if shelfBoxes[base] == nil {
 					shelfBoxes[base] = make(map[int64]int64, 4)
@@ -326,20 +341,82 @@ func (d *DB) augmentShopShelf(ctx context.Context, def shopStoreDefinition, shel
 	if len(cats) == 0 {
 		return shelf, 0, nil
 	}
+	addable := func(id string, m shopItemMeta) bool {
+		if have[id] || !cats[m.Category] || partCategories[m.Category] {
+			return false
+		}
+		if m.Category == shopBookCategory {
+			// 技能书只按地区白名单上架，未登记的书一律不补。
+			return bookIDs[id]
+		}
+		return len(def.Brands) == 0 || brandMatches(m.Brand, def.Brands)
+	}
+	// 覆盖价可能落在本次才补齐的箱位上：先并入折算档位再统一估算，
+	// 否则生成行仍按覆盖前的旧档位算价，出现「小箱比覆盖后的大箱还贵」。
+	for id, ov := range overrides {
+		if !ov.Silver.Valid || ov.Silver.Int64 <= 0 {
+			continue
+		}
+		if !have[id] {
+			m, ok := d.shopSupplement.metas[id]
+			if !ok || !addable(id, m) {
+				continue
+			}
+		}
+		shelfBase[id] = ov.Silver.Int64
+		if base, packs, ok := splitBoxSKU(id); ok {
+			if overrideBoxes[base] == nil {
+				overrideBoxes[base] = make(map[int64]int64, 4)
+			}
+			overrideBoxes[base][packs] = ov.Silver.Int64
+		}
+	}
+	// 覆盖价只有可信时才并入折算档位：超过「单件价 × 箱数」、超过同组真实
+	// 最大档总价，或与某个真实档总价相同的覆盖值，只影响它自己，不参与
+	// 插值/外推。否则一次误录入（例如把 20 箱 9604 打成 100000）会把真实
+	// 大箱档挤出可信集，生成的 10 箱反而按错价外推成 50000；与真实档同价时
+	// 也会因「总价不增」被去重，把真实档当成冗余剔掉。
+	for base, boxes := range overrideBoxes {
+		unit := d.boxUnitSilver(shelfBase, base)
+		var realMax int64
+		realTotals := make(map[int64]bool, len(shelfBoxes[base])+len(d.shopSupplement.boxPacks[base]))
+		for _, silver := range shelfBoxes[base] {
+			if silver > realMax {
+				realMax = silver
+			}
+			realTotals[silver] = true
+		}
+		for _, silver := range d.shopSupplement.boxPacks[base] {
+			if silver > realMax {
+				realMax = silver
+			}
+			realTotals[silver] = true
+		}
+		for packs, silver := range boxes {
+			if unit > 0 && silver > unit*packs {
+				continue
+			}
+			if realMax > 0 && silver > realMax {
+				continue
+			}
+			// 与真实档同价时保留真实档：并入会让 boxTiers 的去重把真实档剔掉，
+			// 相邻生成档按被放大的覆盖档外推（覆盖价 10000 == 真实最大档时，
+			// 50 箱会被算成 25000，比真实的 100 箱还贵）。
+			if realTotals[silver] {
+				continue
+			}
+			if shelfBoxes[base] == nil {
+				shelfBoxes[base] = make(map[int64]int64, 4)
+			}
+			shelfBoxes[base][packs] = silver
+		}
+	}
 	add := make([]*ShopPrice, 0, 1024)
 	for id, m := range d.shopSupplement.metas {
-		if have[id] || !cats[m.Category] || partCategories[m.Category] {
+		if !addable(id, m) {
 			continue
 		}
 		isBook := m.Category == shopBookCategory
-		if isBook {
-			// 技能书只按地区白名单上架，未登记的书一律不补。
-			if !bookIDs[id] {
-				continue
-			}
-		} else if len(def.Brands) > 0 && !brandMatches(m.Brand, def.Brands) {
-			continue
-		}
 		if p, ok := d.shopSupplement.prices[id]; ok && (p.Silver > 0 || p.Gold > 0) {
 			cp := *p
 			if isBook {

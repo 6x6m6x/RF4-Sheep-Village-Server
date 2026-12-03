@@ -3,6 +3,7 @@ package gameserver
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"testing"
 	"time"
@@ -288,9 +289,13 @@ func TestMiscHandlerContracts(t *testing.T) {
 		toggle() // 先置收藏位；此时还没有测试通道，推送被丢弃。
 		gc := attachTestTunnel(t, srv3, sess3)
 		before := miscItemMarks(t, srv3, g)
+		changesBefore := sqliteTotalChanges(t, srv3)
 		toggle() // 同值再点一次：不写库，但必须补发一轮推送。
 		if after := miscItemMarks(t, srv3, g); after != before {
 			t.Fatalf("同值请求不应改写标记位: %d -> %d", before, after)
+		}
+		if got := sqliteTotalChanges(t, srv3); got != changesBefore {
+			t.Fatalf("同值请求不应写库: total_changes %d -> %d", changesBefore, got)
 		}
 		if del := readPushEnvelope(t, gc, 1); del.Main != 4 || del.Sub != 21 {
 			t.Fatalf("同值重推应先 4/21，实得 %d/%d", del.Main, del.Sub)
@@ -307,6 +312,100 @@ func TestMiscHandlerContracts(t *testing.T) {
 		if idx < 0 || idx >= len(item.Fields) || u64Of(item.Fields[idx].Num)&1 != 1 {
 			t.Fatalf("4/22 树里的收藏位应为 1（类 %s，idx=%d）", item.Class, idx)
 		}
+
+		// 清位方向：收藏位已是 0 时再点取消，同样不写库但必须补发。
+		clear := func(label string, ints ...*proto.Value) {
+			args := append([]*proto.Value{proto.GuidArr([]string{g})}, ints...)
+			if _, ok := hItemSetFlag(miscCtx(sess3, 4, 9, proto.Args524(args...))); !ok {
+				t.Fatalf("%s 未处理", label)
+			}
+		}
+		expectResync := func(first, second int, label string) {
+			if del := readPushEnvelope(t, gc, first); del.Main != 4 || del.Sub != 21 {
+				t.Fatalf("%s 应先 4/21，实得 %d/%d", label, del.Main, del.Sub)
+			}
+			if add := readPushEnvelope(t, gc, second); add.Main != 4 || add.Sub != 22 {
+				t.Fatalf("%s 应再 4/22，实得 %d/%d", label, add.Main, add.Sub)
+			}
+		}
+		clearBefore := sqliteTotalChanges(t, srv3)
+		clear("真实清位", proto.U32(0), proto.U32(1), proto.U32(0))
+		if got := sqliteTotalChanges(t, srv3); got <= clearBefore {
+			t.Fatalf("真实清位应写库，total_changes 未增长: %d -> %d", clearBefore, got)
+		}
+		expectResync(3, 4, "真实清位")
+		clearBefore = sqliteTotalChanges(t, srv3)
+		clear("同值清位", proto.U32(0), proto.U32(1), proto.U32(0))
+		if got := sqliteTotalChanges(t, srv3); got != clearBefore {
+			t.Fatalf("同值清位不应写库: total_changes %d -> %d", clearBefore, got)
+		}
+		expectResync(5, 6, "同值清位")
+		// 空 flag 请求没有指定目标位，但仍按同值路径补发，保持与规格一致。
+		changesBefore = sqliteTotalChanges(t, srv3)
+		clear("空 flag 同值", proto.U32(0), proto.U32(0), proto.U32(0))
+		if got := sqliteTotalChanges(t, srv3); got != changesBefore {
+			t.Fatalf("空 flag 同值请求不应写库: total_changes %d -> %d", changesBefore, got)
+		}
+		expectResync(7, 8, "空 flag 同值")
+	})
+
+	// ---- 4/9 重复 GUID 与多组整数：按末组取参，同一物品只推一轮 ----
+	t.Run("4_9_suflag_duplicate_guid_last_arg_group", func(t *testing.T) {
+		srv4, sess4, _ := newMiscProbe(t)
+		all, _ := srv4.DB.ItemGUIDsByContainers(context.Background(), 1000001, []string{"backpack"})
+		g := ""
+		for _, cand := range all {
+			row, err := srv4.DB.GetItemByGUID(context.Background(), cand)
+			if err == nil && row != nil && fieldIdxByCS(row.WireClass, csItemMarks) >= 0 {
+				g = cand
+				break
+			}
+		}
+		if g == "" {
+			t.Skip("播种物品均无标记位字段")
+		}
+		if _, ok := hItemSetFlag(miscCtx(sess4, 4, 9,
+			proto.Args524(proto.GuidArr([]string{g}), proto.U32(0xFFFF), proto.U32(0)))); !ok {
+			t.Fatal("4/9 预清理未处理")
+		}
+		gc := attachTestTunnel(t, srv4, sess4)
+		// 数组和 obj 各出现一次同一 GUID；四个顶层整数只按末两位 flag=16、op=1 解析。
+		duplicate := &proto.Value{Kind: proto.KindObj, Fields: []proto.Field{{Op: "GUID16", Hex: g}}}
+		body, ok := hItemSetFlag(miscCtx(sess4, 4, 9, proto.Args524(
+			proto.GuidArr([]string{g}), duplicate,
+			proto.U32(0), proto.U32(1), proto.U32(16), proto.U32(1))))
+		if !ok || len(body) == 0 {
+			t.Fatal("4/9 重复 GUID 与多组整数未处理")
+		}
+		if after := miscItemMarks(t, srv4, g); after != 16 {
+			t.Fatalf("应按末组写入 flag=16，实得 %#x", after)
+		}
+		del := readPushEnvelope(t, gc, 1)
+		if del.Main != 4 || del.Sub != 21 {
+			t.Fatalf("应先推 4/21，实得 %d/%d", del.Main, del.Sub)
+		}
+		delBody := decodeTreeValue(t, srv4, del.Body)
+		if delBody.Kind != proto.KindArgs || delBody.ArgCount() != 1 {
+			t.Fatal("4/21 body 应为 args[guidarr]")
+		}
+		delGuids := delBody.ArgItem(0)
+		if delGuids == nil || delGuids.Kind != proto.KindGuidArr || len(delGuids.Items) != 1 || delGuids.Items[0].Hex != g {
+			t.Fatal("4/21 应只包含一次目标 GUID")
+		}
+		add := readPushEnvelope(t, gc, 2)
+		if add.Main != 4 || add.Sub != 22 {
+			t.Fatalf("应再推 4/22，实得 %d/%d", add.Main, add.Sub)
+		}
+		item := decodeTreeValue(t, srv4, add.Body).ArgItem(0)
+		if item == nil || item.Kind != proto.KindObj {
+			t.Fatal("4/22 应带物品树")
+		}
+		idx := fieldIdxByCS(item.Class, csItemMarks)
+		if idx < 0 || idx >= len(item.Fields) || u64Of(item.Fields[idx].Num) != 16 {
+			t.Fatal("4/22 物品树应携带末组参数写入的 flag=16")
+		}
+
+		assertNoMiscPush(t, gc)
 	})
 
 	// ---- 4/10 set_slot：格位绑定持久化 ----
@@ -643,6 +742,32 @@ func readPushEnvelope(t *testing.T, gc *tunnel.Conn, round int) *proto.Envelope 
 	}
 }
 
+// assertNoMiscPush 断言当前请求没有产生额外推送。
+func assertNoMiscPush(t *testing.T, gc *tunnel.Conn) {
+	t.Helper()
+	type readResult struct {
+		payload []byte
+		err     error
+	}
+	extra := make(chan readResult, 1)
+	go func() {
+		_, _, payload, err := gc.ReadRecord()
+		extra <- readResult{payload: payload, err: err}
+	}()
+	select {
+	case r := <-extra:
+		if r.err != nil {
+			t.Fatalf("读取额外推送失败: %v", r.err)
+		}
+		env, ok := proto.ParseEnvelope(r.payload)
+		if !ok {
+			t.Fatal("额外推送信封解析失败")
+		}
+		t.Fatalf("不应产生额外推送，实得 %d/%d", env.Main, env.Sub)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 // newMiscProbe 创建带探针数据库和服务器的测试会话。
 func newMiscProbe(t *testing.T) (*Server, *Session, context.Context) {
 	t.Helper()
@@ -661,6 +786,25 @@ func newMiscProbe(t *testing.T) (*Server, *Session, context.Context) {
 // miscCtx 探针请求上下文。
 func miscCtx(sess *Session, main, sub int, tree *proto.Value) *Ctx {
 	return &Ctx{Sess: sess, Main: main, Sub: sub, CallID: 1, Tree: tree, DecodeOK: true, Log: logging.Discard()}
+}
+
+// miscCtxLog 与 miscCtx 相同，但注入可断言的 logger。
+func miscCtxLog(sess *Session, main, sub int, tree *proto.Value, log *slog.Logger) *Ctx {
+	return &Ctx{Sess: sess, Main: main, Sub: sub, CallID: 1, Tree: tree, DecodeOK: true, Log: log}
+}
+
+// sqliteTotalChanges 返回该连接累计写入行数。连接池固定为 1，故可用于断言
+// 某次请求没有触发写库。
+func sqliteTotalChanges(t *testing.T, srv *Server) int64 {
+	t.Helper()
+	if got := srv.DB.SQL.Stats().MaxOpenConnections; got != 1 {
+		t.Fatalf("连接池上限应为 1，否则 total_changes 断言不可靠: %d", got)
+	}
+	var n int64
+	if err := srv.DB.SQL.QueryRow(`SELECT total_changes()`).Scan(&n); err != nil {
+		t.Fatalf("读取 total_changes 失败: %v", err)
+	}
+	return n
 }
 
 // miscItemMarks 读 DB fields_json 里的物品标记位（dbgaheblmei）。

@@ -12,8 +12,8 @@ export const RULE_SWITCHES = [
   ['fish_distribution_enabled', '鱼群分布', '每种鱼只在地图的特定区域出没，每 4 个游戏小时重新分布一次。', '0'],
   ['marine_layer_enabled', '海钓水层影响', '开启后海钓钓组按海钓状态机修正水层：下沉按相对进度过渡，贴底为 0.93；关闭时回到旧的拟饵实时水层/固定贴底。', '0'],
   ['fish_bait_rules_enabled', '鱼会挑饵', '根据钩上挂的饵决定会来哪些鱼。每种鱼爱吃什么在「鱼饵偏好」里设置。', '0'],
-  ['happy_hour_enabled', '欢乐时光', '会员专享，每日在线钓鱼累计 1 小时：经验 +50%、鱼口 +10%、熟练度 +25%；普通玩家无欢乐时光。', '1'],
-  ['sonar_echo', '探鱼器回声', '开启后船上探鱼器显示鱼群回声；关闭只回空网格（看起来像探鱼器坏了）。默认开，只有客户端解不开回波包反复断线时才关。', '1'],
+  ['happy_hour_enabled', '欢乐时光', '会员在线钓鱼时：经验 +50%、鱼口 +10%、熟练度提升机会 +25%，没有每日时长限制。', '1'],
+  ['sonar_echo', '探鱼器回声', '开启后船上探鱼器显示鱼群回声；关闭则只回空网格。默认开——空网格看起来像探鱼器坏了。只有客户端解不开回波包（会反复断线）时才需要关。', '1'],
 ];
 const SPAWN = [
   ['grade_ratio', '按比例出鱼', '直接设定未达标、合格、奖杯、蓝冠四档鱼各占多少。最直观。'],
@@ -54,6 +54,7 @@ export default async function rules() {
     },
   });
   setLeaveGuard(() => form.isDirty());
+  let saving = false; // 防止切换预设时重复提交（移植上游保护）
 
   // 玩法风格
   const cur = mode.mode || 'legacy';
@@ -62,10 +63,11 @@ export default async function rules() {
     return h('button', {
       type: 'button', class: 'card', style: { textAlign: 'left', padding: '18px 20px', cursor: on ? 'default' : 'pointer', borderColor: on ? 'var(--accent)' : '', background: on ? 'var(--accent-soft)' : '' },
       onclick: async () => {
-        if (on) return;
-        const ok = await confirmDialog({ title: `切换到「${title}」？`, desc: `${note}。约 30 秒内生效。`, confirm: '切换' });
+        if (on || saving) return;
+        const ok = await confirmDialog({ title: `切换到「${title}」？`, desc: `${note}，${form.isDirty() ? '未保存的修改会被放弃。' : ''}约 30 秒内生效。`, confirm: '切换' });
         if (!ok) return;
-        try { await post('/api/fish/bite_mode', { mode: m }); toast(`已切换到「${title}」`); render(); } catch (e) { toast(errText(e), 'bad'); }
+        saving = true;
+        try { await post('/api/fish/bite_mode', { mode: m }); toast(`已切换到「${title}」`); render(); } catch (e) { toast(errText(e), 'bad'); saving = false; }
       },
     }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('b', { style: { fontSize: '15px' }, text: title }), on ? badge('当前', 'accent') : null),
     h('p', { class: 'text-2 small', style: { marginTop: '6px' }, text: desc }));
@@ -90,7 +92,7 @@ export default async function rules() {
   return h('div', { class: 'page' },
     pageHead('玩法规则', '决定钓鱼玩起来是什么感觉。具体数字（咬钩快慢、经验倍率等）在「数值调整」里改。'),
     section({
-      title: '玩法风格', desc: '一键切换下面七项规则的组合。',
+      title: '玩法风格', desc: '一键切换下面八项规则的组合。',
       actions: cur === 'mixed' ? badge('自定义组合', 'warn') : null,
       body: h('div', { class: 'stack' }, styleCards, cur === 'mixed' ? callout('info', '下面的规则被单独改过，不属于任何一种预设。选择上面任一风格会整体覆盖。') : null),
     }),

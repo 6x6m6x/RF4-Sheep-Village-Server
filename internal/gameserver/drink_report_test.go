@@ -27,7 +27,7 @@ func TestDrinkReportText(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := drinkReportText(c.bottles, c.longest)
+			got := drinkReportText(c.bottles, c.longest, "zh")
 			if c.wantEmpty {
 				if got != "" {
 					t.Fatalf("want empty, got %q", got)
@@ -54,7 +54,7 @@ func TestParseGearCommandDrink(t *testing.T) {
 			t.Fatalf("%q: got %+v", text, cmd)
 		}
 	}
-	if !strings.Contains(gearAssistantHelp(), "【酒兴播报】") {
+	if !strings.Contains(gearAssistantHelp("zh"), "【酒兴播报】") {
 		t.Fatal("help menu missing drink feature")
 	}
 }
@@ -128,7 +128,7 @@ func TestDrinkReportGatedByFlagAndPush(t *testing.T) {
 	if err != nil || len(statuses) != 1 {
 		t.Fatalf("statuses: %+v %v", statuses, err)
 	}
-	if text := drinkReportText(len(statuses), time.Duration(statuses[0].RemainingMillis)*time.Millisecond); !strings.Contains(text, "已喝 1 瓶") {
+	if text := drinkReportText(len(statuses), time.Duration(statuses[0].RemainingMillis)*time.Millisecond, "zh"); !strings.Contains(text, "已喝 1 瓶") {
 		t.Fatalf("report text: %q", text)
 	}
 }

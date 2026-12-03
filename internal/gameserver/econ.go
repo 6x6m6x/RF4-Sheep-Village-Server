@@ -264,7 +264,7 @@ func (s *Server) fishingKeep(ctx *Ctx) ([]byte, bool) {
 	if pending != nil {
 		if want != "" && !strings.EqualFold(want, pending.FishGUID) {
 			st.mu.Unlock()
-			ctx.ReplyFailure("System.ArgumentException", "入护的鱼与本次钓获不一致")
+			ctx.ReplyFailure("System.ArgumentException", s.chatText(msgKeepFishMismatch))
 			return nil, true
 		}
 		echo := pending.FishGUID
@@ -279,7 +279,7 @@ func (s *Server) fishingKeep(ctx *Ctx) ([]byte, bool) {
 		capacity, err := s.keepnetCapacity(cctx, uid)
 		if err != nil {
 			st.mu.Unlock()
-			ctx.ReplyFailure("System.IO.IOException", "护网容量未能读取，请重试")
+			ctx.ReplyFailure("System.IO.IOException", s.chatText(msgKeepnetReadFailed))
 			return nil, true
 		}
 		// 落库
@@ -294,9 +294,9 @@ func (s *Server) fishingKeep(ctx *Ctx) ([]byte, bool) {
 			st.mu.Unlock()
 			ctx.Log.Warn("入护保存失败", "err", err)
 			if errors.Is(err, store.ErrKeepnetFull) {
-				ctx.ReplyFailure("System.InvalidOperationException", "护网已满，请先腾出位置")
+				ctx.ReplyFailure("System.InvalidOperationException", s.chatText(msgKeepnetFull))
 			} else {
-				ctx.ReplyFailure("System.IO.IOException", "入护未能保存，请重试")
+				ctx.ReplyFailure("System.IO.IOException", s.chatText(msgKeepFishSaveFailed))
 			}
 			return nil, true
 		}
@@ -337,7 +337,7 @@ func (s *Server) fishingKeep(ctx *Ctx) ([]byte, bool) {
 				"条数", len(extraKept), "明细", keepnetEntryDetail(extraKept))
 			// 结算卡（801）只画得下一尾，杆上又只有一个鱼模型，另几尾进护这件事
 			// 玩家在其他地方看不到，这里用一行汇总播报交代清楚：几尾、合计多重。
-			ctx.Sess.pushSystemChat(multiHookKeepChat(extraKept))
+			ctx.Sess.pushSystemChat(multiHookKeepChat(extraKept, s.chatLanguage()))
 		}
 		s.notifyFishKept(ctx.Sess, &kept)
 		// 稀有鱼 / 超级稀有鱼鱼种数奖座**不在这里判定**：官方结算界面（801）在
@@ -363,11 +363,11 @@ func (s *Server) fishingKeep(ctx *Ctx) ([]byte, bool) {
 				ctx.Log.Warn("水域奖杯发放失败", "water", keepLevel, "err", terr)
 			} else if trophy != nil {
 				ctx.Sess.pushWaterwayTrophies([]*store.Item{trophy})
-				name := s.lootItemName(cctx, trophy.ItemID)
+				name := s.chatItemName(cctx, trophy.ItemID)
 				if name == "" {
 					name = trophy.ItemID
 				}
-				ctx.Sess.pushSystemChat(fmt.Sprintf("集齐该水域全部稀有鱼：%s", name))
+				ctx.Sess.pushSystemChat(fmt.Sprintf(s.chatText(msgWaterwayComplete), name))
 			}
 		}
 		out := proto.Args(proto.S("61"))
@@ -487,7 +487,7 @@ func (s *Server) fishingRelease(ctx *Ctx) ([]byte, bool) {
 	hooked := st.Hooked
 	if pending != nil && len(guids) > 0 && !strings.EqualFold(guids[len(guids)-1], pending.FishGUID) {
 		st.mu.Unlock()
-		ctx.ReplyFailure("System.ArgumentException", "放生的鱼与本次钓获不一致")
+		ctx.ReplyFailure("System.ArgumentException", s.chatText(msgReleaseFishMismatch))
 		return nil, true
 	}
 	loc := st.Loc
@@ -538,7 +538,7 @@ func (s *Server) fishingRelease(ctx *Ctx) ([]byte, bool) {
 		result, gifts, replayed, err := s.releaseCatchOnce(cctx, uid, pending.FishGUID, bonus, rigType, pending.Grade)
 		if err != nil {
 			ctx.Log.Warn("放生保存失败", "err", err)
-			ctx.ReplyFailure("System.IO.IOException", "放生未能保存，请重试")
+			ctx.ReplyFailure("System.IO.IOException", s.chatText(msgReleaseFishSaveFailed))
 			return nil, true
 		}
 		st.mu.Lock()

@@ -27,8 +27,27 @@ func beginEconomyTx(ctx context.Context, db *store.DB) (*sql.Tx, error) {
 }
 
 func ensureProfileTx(ctx context.Context, tx *sql.Tx, uid int64) error {
+	// 先取写锁，避免 DEFERRED 事务在 SELECT 墓碑后再升级写锁；空更新不改变数据。
+	res, err := tx.ExecContext(ctx, `UPDATE profile SET uid=uid WHERE uid=?`, uid)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	deleted, err := store.PlayerDeletionTombstoned(ctx, tx, uid)
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return store.ErrPlayerDeleted
+	}
 	now := float64(time.Now().Unix())
-	_, err := tx.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO profile(uid, name, created_ts, updated_ts)
 		VALUES(?, ?, ?, ?) ON CONFLICT (uid) DO NOTHING`,
 		uid, fmt.Sprintf("player_%d", uid), now, now)

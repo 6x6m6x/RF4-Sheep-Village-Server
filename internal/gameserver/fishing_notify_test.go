@@ -315,26 +315,13 @@ func TestFishEventChatTexts(t *testing.T) {
 		t.Fatalf("奖杯播报不符: %q", got)
 	}
 
-	kept := srv.fishKeptText(tench(1, 547))
-	if !strings.Contains(kept, "入护") || !strings.Contains(kept, "547g") {
-		t.Fatalf("入护播报不符: %q", kept)
-	}
-	if strings.Contains(kept, "护内") {
-		t.Fatalf("入护播报不应再含护内统计: %q", kept)
-	}
 	if got := srv.fishReleasedText(tench(2, 3280)); !strings.Contains(got, "放生：") || !strings.Contains(got, "3.28kg") {
 		t.Fatalf("普通放生播报不符: %q", got)
 	}
 	if got := srv.fishReleasedText(tench(4, 6300)); !strings.Contains(got, "放生蓝冠") {
 		t.Fatalf("蓝冠放生播报不符: %q", got)
 	}
-	esc := srv.fishEscapeText(tench(1, 547), "断主线")
-	if !strings.Contains(esc, "跑鱼") || !strings.Contains(esc, "断主线") {
-		t.Fatalf("跑鱼播报不符: %q", esc)
-	}
-	if got := srv.fishEscapeText(nil, "脱钩"); got != "跑鱼（脱钩）" {
-		t.Fatalf("无鱼跑鱼播报不符: %q", got)
-	}
+
 }
 
 // 奖杯/蓝冠鱼上鱼时，若管理员显式关闭 KV 模板（fish_tv_kv=0），

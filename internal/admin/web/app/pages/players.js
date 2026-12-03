@@ -320,14 +320,33 @@ function profile(p, reload, setDirty) {
         try { await post('/api/players/cards/cleanup-invalid', { uid: p.uid }); toast('已提交，约 2 秒后生效'); } catch (e) { toast(errText(e), 'bad'); }
       }, 'sm', { icon: 'trash' })),
   });
-  // 危险操作：彻底删除玩家。
+  // 危险操作：彻底删除玩家（移植上游删除档案按钮的请求中状态，保留我方危险操作区块写法）。
+  const delLabel = h('span', { text: '删除此玩家全部数据' });
+  const delBusy = h('span', { text: '删除中…', hidden: true });
+  const delBtn = h('button', { type: 'button', class: 'btn danger', onclick: async () => {
+    if (!(await confirmDialog({ title: `彻底删除「${p.name}」？`, desc: '这会删除这个玩家的所有数据和档案，不可恢复！请确认已经备份。', confirm: '我确认，彻底删除', danger: true }))) return;
+    delBtn.disabled = true;
+    delBtn.classList.add('is-loading');
+    delBtn.setAttribute('aria-busy', 'true');
+    delLabel.hidden = true; delBusy.hidden = false;
+    try {
+      await post('/api/players/delete', { uid: p.uid });
+      toast('删除成功');
+      // 删除已生效，未保存的档案草稿也失去意义：清掉离开保护后直接回列表，不再弹确认。
+      setLeaveGuard(null); hideSavebar();
+      setTimeout(() => navigate('players'), 500);
+    } catch (e) {
+      delBtn.disabled = false;
+      delBtn.classList.remove('is-loading');
+      delBtn.removeAttribute('aria-busy');
+      delLabel.hidden = false; delBusy.hidden = true;
+      toast(errText(e), 'bad');
+    }
+  } }, icon('trash'), delLabel, delBusy);
   const dangerBlock = h('div', { style: { borderTop: '1px solid var(--line)', marginTop: '14px', paddingTop: '14px' } },
     h('h3', { class: 'small', style: { color: 'var(--bad)', margin: '0 0 6px' }, text: '危险操作' }),
     h('p', { class: 'muted small', style: { margin: '0 0 8px' }, text: '彻底删除这个玩家，包括背包、护鱼网、图鉴、邮件、技能、会员等全部数据和档案，且不可恢复。' }),
-    btn('删除此玩家全部数据', async () => {
-      if (!(await confirmDialog({ title: `彻底删除「${p.name}」？`, desc: '这会删除这个玩家的所有数据和档案，不可恢复！请确认已经备份。', confirm: '我确认，彻底删除', danger: true }))) return;
-      try { await post('/api/players/delete', { uid: p.uid, confirm: true }); toast('玩家及其全部数据已删除'); setTimeout(() => navigate('players'), 500); } catch (e) { toast(errText(e), 'bad'); }
-    }, 'danger', { icon: 'trash' }));
+    delBtn);
   return h('div', { class: 'stack', style: { paddingTop: '4px' } },
     h('div', {},
       h('h3', { class: 'small', style: { color: 'var(--muted)', margin: '4px 0 4px' }, text: '角色' }),

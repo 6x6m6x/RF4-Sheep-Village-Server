@@ -456,7 +456,7 @@ func (d *DB) effectiveShopShelf(ctx context.Context, storeID string) (*shopShelf
 	if err != nil {
 		return nil, err
 	}
-	base, source, def, known := resolveShopBase(storeID, catalog, recorded)
+	rawBase, source, def, known := resolveShopBase(storeID, catalog, recorded)
 	// 通用地图钓鱼站共享价格表：货架上已有、但缺银价或金币价的商品，
 	// 用别的地图钓鱼站实录和全局 item_price 里的真实价格补上；
 	// 不新增商品、不改库存。品牌店、杂货店与未知店不参与。
@@ -470,36 +470,37 @@ func (d *DB) effectiveShopShelf(ctx context.Context, storeID string) (*shopShelf
 			return nil, err
 		}
 	}
-	base, _, err = d.augmentShopShelf(ctx, def, base)
+	overrides := map[string]shopOverrideValue{}
+	if len(rawBase) > 0 {
+		overrides, err = d.loadShopOverrides(ctx, storeID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// Base 是不含覆盖价的补齐货架，后台用它展示“覆盖前”的基准价。
+	base, _, err := d.augmentShopShelf(ctx, def, rawBase, nil)
 	if err != nil {
 		return nil, err
 	}
 	if shareFishingPrices {
 		fillMissingPrices(base, fishingPrices)
 	}
-	overrides := map[string]shopOverrideValue{}
-	if len(base) > 0 {
-		overrides, err = d.loadShopOverrides(ctx, storeID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	effective := applyShopOverrides(base, overrides)
-	// 补齐货架：历史抓取/内嵌模板缺的新商品（例如 2025 款）在客户端看来是
-	// “无库存”，这里按“同店内已有品类 +（品牌店）同品牌”补上，价格缺失时
-	// 用同类商品中位价估价。
-	effective, _, err = d.augmentShopShelf(ctx, def, effective)
+	// Effective 从原始货架重新补齐，覆盖价通过 overrides 作为本店生效价参与
+	// 折算：覆盖价落在箱位上时，同组生成行必须随覆盖后的档位重算，否则会继续
+	// 按覆盖前的旧档位算价，出现「小箱比覆盖后的大箱还贵」。这里传原始货架
+	// 而不是预先套过覆盖价的货架，折算才能同时看到真实档位与覆盖值，判断
+	// 覆盖价是否可信；覆盖值最终在下面统一应用。
+	effective, _, err := d.augmentShopShelf(ctx, def, rawBase, overrides)
 	if err != nil {
 		return nil, err
 	}
 	if shareFishingPrices {
 		fillMissingPrices(effective, fishingPrices)
 	}
-	// 补价只填缺失字段；显式覆盖可能合法地把某一种货币设为 0，
-	// 必须在补价后重新应用，否则 0 会被当成缺价再次填回。
-	if shareFishingPrices && len(overrides) > 0 {
-		effective = applyShopOverrides(effective, overrides)
-	}
+	// 覆盖价最终生效：补齐商品、生成行与显式 0 币值都以覆盖值为准；
+	// 补价只填缺失字段，显式覆盖可能合法地把某一种货币设为 0，必须在这里
+	// 重新应用，否则 0 会被当成缺价再次填回。
+	effective = applyShopOverrides(effective, overrides)
 	return &shopShelfResolution{
 		Base:         base,
 		Effective:    effective,

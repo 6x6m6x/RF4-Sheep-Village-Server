@@ -46,7 +46,7 @@ func TestFishEscapeTauntBroadcastShape(t *testing.T) {
 	// f4 是原始 typed KV 字节，直接按报文断言：容器类型名 135、键1 文案、
 	// 键2 重量（u32le），重量必须排在文案之后（客户端模板句尾追加重量）。
 	body := env.Body
-	for _, want := range [][]byte{[]byte("135"), []byte("g_tench"), []byte("稀有"), []byte("你的")} {
+	for _, want := range [][]byte{[]byte("135"), []byte("g_tench"), []byte("稀有"), []byte("你的"), []byte("脱钩离开")} {
 		if !bytes.Contains(body, want) {
 			t.Fatalf("推送报文缺少 %q: %x", want, body)
 		}
@@ -62,7 +62,7 @@ func TestFishEscapeTauntBroadcastShape(t *testing.T) {
 	}
 	found := false
 	for _, taunt := range fishEscapeTaunts {
-		if taunt != "" && bytes.Contains(body, []byte(taunt)) {
+		if taunt != "" && bytes.Contains(body, []byte(chatText("zh", taunt))) {
 			found = true
 			break
 		}
@@ -112,5 +112,42 @@ func TestFishEscapeWithoutPendingFish(t *testing.T) {
 	}
 	if f4 := dec.Items[0].Field(4).Val; f4 != nil && f4.Kind != proto.KindNull {
 		t.Fatalf("官方模板不应附带 KV 参数: %+v", f4)
+	}
+}
+
+func TestFishEscapeLocalizedReasonInTemplate(t *testing.T) {
+	for _, tc := range []struct {
+		language string
+		reason   string
+	}{
+		{"zh", "泄力失效"},
+		{"ru", "отказ фрикциона"},
+		{"en", "drag failed"},
+	} {
+		t.Run(tc.language, func(t *testing.T) {
+			srv, sess, peer := newEscapeProbeServer(t)
+			setChatTestLanguage(t, srv, tc.language)
+			srv.notifyFishEscape(sess, &RolledFish{Species: "g_tench", WeightG: 1547}, "泄力失效")
+			env := awaitPushEnvelope(t, peer)
+			if env.Main != 24 || env.Sub != 27 {
+				t.Fatalf("unexpected push %d/%d", env.Main, env.Sub)
+			}
+			dec, _, err := proto.DecodeValue(env.Body, 0, srv.Table())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dec.Kind != proto.KindArgs || len(dec.Items) != 3 {
+				t.Fatalf("unexpected chat envelope: %+v", dec)
+			}
+			if n := dec.Items[0].Field(0).Num; n == nil || *n != 3 {
+				t.Fatalf("expected kind 3: %v", n)
+			}
+			if !bytes.Contains(env.Body, []byte(tc.reason)) {
+				t.Fatalf("missing localized reason %q: %x", tc.reason, env.Body)
+			}
+			if !bytes.Contains(env.Body, []byte{0x0b, 0x06, 0x00, 0x00}) {
+				t.Fatal("missing KV weight 1547g")
+			}
+		})
 	}
 }

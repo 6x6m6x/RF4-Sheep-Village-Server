@@ -31,6 +31,7 @@ import (
 	"rf4server/internal/admin"
 	"rf4server/internal/buildinfo"
 	"rf4server/internal/config"
+	"rf4server/internal/logging"
 	"rf4server/internal/seed"
 	"rf4server/internal/store"
 	"rf4server/internal/supervisor"
@@ -119,9 +120,17 @@ func main() {
 		cfg.SQLite.StaticPath = *staticDB
 		_ = os.Setenv("RF4_SQLITE_STATIC_PATH", *staticDB)
 	}
+	// ---- launcher 级日志落盘：日志目录固定为仓库根的 logs/（与 supervisor
+	// 的子进程日志同目录）。workDir 已切好，这里是唯一能保证相对路径正确的时机。
+	// 打不开也不阻止启动：退回只写 stdout。
+	launcherLog, logErr := logging.OpenFile(filepath.Join("logs", "launcher.log"))
+	if logErr != nil {
+		fmt.Println("launcher WARN: 日志落盘不可用:", logErr)
+	}
+
 	appCtx, appCancel := context.WithCancel(context.Background())
 	app := &app{
-		cfg: cfg, cfgPath: *configPath, log: panelLogger{}, ctx: appCtx, cancel: appCancel,
+		cfg: cfg, cfgPath: *configPath, log: panelLogger{f: launcherLog}, ctx: appCtx, cancel: appCancel,
 		trayColor: 3, trayTip: "fish-localserver 本地服务器", // 3=灰（初始化中）
 		updates: updatecheck.New(updatecheck.DefaultSources, updateStateFile),
 	}
@@ -210,7 +219,7 @@ func main() {
 
 	// ---- 监督器 ----
 	binDir := filepath.Dir(mustExePath())
-	app.sup = supervisor.New(binDir, *configPath, "logs")
+	app.sup = newSupervisor(binDir, *configPath, "logs", launcherLog)
 	// 状态回调可能在托盘初始化之前（甚至并发）触发，必须自吞异常，
 	// 否则一次托盘调用失败就会带走整个 launcher 及其子进程管理。
 	app.sup.SetStateCallback(func() {
@@ -250,6 +259,8 @@ func main() {
 	// ---- 托盘常驻 ----
 	systray.Run(app.onTrayReady, func() {
 		app.sup.StopAll()
+		// StopAll 之后再关句柄：子进程已停，日志不会再有新行。
+		defer app.sup.Close()
 		if app.cfg.Launcher.HostsSwitch {
 			if err := hostsRestore(hostsFilePath()); err != nil {
 				app.log.Error("hosts 还原失败: " + err.Error() +
@@ -387,8 +398,16 @@ func (a *app) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	if a.updates != nil {
 		update = a.updates.Result()
 	}
+	// 日志到底落在哪（面板与 troubleshooting 都要能回答"日志在哪"）。
+	logDir := ""
+	if a.sup != nil {
+		if p := a.sup.LauncherLogPath(); p != "" {
+			logDir = filepath.Dir(p)
+		}
+	}
 	writeJSON(w, map[string]any{
 		"procs":           procs,
+		"log_dir":         logDir,
 		"last_error":      lastErr,
 		"launcher_build":  launcherBuild(),
 		"admin":           "/admin/",
@@ -686,11 +705,41 @@ func (a *app) closeAdmin() {
 
 // ---- 辅助 ----
 
-type panelLogger struct{}
+// newSupervisor 把 launcher 已打开的日志句柄注入 supervisor，避免两边各开一个
+// 句柄写同一份 logs/launcher.log 造成行序和轮转水位错乱。
+func newSupervisor(binDir, configPath, logDir string, launcherLog *logging.File) *supervisor.Supervisor {
+	sup := supervisor.New(binDir, configPath, logDir)
+	sup.SetLauncherLog(launcherLog)
+	return sup
+}
 
-func (panelLogger) Info(m string)  { fmt.Println("launcher:", m) }
-func (panelLogger) Warn(m string)  { fmt.Println("launcher WARN:", m) }
-func (panelLogger) Error(m string) { fmt.Println("launcher ERROR:", m) }
+// panelLogger 写 launcher 级日志：stdout（有控制台的构建）+ logs/launcher.log。
+//
+// launcher.exe 以 -H=windowsgui 构建，没有控制台，fmt.Println 全部丢弃；
+// 不落盘的话"启动失败""hosts 切换失败"这类只有 launcher 知道的事件不留痕迹。
+type panelLogger struct{ f *logging.File }
+
+func (l panelLogger) Info(m string) {
+	fmt.Println("launcher:", m)
+	l.write("launcher: " + m)
+}
+
+func (l panelLogger) Warn(m string) {
+	fmt.Println("launcher WARN:", m)
+	l.write("launcher WARN: " + m)
+}
+
+func (l panelLogger) Error(m string) {
+	fmt.Println("launcher ERROR:", m)
+	l.write("launcher ERROR: " + m)
+}
+
+func (l panelLogger) write(line string) {
+	if l.f == nil {
+		return
+	}
+	_ = l.f.WriteLine(time.Now().Format("15:04:05") + " " + line)
+}
 
 func logMessage(msg string, args ...any) string {
 	if len(args) == 0 {
@@ -765,9 +814,16 @@ func openBrowser(url string) {
 }
 
 func showFatal(msg string, err error) {
-	panelLogger{}.Error(msg + ": " + err.Error())
-	// 无控制台（windowsgui）场景至少把错误写进面板可达的日志文件
-	_ = os.WriteFile("launcher_error.log", []byte(msg+": "+err.Error()+"\n"), 0o644)
+	text := msg + ": " + err.Error()
+	panelLogger{}.Error(text)
+	// 无控制台（windowsgui）场景至少把错误写进面板可达的日志文件。
+	// 这里发生在配置加载/切目录失败的早期，logs/ 未必可用，
+	// 因此除了追加 launcher.log 之外仍保留一份单文件快照。
+	_ = os.WriteFile("launcher_error.log", []byte(text+"\n"), 0o644)
+	if f, ferr := logging.OpenFile(filepath.Join("logs", "launcher.log")); ferr == nil {
+		_ = f.WriteLine(time.Now().Format("15:04:05") + " launcher FATAL: " + text)
+		_ = f.Close()
+	}
 }
 
 func showTrayTip(_ string) {}

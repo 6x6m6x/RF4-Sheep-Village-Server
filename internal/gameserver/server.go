@@ -4,7 +4,9 @@ package gameserver
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"sort"
@@ -305,13 +307,33 @@ func (s *Server) openSession(c *tunnel.Conn, sid uint64, payload []byte) {
 	// 世界时钟保活必须对新连接和重连都启动：否则重连会话在约 10 秒
 	// 无下行数据后会被客户端判定断线，形成"重连-断开"循环。
 	if !op.Reconnect {
-		// 新玩家初始化（档案/starter 物品/快捷栏）
-		if err := s.EnsurePlayer(context.Background(), userid); err != nil {
+		// 新玩家初始化（档案/starter 物品/快捷栏）。删除后重新登录拿到的是新 token，
+		// 走的是新连接分支，旧 uid 的进程内状态同样要清掉。
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if s.DB != nil {
+			if _, perr := s.DB.GetProfile(ctx, userid); errors.Is(perr, sql.ErrNoRows) {
+				s.clearPlayerRuntimeState(userid)
+			}
+		}
+		if err := s.EnsurePlayer(ctx, userid); err != nil {
 			sess.log.Warn("玩家初始化失败", "err", err)
 		}
+		cancel()
 		s.recoverCompletedCatchOnLogin(sess)
 		sess.Push(0, 1, proto.Args524())
 	} else {
+		// 兜底：后台删除档案后，若仍有旧 token 以「重连」接入，按新玩家初始化，
+		// 保证重新登录一定生成新档案；旧 uid 的进程内状态一并清掉。
+		if s.DB != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if _, perr := s.DB.GetProfile(ctx, userid); errors.Is(perr, sql.ErrNoRows) {
+				s.clearPlayerRuntimeState(userid)
+				if err := s.EnsurePlayer(ctx, userid); err != nil {
+					sess.log.Warn("重连玩家初始化失败", "err", err)
+				}
+			}
+			cancel()
+		}
 		s.recoverCompletedCatchOnLogin(sess)
 	}
 	sess.startKeepalive()
@@ -336,6 +358,20 @@ func (s *Server) removeSession(sess *Session) {
 		delete(s.byToken, sess.Token)
 	}
 	gsSessionsActive.Add(-1)
+}
+
+// clearPlayerRuntimeState 清理只存在于进程内的 per-uid 状态。
+// 删除档案后必须调用：本机固定 UID / IP 映射玩家重登会复用 uid，
+// 旧的钓竿状态和地图缓存不能留给新档案；重连建号兜底前也调用一次。
+func (s *Server) clearPlayerRuntimeState(uid int64) {
+	s.gearMenuClear(uid)
+	s.fishMu.Lock()
+	delete(s.fishStates, uid)
+	delete(s.heldFishingRods, uid)
+	s.fishMu.Unlock()
+	s.levelMu.Lock()
+	delete(s.levelMap, uid)
+	s.levelMu.Unlock()
 }
 
 // CloseAll 关闭全部会话。

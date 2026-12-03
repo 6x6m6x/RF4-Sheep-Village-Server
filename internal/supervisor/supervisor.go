@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"rf4server/internal/buildinfo"
+	"rf4server/internal/logging"
 )
 
 // ProcState 进程状态。
@@ -76,23 +77,35 @@ type ProcInfo struct {
 	// （重启后才会生效）。不比对的话，面板只显示 launcher 自己的版本，
 	// 看不出子进程已经换了人。
 	ExeChanged bool `json:"exe_changed"`
+	// LogFile 是日志落盘路径（未配置落盘时为空）；LogError 是最近一次
+	// 落盘失败原因。两者都进 /api/status，让"日志没写"能被直接看见。
+	LogFile  string `json:"log_file,omitempty"`
+	LogError string `json:"log_error,omitempty"`
+	// RotateError 是最近一次日志轮转改名失败的原因（例如别的程序正开着旧文件）。
+	// 那种情况日志照写不误，只是历史份没让走、文件会涨过上限，得让运维看得见。
+	RotateError string `json:"rotate_error,omitempty"`
 }
 
 type proc struct {
-	spec      Spec
-	cmd       *exec.Cmd
-	state     ProcState
-	pid       int
-	startedAt time.Time
-	restarts  int
-	fails     int
+	spec       Spec
+	cmd        *exec.Cmd
+	stdoutDone chan struct{} // stdout/stderr 管道读完后关闭；由 s.mu 保护
+	state      ProcState
+	pid        int
+	startedAt  time.Time
+	restarts   int
+	fails      int
 
 	ringMu  sync.Mutex
 	ring    []string // 环形日志（含时间戳前缀）
 	ringSeq int64    // 已写入总行数（增量拉取游标）
 
 	stopReq bool // 用户显式停止
-	logFile *os.File
+	// logFile 由 ringMu 保护：logf 每次写入都持该锁，Stop/重启时关闭同一把锁。
+	// 落盘失败时置 logErr 并继续只写环形缓冲——面板仍可用，但 /api/status
+	// 会把原因报出来，不再静默丢日志。
+	logFile *logging.File
+	logErr  string
 
 	// exeSize/exeMod 是 launch 时刻可执行文件的指纹。磁盘上的文件
 	// 之后被替换（另一个构建覆盖 bin/），两者就不再相等——重启前
@@ -120,7 +133,9 @@ type Supervisor struct {
 	lgMu    sync.Mutex
 	lg      []string // launcher 级进度日志（StartAll 每步）
 	lgSeq   int64
-	LastErr string // StartAll/StartOne 的最近错误（面板展示）
+	lgFile  *logging.File // launcher 级进度落盘（logDir 为空时为 nil）
+	lgTried bool          // 只尝试打开 launcher.log 一次，失败不反复重建
+	LastErr string        // StartAll/StartOne 的最近错误（面板展示）
 }
 
 // New 构建监督器。binDir 为子进程可执行目录；configPath 透传 -config；
@@ -164,7 +179,47 @@ func (s *Supervisor) slogf(format string, a ...any) {
 		s.lg = s.lg[len(s.lg)-ringLines:]
 	}
 	s.lgSeq++
+	s.appendLauncherLineLocked(line)
 	s.lgMu.Unlock()
+}
+
+// SetLauncherLog 注入 launcher 级日志的落盘句柄（由调用方打开）。
+//
+// launcher 自身也会写同一份日志，让两边共用一个句柄可以避免同一文件被两个
+// 句柄交错追加。注入后 Close 仍会关闭它，调用方重复关闭是安全的。
+func (s *Supervisor) SetLauncherLog(f *logging.File) {
+	s.lgMu.Lock()
+	s.lgFile = f
+	// 注入失败（nil）时保持"没试过"，让 ensureLauncherLog 后续还有机会重开。
+	s.lgTried = f != nil
+	s.lgMu.Unlock()
+}
+
+// appendLauncherLineLocked 落盘一行 launcher 日志（调用方持 lgMu）。
+func (s *Supervisor) appendLauncherLineLocked(line string) {
+	s.ensureLauncherLog()
+	if s.lgFile != nil {
+		_ = s.lgFile.WriteLine(line)
+	}
+}
+
+// ensureLauncherLog 首次写 launcher 级日志时打开 logs/launcher.log（调用方持 lgMu）。
+//
+// launcher 以 -H=windowsgui 构建，没有控制台，任何 fmt.Println 都会被丢弃。
+// 不落盘的话，"启动失败""hosts 切换失败"这类只有 launcher 才知道的事件
+// 在机器上不留任何痕迹。
+func (s *Supervisor) ensureLauncherLog() {
+	if s.lgTried || s.logDir == "" {
+		return
+	}
+	s.lgTried = true
+	f, err := logging.OpenFile(filepath.Join(s.logDir, "launcher.log"))
+	if err != nil {
+		s.lg = append(s.lg, time.Now().Format("15:04:05")+" launcher 日志落盘失败: "+err.Error())
+		s.lgSeq++
+		return
+	}
+	s.lgFile = f
 }
 
 func (p *proc) logf(format string, a ...any) {
@@ -176,7 +231,9 @@ func (p *proc) logf(format string, a ...any) {
 	}
 	p.ringSeq++
 	if p.logFile != nil {
-		_, _ = p.logFile.WriteString(line + "\n")
+		if err := p.logFile.WriteLine(line); err != nil {
+			p.logErr = err.Error()
+		}
 	}
 	p.ringMu.Unlock()
 }
@@ -248,13 +305,7 @@ func (s *Supervisor) launch(p *proc) error {
 	if err != nil {
 		return fmt.Errorf("找不到 %s（请确认与 launcher 同目录）", p.spec.ExeName)
 	}
-	if s.logDir != "" && p.logFile == nil {
-		_ = os.MkdirAll(s.logDir, 0o755)
-		if f, err := os.OpenFile(filepath.Join(s.logDir, p.spec.LogFile),
-			os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-			p.logFile = f
-		}
-	}
+	s.openLogFile(p)
 	cmd := exec.Command(exe, p.spec.Args...)
 	cmd.SysProcAttr = childSysProcAttr() // Windows: 隐藏子进程控制台黑框
 	// 子进程工作目录与 launcher 相同，使 config、server_data、data 等
@@ -267,10 +318,14 @@ func (s *Supervisor) launch(p *proc) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	// StdoutPipe 由 Wait 关闭，所以必须先等扫描器读到 EOF 再 Wait；
+	// 否则进程最后几行可能还没被 scanner 取走就被管道关闭丢掉。
+	stdoutDone := make(chan struct{})
 	// 这些字段都由 s.mu 保护（Status/supervise/StopOne 都持锁读写），
 	// 新进程刚起来时的第一次 Status 快照必须拿到完整一致的一组值。
 	s.mu.Lock()
 	p.cmd = cmd
+	p.stdoutDone = stdoutDone
 	p.pid = cmd.Process.Pid
 	p.state = StateRunning
 	p.startedAt = time.Now()
@@ -281,6 +336,7 @@ func (s *Supervisor) launch(p *proc) error {
 	p.logf("[%s] 已启动 pid=%d", p.spec.Name, p.pid)
 
 	go func() {
+		defer close(stdoutDone)
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 64*1024), 1024*1024)
 		for sc.Scan() {
@@ -290,21 +346,125 @@ func (s *Supervisor) launch(p *proc) error {
 	return nil
 }
 
+// openLogFile 为进程打开（或复用）日志文件。
+//
+// 每次拉起都重新打开：先关闭上一次的句柄，失败时清空 logFile 供下次重试。
+// 旧实现在首次打开失败后永不重试（p.logFile 始终为 nil 却被当成"已打开"），
+// 重启也不重新打开，磁盘被占满或目录权限修好后仍然一条不写。
+func (s *Supervisor) openLogFile(p *proc) {
+	if s.logDir == "" {
+		return
+	}
+	path := filepath.Join(s.logDir, p.spec.LogFile)
+
+	p.ringMu.Lock()
+	if p.logFile != nil {
+		_ = p.logFile.Close()
+		p.logFile = nil
+	}
+	p.ringMu.Unlock()
+
+	f, err := logging.OpenFile(path)
+	if err != nil {
+		p.ringMu.Lock()
+		p.logErr = err.Error()
+		p.ringMu.Unlock()
+		s.slogf("日志落盘失败（%s）: %v；仅保留面板日志", path, err)
+		return
+	}
+	p.ringMu.Lock()
+	p.logFile = f
+	p.logErr = ""
+	p.ringMu.Unlock()
+}
+
+// closeLogFile 关闭进程日志句柄（停机/退出时调用，让文件能被外部工具安全读取）。
+func (p *proc) closeLogFile() {
+	p.ringMu.Lock()
+	if p.logFile != nil {
+		_ = p.logFile.Close()
+		p.logFile = nil
+	}
+	p.ringMu.Unlock()
+}
+
+// LogFilePath 返回进程日志文件的绝对路径（未配置落盘时为空）。
+func (s *Supervisor) LogFilePath(name string) string {
+	if s.logDir == "" {
+		return ""
+	}
+	p := s.procs[name]
+	if p == nil {
+		return ""
+	}
+	abs, err := filepath.Abs(filepath.Join(s.logDir, p.spec.LogFile))
+	if err != nil {
+		return filepath.Join(s.logDir, p.spec.LogFile)
+	}
+	return abs
+}
+
+// Close 关闭全部日志句柄（launcher 退出前调用）。进程仍在跑时句柄会被丢弃，
+// 因此只在 StopAll 之后使用。
+func (s *Supervisor) Close() {
+	for _, name := range s.order {
+		if p := s.procs[name]; p != nil {
+			p.closeLogFile()
+		}
+	}
+	s.lgMu.Lock()
+	if s.lgFile != nil {
+		_ = s.lgFile.Close()
+		s.lgFile = nil
+	}
+	s.lgMu.Unlock()
+}
+
+// LauncherLogPath 返回 launcher 级日志文件路径（未配置落盘时为空）。
+func (s *Supervisor) LauncherLogPath() string {
+	if s.logDir == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(filepath.Join(s.logDir, "launcher.log"))
+	if err != nil {
+		return filepath.Join(s.logDir, "launcher.log")
+	}
+	return abs
+}
+
 // supervise 监督循环：等待退出；意外退出按退避重启。
 func (s *Supervisor) supervise(p *proc) {
 	backoff := time.Second
 	for {
-		err := p.cmd.Wait()
 		s.mu.Lock()
-		if s.stopping || p.stopReq {
+		cmd, stdoutDone := p.cmd, p.stdoutDone
+		s.mu.Unlock()
+		if cmd == nil {
+			return
+		}
+		// Wait 会关掉 StdoutPipe，先等 scanner 读完才能保住最后几行输出。
+		if stdoutDone != nil {
+			<-stdoutDone
+		}
+		err := cmd.Wait()
+
+		s.mu.Lock()
+		stopping := s.stopping || p.stopReq
+		s.mu.Unlock()
+		if stopping {
+			// 最终行和管道尾行都写完后再关句柄；状态也等落盘后才置 stopped，
+			// 这样 StopAll 不会提前返回并让 Close 抢先关掉文件。
+			p.logf("[%s] 已停止", p.spec.Name)
+			p.closeLogFile()
+			s.mu.Lock()
 			p.state = StateStopped
 			p.pid = 0
 			s.clearBuild(p)
 			s.mu.Unlock()
-			p.logf("[%s] 已停止", p.spec.Name)
 			s.notify()
 			return
 		}
+		s.mu.Lock()
 		p.fails++
 		p.restarts++
 		consec := p.fails
@@ -329,6 +489,10 @@ func (s *Supervisor) supervise(p *proc) {
 
 		s.mu.Lock()
 		if s.stopping || p.stopReq {
+			s.mu.Unlock()
+			p.logf("[%s] 已停止", p.spec.Name)
+			p.closeLogFile()
+			s.mu.Lock()
 			p.state = StateStopped
 			p.pid = 0
 			s.clearBuild(p)
@@ -360,10 +524,13 @@ func (s *Supervisor) StopOne(name string) error {
 	p.stopReq = true
 	s.clearBuild(p) // 停止指令已下达，不再对外报旧身份
 	s.mu.Unlock()
+	s.slogf("停止 %s …", name)
 	if p.cmd != nil && p.cmd.Process != nil {
 		p.logf("[%s] 收到停止指令", name)
 		_ = p.cmd.Process.Kill() // SQLite WAL 下安全；硬杀避免 Windows 信号复杂性
 	}
+	// 这里不关句柄：supervise 在 cmd.Wait 后还要写“已停止”并接收管道尾行，
+	// 句柄在那里关闭，保证生命周期日志完整落盘。
 	return nil
 }
 
@@ -393,6 +560,7 @@ func (s *Supervisor) StopAll() {
 
 // RestartOne 重启单个进程。未知进程名返回错误，不 panic。
 func (s *Supervisor) RestartOne(name string) error {
+	s.slogf("重启 %s …", name)
 	if err := s.StopOne(name); err != nil { // 未知进程名在这里就返回，不进等待循环
 		return err
 	}
@@ -447,11 +615,23 @@ func (s *Supervisor) Status() []ProcInfo {
 			bi = &cp
 		}
 		p.buildMu.Unlock()
+		p.ringMu.Lock()
+		logErr := p.logErr
+		rotateErr := ""
+		if p.logFile != nil {
+			if err := p.logFile.RotateError(); err != nil {
+				rotateErr = err.Error()
+			}
+		}
+		p.ringMu.Unlock()
 		out = append(out, ProcInfo{
 			Name: name, State: p.state, PID: p.pid,
 			Restarts: p.restarts, UptimeS: uptime,
 			RunningBuild: bi,
 			ExeChanged:   s.exeChanged(p),
+			LogFile:      s.LogFilePath(name),
+			LogError:     logErr,
+			RotateError:  rotateErr,
 		})
 	}
 	return out

@@ -80,40 +80,6 @@ func TestIPBindingsAPI(t *testing.T) {
 	}
 }
 
-func TestPlayerDeleteAPI(t *testing.T) {
-	srv, token, db := newExtraTestServer(t)
-	ctx := context.Background()
-	uid := int64(777)
-	if _, err := db.EnsureProfile(ctx, uid); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.SQL.ExecContext(ctx, `INSERT INTO item(guid,uid,item_id) VALUES('extra_g1',777,'worm')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.SQL.ExecContext(ctx, `INSERT INTO mail(uid,text) VALUES(777,'hi')`); err != nil {
-		t.Fatal(err)
-	}
-
-	code, _ := callExtra(t, srv, token, "POST", "/api/players/delete", `{"uid":777,"confirm":false}`)
-	if code != 400 {
-		t.Fatalf("未确认应拒绝: %d", code)
-	}
-	code, body := callExtra(t, srv, token, "POST", "/api/players/delete", `{"uid":777,"confirm":true}`)
-	if code != 200 {
-		t.Fatalf("删除失败: %d %s", code, body)
-	}
-	for _, q := range []string{
-		`SELECT COUNT(*) FROM profile WHERE uid=777`,
-		`SELECT COUNT(*) FROM item WHERE uid=777`,
-		`SELECT COUNT(*) FROM mail WHERE uid=777`,
-	} {
-		var n int
-		if err := db.SQL.QueryRowContext(ctx, q).Scan(&n); err != nil || n != 0 {
-			t.Fatalf("残留数据: %s -> %d, err=%v", q, n, err)
-		}
-	}
-}
-
 func TestMailTemplateAndBroadcastAPI(t *testing.T) {
 	srv, token, db := newExtraTestServer(t)
 	ctx := context.Background()

@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"rf4server/internal/i18n"
 )
 
 const gearAssistantUID int64 = 2147483646
-const gearAssistantName = "钓具助手"
 
 // gearAssistantDisabledReply 是后台总开关关闭时，助手给出的唯一回复。
 // 不读取也不改写玩家已保存的开关：重新开启后按原设置继续生效。
@@ -39,19 +40,19 @@ func readOverloadProtection(ctx context.Context, db overloadProtectionReader, ui
 //	二级（发功能序号后进入）：只响应 开(y) 关(n) 说明(h) 返回(b)；
 //	                        未知输入重复二级菜单；b 退回一级。
 type gearFeature struct {
-	label  string // 回复里显示的名称
-	onNew  string // 新开启时的回复
-	offNew string // 新关闭时的回复
-	desc   string // 「说明」子命令返回的功能描述
+	label  i18n.MessageID // Feature label displayed in replies.
+	onNew  i18n.MessageID // Reply when the feature is enabled.
+	offNew i18n.MessageID // Reply when the feature is disabled.
+	desc   i18n.MessageID // Description returned by the help command.
 }
 
 // gearSep 是菜单行之间的分隔线。长度按客户端聊天气泡宽度实测调过：22 个会折行，21 个刚好一行。
 const gearSep = "─────────────────────"
 
 var gearFeatures = map[string]gearFeature{
-	"overload": {"【满红不爆】", "已开启，对你的所有鱼竿生效。", "已关闭，恢复正常装备损坏规则。", "【满红不爆】：防止断件与锁轮过载烧毁；普通磨损、自然脱钩及主动剪线不变，不修复已有损伤。"},
-	"stamina":  {"【耐力播报】", "已开启：搏鱼期间每 5 秒在聊天框显示当前鱼的耐力与超载。", "已关闭。", "【耐力播报】：搏鱼期间每 5 秒在聊天框显示当前鱼的耐力与超载。耐力是这尾鱼还剩多少体力，会一路掉到 0；超载是这尾鱼此刻的拉力超出整根钓组最大拉力的百分比，0% 表示拉得动（小鱼恒为 0%），数字越大越拉不动，鱼乏了它会自己降下来。仅在当前手持竿进入搏鱼时播报。"},
-	"drink":    {"【酒兴播报】", "已开启：喝酒当刻与每 30 秒在聊天框显示已喝瓶数与酒兴剩余（现实分秒）。", "已关闭。", "【酒兴播报】：喝酒当刻立即在聊天框显示当前已喝几瓶、酒兴还剩多久，之后每 30 秒刷新一次剩余时间，直到酒兴结束。剩余时间按现实时间显示（分:秒），不看游戏内时钟。多瓶叠加时显示总数与最长的一瓶。默认关闭。"},
+	"overload": {msgGearOverloadLabel, msgGearOverloadOn, msgGearOverloadOff, msgGearOverloadDescription},
+	"stamina":  {msgGearStaminaLabel, msgGearStaminaOn, msgGearFeatureOff, msgGearStaminaDescription},
+	"drink":    {msgGearDrinkLabel, msgGearDrinkOn, msgGearFeatureOff, msgGearDrinkDescription},
 }
 
 // gearCommand 是一级解析结果：mode 为 help/unknown/cmd。
@@ -62,21 +63,21 @@ type gearCommand struct {
 }
 
 func parseGearCommand(text string) gearCommand {
-	fields := strings.Fields(strings.TrimSpace(text))
+	fields := strings.Fields(normalizeGearInput(text))
 	if len(fields) == 0 {
 		return gearCommand{mode: "help"}
 	}
 	head := fields[0]
 	switch head {
-	case "帮助", "菜单", "help", "Help", "HELP", "?", "h", "0", "说明":
+	case "帮助", "菜单", "menu", "help", "?", "h", "0", "说明":
 		return gearCommand{mode: "help"}
-	case "1", "过载", "满红", "满红不爆", "overload", "Overload", "OVERLOAD":
+	case "1", "过载", "满红", "满红不爆", "overload":
 		head = "overload"
-	case "2", "耐力", "stamina", "Stamina", "STAMINA":
+	case "2", "耐力", "stamina":
 		head = "stamina"
-	case "3", "酒兴", "喝酒", "饮酒", "drink", "Drink", "DRINK":
+	case "3", "酒兴", "喝酒", "饮酒", "drink":
 		head = "drink"
-	case "开", "开启", "关", "关闭", "状态":
+	case "开", "开启", "关", "关闭", "状态", "on", "enable", "y", "k", "off", "disable", "n", "g", "status", "query", "info", "describe", "back", "b", "返回":
 		// 两级菜单之前的单字指令，语义是满红不爆。保留成一级快捷别名：
 		// 老玩家不必先记序号，也不会因为菜单化而失去「开关」这个动作。
 		if len(fields) > 1 {
@@ -89,15 +90,15 @@ func parseGearCommand(text string) gearCommand {
 	action := ""
 	if len(fields) > 1 {
 		switch fields[1] {
-		case "开", "开启", "on", "enable", "ON", "ENABLE", "k", "K", "y", "Y":
+		case "开", "开启", "on", "enable", "k", "y":
 			action = "on"
-		case "关", "关闭", "off", "disable", "OFF", "DISABLE", "g", "G", "n", "N":
+		case "关", "关闭", "off", "disable", "g", "n":
 			action = "off"
-		case "状态", "status", "query", "STATUS":
+		case "状态", "status", "query":
 			action = ""
-		case "说明", "help", "describe", "info", "?", "HELP", "DESCRIBE", "INFO", "h", "H":
+		case "说明", "help", "describe", "info", "?", "h":
 			action = "desc"
-		case "返回", "back", "BACK", "b", "B":
+		case "返回", "back", "b":
 			action = "back"
 		default:
 			return gearCommand{mode: "unknown"}
@@ -109,49 +110,59 @@ func parseGearCommand(text string) gearCommand {
 // legacyGearAction 把旧单字指令还原成二级动作；「状态」对应空动作（只显示菜单）。
 func legacyGearAction(text string) string {
 	switch text {
-	case "开", "开启":
+	case "开", "开启", "on", "enable", "y", "k":
 		return "on"
-	case "关", "关闭":
+	case "关", "关闭", "off", "disable", "n", "g":
 		return "off"
+	case "info", "describe":
+		return "desc"
+	case "back", "b", "返回":
+		return "back"
 	}
 	return ""
 }
 
 // gearReply 拼出二级菜单内任意操作的回复，统一带快捷键尾行。
-func gearReply(f gearFeature, action string, enabled bool) (next bool, reply string) {
-	const footer = "\n" + gearSep + "\n开(y) · 关(n) · 说明(h) · 返回(b)"
+func gearReply(f gearFeature, action string, enabled bool, language string) (next bool, reply string) {
+	tr := func(id i18n.MessageID) string { return chatText(language, id) }
+	label := tr(f.label)
+	footer := "\n" + gearSep + "\n" + tr(msgGearFooter)
 	next = enabled
 	switch action {
 	case "on":
 		next = true
 		if enabled {
-			reply = f.label + "已经开启，无需重复设置。"
+			reply = label + tr(msgGearAlreadyOn)
 		} else {
-			reply = f.label + f.onNew
+			reply = label + tr(f.onNew)
 		}
 	case "off":
 		next = false
 		if !enabled {
-			reply = f.label + "已经关闭，无需重复设置。"
+			reply = label + tr(msgGearAlreadyOff)
 		} else {
-			reply = f.label + f.offNew
+			reply = label + tr(f.offNew)
 		}
 	case "desc":
-		reply = f.desc
+		reply = tr(f.desc)
 	default:
-		status := "关闭"
+		status := tr(msgGearStatusOff)
 		if enabled {
-			status = "开启"
+			status = tr(msgGearStatusOn)
 		}
-		reply = "【当前状态】：" + status
+		reply = tr(msgGearStatusLabel) + status
 	}
 	reply += footer
 	return next, reply
 }
 
-func gearAssistantHelp() string {
-	items := []string{"1  【满红不爆】", "2  【耐力播报】", "3  【酒兴播报】"}
+func gearAssistantHelp(language string) string {
+	ids := []i18n.MessageID{msgGearOverloadMenu, msgGearStaminaMenu, msgGearDrinkMenu}
+	items := make([]string, len(ids))
 	// 每行下面都跟一条分隔线（含最后一行），形成下划线效果。
+	for i := range items {
+		items[i] = chatText(language, ids[i])
+	}
 	return strings.Join(items, "\n"+gearSep+"\n") + "\n" + gearSep
 }
 
@@ -188,7 +199,7 @@ func (s *Server) gearAssistantReplyText(ctx *Ctx, uid int64, reply string) ([]by
 	c := ctx.Sess.pushCtx()
 	tx, err := beginEconomyTx(c, s.DB)
 	if err != nil {
-		ctx.ReplyFailure("System.IO.IOException", "钓具设置保存失败")
+		ctx.ReplyFailure("System.IO.IOException", s.chatText(msgGearSaveFailed))
 		return nil, true
 	}
 	defer func() { _ = tx.Rollback() }()
@@ -198,7 +209,7 @@ func (s *Server) gearAssistantReplyText(ctx *Ctx, uid int64, reply string) ([]by
 		err = tx.Commit()
 	}
 	if err != nil {
-		ctx.ReplyFailure("System.IO.IOException", "钓具设置保存失败")
+		ctx.ReplyFailure("System.IO.IOException", s.chatText(msgGearSaveFailed))
 		return nil, true
 	}
 	ctx.AfterResponse(func() { s.notifyMail(ctx.Sess.pushCtx(), uid, mailID) })
@@ -212,7 +223,7 @@ func (s *Server) receiveGearAssistant(ctx *Ctx, text string) ([]byte, bool) {
 	}
 	uid := ctx.Sess.Userid
 	if uid <= 0 {
-		ctx.ReplyFailure("System.InvalidOperationException", "请先登录")
+		ctx.ReplyFailure("System.InvalidOperationException", s.chatText(msgLoginRequired))
 		return nil, true
 	}
 	// 后台总开关关闭：只回一条停用说明，不读取也不改写玩家已保存的开关，
@@ -230,15 +241,15 @@ func (s *Server) receiveGearAssistant(ctx *Ctx, text string) ([]byte, bool) {
 	cmd := parseGearCommand(text)
 	switch cmd.mode {
 	case "help":
-		return s.gearAssistantReplyText(ctx, uid, gearAssistantHelp())
+		return s.gearAssistantReplyText(ctx, uid, gearAssistantHelp(s.chatLanguage()))
 	case "unknown":
-		return s.gearAssistantReplyText(ctx, uid, gearAssistantHelp())
+		return s.gearAssistantReplyText(ctx, uid, gearAssistantHelp(s.chatLanguage()))
 	}
 	// cmd.mode == "cmd"：进入对应二级
 	s.gearMenuSet(uid, cmd.feature)
 	if cmd.action == "back" {
 		s.gearMenuClear(uid)
-		return s.gearAssistantReplyText(ctx, uid, gearAssistantHelp())
+		return s.gearAssistantReplyText(ctx, uid, gearAssistantHelp(s.chatLanguage()))
 	}
 	if cmd.action == "" {
 		return s.gearSubShow(ctx, uid, cmd.feature)
@@ -248,7 +259,7 @@ func (s *Server) receiveGearAssistant(ctx *Ctx, text string) ([]byte, bool) {
 
 // gearSubMenu 处理二级内的输入：只认 y/n/h/b，未知重显，b 返回一级。
 func (s *Server) gearSubMenu(ctx *Ctx, uid int64, feature, text string) ([]byte, bool) {
-	switch strings.ToLower(strings.TrimSpace(text)) {
+	switch normalizeGearInput(text) {
 	case "y", "k", "开", "开启", "on", "enable":
 		return s.gearSubAction(ctx, uid, feature, "on")
 	case "n", "g", "关", "关闭", "off", "disable":
@@ -257,7 +268,7 @@ func (s *Server) gearSubMenu(ctx *Ctx, uid int64, feature, text string) ([]byte,
 		return s.gearSubShow(ctx, uid, feature, "desc")
 	case "b", "返回", "back":
 		s.gearMenuClear(uid)
-		return s.gearAssistantReplyText(ctx, uid, gearAssistantHelp())
+		return s.gearAssistantReplyText(ctx, uid, gearAssistantHelp(s.chatLanguage()))
 	default:
 		// 输入未知，重复二级命令
 		return s.gearSubShow(ctx, uid, feature)
@@ -284,14 +295,14 @@ func (s *Server) gearReadFlag(c context.Context, uid int64, feature string) (boo
 func (s *Server) gearSubShow(ctx *Ctx, uid int64, feature string, prefix ...string) ([]byte, bool) {
 	enabled, err := s.gearReadFlag(ctx.Sess.pushCtx(), uid, feature)
 	if err != nil {
-		ctx.ReplyFailure("System.IO.IOException", "钓具设置读取失败")
+		ctx.ReplyFailure("System.IO.IOException", s.chatText(msgGearReadFailed))
 		return nil, true
 	}
 	var reply string
 	if len(prefix) > 0 && prefix[0] == "desc" {
-		reply = gearFeatures[feature].desc + "\n\n"
+		reply = s.chatText(gearFeatures[feature].desc) + "\n\n"
 	}
-	_, body := gearReply(gearFeatures[feature], "", enabled)
+	_, body := gearReply(gearFeatures[feature], "", enabled, s.chatLanguage())
 	reply += body
 	return s.gearAssistantReplyText(ctx, uid, reply)
 }
@@ -307,7 +318,7 @@ func (s *Server) gearSubAction(ctx *Ctx, uid int64, feature, action string) ([]b
 	c := ctx.Sess.pushCtx()
 	tx, err := beginEconomyTx(c, s.DB)
 	if err != nil {
-		ctx.ReplyFailure("System.IO.IOException", "钓具设置保存失败")
+		ctx.ReplyFailure("System.IO.IOException", s.chatText(msgGearSaveFailed))
 		return nil, true
 	}
 	defer func() { _ = tx.Rollback() }()
@@ -319,10 +330,10 @@ func (s *Server) gearSubAction(ctx *Ctx, uid int64, feature, action string) ([]b
 	}
 	enabled, err := readKVFlag(c, tx, key)
 	if err != nil {
-		ctx.ReplyFailure("System.IO.IOException", "钓具设置读取失败，设置未改变")
+		ctx.ReplyFailure("System.IO.IOException", s.chatText(msgGearReadUnchanged))
 		return nil, true
 	}
-	next, reply := gearReply(gearFeatures[feature], action, enabled)
+	next, reply := gearReply(gearFeatures[feature], action, enabled, s.chatLanguage())
 	var mailID int64
 	if next != enabled {
 		value := "0"
@@ -338,7 +349,7 @@ func (s *Server) gearSubAction(ctx *Ctx, uid int64, feature, action string) ([]b
 		err = tx.Commit()
 	}
 	if err != nil {
-		ctx.ReplyFailure("System.IO.IOException", "钓具设置保存失败，设置未改变")
+		ctx.ReplyFailure("System.IO.IOException", s.chatText(msgGearSaveUnchanged))
 		return nil, true
 	}
 	if next != enabled {
@@ -364,4 +375,15 @@ func (s *Server) gearSubAction(ctx *Ctx, uid int64, feature, action string) ([]b
 	}
 	ctx.AfterResponse(func() { s.notifyMail(ctx.Sess.pushCtx(), uid, mailID) })
 	return []byte{0}, true
+}
+
+func normalizeGearInput(text string) string {
+	aliases := map[string]string{"помощь": "help", "меню": "help", "справка": "help", "защита": "overload", "перегрузка": "overload", "выносливость": "stamina", "алкоголь": "drink", "вкл": "on", "включить": "on", "да": "y", "выкл": "off", "выключить": "off", "нет": "n", "статус": "status", "описание": "info", "назад": "back"}
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(text)))
+	for i, field := range fields {
+		if alias, ok := aliases[field]; ok {
+			fields[i] = alias
+		}
+	}
+	return strings.Join(fields, " ")
 }

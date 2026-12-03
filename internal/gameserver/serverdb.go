@@ -128,16 +128,46 @@ func (s *Server) buildFightCurvesForFish(f *RolledFish, pull float64) *proto.Val
 	return s.buildFightCurvesWithProfile(f.Species, pull, s.fishFightProfileFor(f))
 }
 
-func (s *Server) buildFightCurvesWithProfile(species string, pull float64, profile fishFightProfile) *proto.Value {
+// fightCurvePoolFor 是曲线选池的唯一入口：鱼种自有池 → 习性组池 → crucian 兜底。
+// 返回实际命中的池名与行集，供构建曲线与诊断日志共用同一套口径。
+func (s *Server) fightCurvePoolFor(species string) (string, [][19]float64) {
 	s.curveMu.Lock()
-	rows := s.curves[species]
+	defer s.curveMu.Unlock()
+	if rows := s.curves[species]; len(rows) > 0 {
+		return species, rows
+	}
+	archetype := fishCurveArchetypeFor(species, s.fishMarineGroupHit(species)).CurvePool
+	if rows := s.curves[archetype]; len(rows) > 0 {
+		return archetype, rows
+	}
+	return "crucian", s.curves["crucian"]
+}
+
+// fightCurveDebugFor 只读取诊断信息：实际池名、池基准张力（首行 f8）、uniform 缩放
+// 与缩放后的曲线最大张力（f8/f9 列）。用于 14/14 发鱼日志，定位「小鱼力度条异常」
+// 是 f8 异常还是曲线/客户端兜底行导致，不参与任何结算。
+func (s *Server) fightCurveDebugFor(species string, pull float64) (pool string, baseTension, scale, maxTension float64) {
+	pool, rows := s.fightCurvePoolFor(species)
 	if len(rows) == 0 {
-		rows = s.curves[fishCurveArchetypeFor(species, s.fishMarineGroupHit(species)).CurvePool]
-		if len(rows) == 0 {
-			rows = s.curves["crucian"]
+		return pool, 0, 1, 0
+	}
+	baseTension = rows[0][8]
+	scale = 1
+	if baseTension > 0 {
+		scale = pull / baseTension
+	}
+	for _, r := range rows {
+		for _, idx := range []int{8, 9} {
+			if v := r[idx] * scale; v > maxTension {
+				maxTension = v
+			}
 		}
 	}
-	s.curveMu.Unlock()
+	return pool, baseTension, scale, maxTension
+}
+
+func (s *Server) buildFightCurvesWithProfile(species string, pull float64, profile fishFightProfile) *proto.Value {
+	_, rows := s.fightCurvePoolFor(species)
 
 	out := proto.Args(proto.S("27"))
 	if len(rows) == 0 {
@@ -383,7 +413,8 @@ func (s *Server) EnsurePlayer(ctx context.Context, uid int64) error {
 	if s.DB == nil {
 		return nil
 	}
-	if _, err := s.DB.EnsureProfile(ctx, uid); err != nil {
+	// 登录建号是唯一允许清墓碑、重建已删除 uid 的入口。
+	if _, err := s.DB.EnsureLoginProfile(ctx, uid); err != nil {
 		return err
 	}
 	if _, _, err := s.removeItemsAndRepairRigs(ctx, uid, nil); err != nil {

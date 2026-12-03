@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -27,15 +28,64 @@ type Profile struct {
 	UpdatedTS     float64
 }
 
-// EnsureProfile 无档案时创建默认档案。默认昵称为 "player"；不要生成
-// player_<uid>，客户端首次连接依赖这个固定名称。
+// EnsureProfile 无档案时创建默认档案；已删除（有墓碑）的 uid 返回 ErrPlayerDeleted，
+// 供在途游戏请求/后台读取使用，避免删除提交后又被这些路径把档案建回来。
 func (d *DB) EnsureProfile(ctx context.Context, uid int64) (*Profile, error) {
-	now := float64(time.Now().Unix())
-	_, err := d.SQL.ExecContext(ctx, `
-		INSERT INTO profile(uid, name, created_ts, updated_ts)
-		VALUES(?, ?, ?, ?) ON CONFLICT (uid) DO NOTHING`,
-		uid, "player", now, now)
+	// 档案已存在是热路径：只读一次直接返回，不额外开写事务。
+	if p, err := d.GetProfile(ctx, uid); err == nil {
+		return p, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return d.ensureProfile(ctx, uid, false)
+}
+
+// EnsureLoginProfile 是登录建号专用入口：清删除墓碑后创建默认档案。
+// 只有游戏登录（EnsurePlayer）允许把已删除 uid 重新建号；seed 遇到墓碑会跳过。
+func (d *DB) EnsureLoginProfile(ctx context.Context, uid int64) (*Profile, error) {
+	return d.ensureProfile(ctx, uid, true)
+}
+
+// ensureProfile 在同一事务里取写锁、检查/清墓碑并建档案。
+func (d *DB) ensureProfile(ctx context.Context, uid int64, login bool) (*Profile, error) {
+	tx, err := d.SQL.BeginTx(ctx, nil)
 	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// 先取写锁，保证「查/清墓碑 + 建档案」在同一临界区，避免删除事务插入。
+	locked, err := tx.ExecContext(ctx, `UPDATE profile SET uid=uid WHERE uid=?`, uid)
+	if err != nil {
+		return nil, err
+	}
+	affected, err := locked.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if login {
+		if err := clearPlayerDeletionTombstone(ctx, tx, uid); err != nil {
+			return nil, err
+		}
+	}
+	if affected == 0 {
+		if !login {
+			deleted, err := PlayerDeletionTombstoned(ctx, tx, uid)
+			if err != nil {
+				return nil, err
+			}
+			if deleted {
+				return nil, ErrPlayerDeleted
+			}
+		}
+		now := float64(time.Now().Unix())
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO profile(uid, name, created_ts, updated_ts)
+			VALUES(?, ?, ?, ?) ON CONFLICT (uid) DO NOTHING`,
+			uid, "player", now, now); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return d.GetProfile(ctx, uid)

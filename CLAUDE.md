@@ -98,7 +98,9 @@ Agent 入口只有这一个文件（`AGENTS.md` 只是指针，禁止复制本�
 |---|---|
 | 新增/修改命令响应 | `specs/capabilities/protocol-contract.md` + `docs/debugging-workflow.md`「改协议代码前的检查清单」 |
 | 改结算、奖励、剪线、断竿、放生入护 | `specs/capabilities/settlement-and-idempotency.md` |
-| 改咬钩、饵料、食性、派鱼档位与发鱼模式 | `specs/capabilities/bite-bait-and-spawn.md` |
+| 改咬钩、饵料、食性、饵料轮换、嘬饵否决 | `specs/capabilities/bite-and-bait.md` |
+| 改派鱼档位、发鱼模式、硬性鱼口门、区域名册 | `specs/capabilities/fish-spawn.md` |
+| 改咬钩节奏（bite_pace_enabled）、饵效控速 | `specs/capabilities/bite-pace.md` |
 | 改表结构、迁移、幂等 | `specs/capabilities/store-and-idempotency.md` |
 | 判断这算不算"小改" | `docs/agents/workflow.md` 第一张表 |
 | 判断某个结论能不能当依据 | `docs/agents/domain.md`「证据等级」 |

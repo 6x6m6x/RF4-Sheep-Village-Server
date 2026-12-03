@@ -55,9 +55,9 @@ func bytesWrappedObject(inner *proto.Value, table *proto.OpsTable) (*proto.Value
 // profileQualification 是玩家一种资格的实际达成情况，f4 资格徽章与 f7 资格
 // 条目共用同一份计算结果，保证两处口径一致。
 type profileQualification struct {
-	branch     int64
-	stage      int64 // 实际达到的最高阶段，1..qualificationStages
-	badgeID    uint32
+	branch      int64
+	stage       int64 // 实际达到的最高阶段，1..qualificationStages
+	badgeID     uint32
 	completedTS float64
 }
 
@@ -190,7 +190,7 @@ func hSocialUserProfile(ctx *Ctx) ([]byte, bool) {
 		var err error
 		decks, err = s.playerTradingDecks(ctx.Sess.pushCtx(), uid)
 		if err != nil {
-			ctx.ReplyFailure("System.IO.IOException", "卡册记录读取失败")
+			ctx.ReplyFailure("System.IO.IOException", s.chatText(msgCardAlbumReadFailed))
 			return nil, true
 		}
 	}
@@ -234,7 +234,9 @@ func hSocialUserProfile(ctx *Ctx) ([]byte, bool) {
 		if rows, err := s.playerRewardItems(cctx, uid); err == nil {
 			items := make([]*proto.Value, 0, len(rows))
 			for _, it := range rows {
-				if obj, e := makeRewardEntry(it); e == nil { items = append(items, obj) }
+				if obj, e := makeRewardEntry(it); e == nil {
+					items = append(items, obj)
+				}
 			}
 			fields[5] = proto.Args(proto.S("185"), items...)
 		}
@@ -244,10 +246,18 @@ func hSocialUserProfile(ctx *Ctx) ([]byte, bool) {
 		}
 		fields[7] = buildProfileQualificationEntries(quals)
 	}
-	if _, ok := fields[4]; !ok { fields[4] = proto.TypedU32Arr("311", nil) }
-	if _, ok := fields[5]; !ok { fields[5] = proto.Args(proto.S("185")) }
-	if _, ok := fields[6]; !ok { fields[6] = proto.Args(proto.S("132")) }
-	if _, ok := fields[7]; !ok { fields[7] = proto.Args(proto.S("207")) }
+	if _, ok := fields[4]; !ok {
+		fields[4] = proto.TypedU32Arr("311", nil)
+	}
+	if _, ok := fields[5]; !ok {
+		fields[5] = proto.Args(proto.S("185"))
+	}
+	if _, ok := fields[6]; !ok {
+		fields[6] = proto.Args(proto.S("132"))
+	}
+	if _, ok := fields[7]; !ok {
+		fields[7] = proto.Args(proto.S("207"))
+	}
 	inner := wiregen.MustMakeObj("feaidppnpch", fields)
 	outer, err := bytesWrappedObject(inner, ctx.Sess.Table())
 	if err != nil {
@@ -262,7 +272,7 @@ func hSocialUserCard(ctx *Ctx) ([]byte, bool) {
 	if isVirtualContact(uid) {
 		name := fishQueryContactName
 		if uid == gearAssistantUID {
-			name = gearAssistantName
+			name = ctx.Sess.Srv.chatText(msgGearAssistantName)
 		}
 		outer, err := bytesWrappedObject(virtualContactCard(uid, name), ctx.Sess.Table())
 		if err != nil {

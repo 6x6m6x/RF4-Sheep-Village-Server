@@ -287,13 +287,24 @@ func (c *FakeClient) SendRequest(callID uint32, main, sub uint8, body ...byte) {
 	}
 }
 
+// waitFloor 是测试等待的下限。整包并行执行时 CPU 调度抖动会让 2–3 秒的窗口
+// 偶发超时；统一拉长到 10 秒只影响失败时的等待时长，不放宽任何断言。
+const waitFloor = 10 * time.Second
+
+func waitDuration(timeout time.Duration) time.Duration {
+	if timeout < waitFloor {
+		return waitFloor
+	}
+	return timeout
+}
+
 // WaitResponse 等一个响应信封（带超时）。
 func (c *FakeClient) WaitResponse(timeout time.Duration) *proto.Envelope {
 	c.t.Helper()
 	select {
 	case env := <-c.RespCh:
 		return env
-	case <-time.After(timeout):
+	case <-time.After(waitDuration(timeout)):
 		c.t.Fatal("等待响应超时")
 		return nil
 	}
@@ -305,7 +316,7 @@ func (c *FakeClient) WaitPush(timeout time.Duration) *proto.Envelope {
 	select {
 	case env := <-c.PushCh:
 		return env
-	case <-time.After(timeout):
+	case <-time.After(waitDuration(timeout)):
 		c.t.Fatal("等待推送超时")
 		return nil
 	}
@@ -314,7 +325,7 @@ func (c *FakeClient) WaitPush(timeout time.Duration) *proto.Envelope {
 // WaitAck 等指定 wire 的 ACK。
 func (c *FakeClient) WaitAck(wire uint64, timeout time.Duration) {
 	c.t.Helper()
-	deadline := time.After(timeout)
+	deadline := time.After(waitDuration(timeout))
 	for {
 		select {
 		case w := <-c.AckCh:

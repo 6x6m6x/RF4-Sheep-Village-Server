@@ -46,12 +46,18 @@ const setPlayerLocationSQL = `
 		updated_ts=excluded.updated_ts`
 
 // SetPlayerLocation 原子写回玩家位置。UPSERT 允许已有数据库或测试在缺少
-// profile 时建立最小档案；正常登录路径仍会先调用 EnsureProfile。
+// profile 时建立最小档案；正常登录路径仍会先调用 EnsureLoginProfile。
+// 内部走一个短事务：先取写锁再查墓碑，避免与删除事务交错后把档案建回来。
 func (d *DB) SetPlayerLocation(ctx context.Context, uid int64, levelKey, scene string, spot int64) error {
-	now := float64(time.Now().Unix())
-	_, err := d.SQL.ExecContext(ctx, setPlayerLocationSQL,
-		uid, levelKey, scene, spot, now, now, now)
-	return err
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := d.SetPlayerLocationTx(ctx, tx, uid, levelKey, scene, spot); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SetPlayerLocationTx 事务版本：切图时位置写回与银币扣款、txn 流水共用同一个
@@ -59,8 +65,19 @@ func (d *DB) SetPlayerLocation(ctx context.Context, uid int64, levelKey, scene s
 // d.SQL，因此本方法只使用调用方传入的 tx（见 gameserver/economy_tx.go）。
 func (d *DB) SetPlayerLocationTx(ctx context.Context, tx *sql.Tx, uid int64,
 	levelKey, scene string, spot int64) error {
+	// 先取写锁，保证「查墓碑 + UPSERT」之间删除事务无法插入。
+	if _, err := tx.ExecContext(ctx, `UPDATE profile SET uid=uid WHERE uid=?`, uid); err != nil {
+		return err
+	}
+	deleted, err := PlayerDeletionTombstoned(ctx, tx, uid)
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return ErrPlayerDeleted
+	}
 	now := float64(time.Now().Unix())
-	_, err := tx.ExecContext(ctx, setPlayerLocationSQL,
+	_, err = tx.ExecContext(ctx, setPlayerLocationSQL,
 		uid, levelKey, scene, spot, now, now, now)
 	return err
 }

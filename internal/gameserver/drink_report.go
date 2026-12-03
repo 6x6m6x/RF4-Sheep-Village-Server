@@ -39,7 +39,7 @@ func (s *Server) maybePushDrinkReport(sess *Session, now time.Time) bool {
 			longest = d
 		}
 	}
-	return sess.emitDrinkReport(drinkReportText(len(statuses), longest), now)
+	return sess.emitDrinkReport(drinkReportText(len(statuses), longest, s.chatLanguage()), now)
 }
 
 // emitDrinkReport 去重后推送。文本相同且距上次不足一个刷新间隔就跳过——
@@ -73,7 +73,7 @@ func drinkReportKey(uid int64) string {
 
 // drinkReportText 把有效瓶的剩余时间格式化为播报文本。空切片返回空串（不播报）。
 // 秒向上取整，避免刚喝下显示「剩余 0分00秒」。
-func drinkReportText(bottles int, longest time.Duration) string {
+func drinkReportText(bottles int, longest time.Duration, language string) string {
 	if bottles <= 0 || longest <= 0 {
 		return ""
 	}
@@ -81,5 +81,5 @@ func drinkReportText(bottles int, longest time.Duration) string {
 	if totalSec <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("[酒兴] 已喝 %d 瓶 · 剩余 %02d分%02d秒", bottles, totalSec/60, totalSec%60)
+	return fmt.Sprintf(chatText(language, msgDrinkReport), bottles, totalSec/60, totalSec%60)
 }

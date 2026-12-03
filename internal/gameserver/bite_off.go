@@ -297,8 +297,8 @@ func (s *Server) biteOffLeader(ctx *Ctx, st *FishState, fish *RolledFish, leader
 		ctx.Sess.Push4_22ItemGUIDs(syncGUIDs)
 	}
 	// 咬断线组与断竿/断线同属公屏跑鱼播报：只推自己会让其他玩家看不到。
-	s.broadcastChatProbeIncludingSelf(ctx.Sess, uint64(ctx.Sess.Userid), 27, 0, fmt.Sprintf("牙齿咬断了%s，鱼跑了", map[string]string{
-		"leader": "引线", "line": "主线",
+	s.broadcastChatProbeIncludingSelf(ctx.Sess, uint64(ctx.Sess.Userid), 27, 0, fmt.Sprintf(s.chatText(msgBiteOff), map[string]string{
+		"leader": s.chatText(msgLeaderName), "line": s.chatText(msgMainLineName),
 	}[part]), nil)
 	if s.log != nil {
 		s.log.Info("咬断线组", "rod", shortGUID(rodGUID), "fish", fish.Species,

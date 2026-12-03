@@ -222,13 +222,13 @@ func TestQualificationCupReplayIdempotent(t *testing.T) {
 
 // 合并播报：多枚奖杯只拼一条系统消息，名字数量与传入一致、无换行。
 func TestQualificationCupsBroadcastText(t *testing.T) {
-	if got := qualificationCupsBroadcastText(nil); got != "" {
+	if got := qualificationCupsBroadcastText(nil, "zh"); got != "" {
 		t.Fatalf("空输入应返回空串，实得 %q", got)
 	}
-	if got := qualificationCupsBroadcastText([]string{"纺车竿高手"}); got != "获得奖赏：「纺车竿高手」" {
+	if got := qualificationCupsBroadcastText([]string{"纺车竿高手"}, "zh"); got != "获得奖赏：「纺车竿高手」" {
 		t.Fatalf("单枚文案不符: %q", got)
 	}
-	multi := qualificationCupsBroadcastText([]string{"纺车竿高手", "超级高手"})
+	multi := qualificationCupsBroadcastText([]string{"纺车竿高手", "超级高手"}, "zh")
 	if want := "获得奖赏：「纺车竿高手」「超级高手」"; multi != want {
 		t.Fatalf("多枚文案不符: %q，期望 %q", multi, want)
 	}

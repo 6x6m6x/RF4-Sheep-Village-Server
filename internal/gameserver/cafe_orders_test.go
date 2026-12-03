@@ -111,7 +111,7 @@ func TestCafeNativeFlowPaysAndPushesRemoval(t *testing.T) {
 	token, uid := gw.Login(t)
 	fc := testutil.NewFakeClient(t, gw.RealAddr)
 	fc.Dial(token, false)
-	if boot := fc.WaitPush(2 * time.Second); boot == nil || boot.Main != 0 {
+	if boot := fc.WaitPush(10 * time.Second); boot == nil || boot.Main != 0 {
 		t.Fatal("缺少启动推送")
 	}
 	table := wiregen.Table()
@@ -164,7 +164,7 @@ func TestCafeNativeFlowPaysAndPushesRemoval(t *testing.T) {
 		t.Fatal("赏金不应再发银币")
 	}
 	fc.SendRequest(802, 20, 4, body...)
-	fc.WaitResponse(3 * time.Second)
+	fc.WaitResponse(10 * time.Second)
 	p2, _ := db.GetProfile(ctx, uid)
 	if p2.Gold != p1.Gold {
 		t.Fatal("网络重试重复付款")

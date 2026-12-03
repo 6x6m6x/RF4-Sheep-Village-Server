@@ -336,7 +336,7 @@ func (d *DB) ListAdminStores(ctx context.Context) ([]*AdminStoreView, error) {
 	out := make([]*AdminStoreView, 0, len(storeIDs))
 	for _, storeID := range storeIDs {
 		base, source, def, known := resolveShopBase(storeID, catalog, recorded)
-		base, _, err = d.augmentShopShelf(ctx, def, base)
+		base, _, err = d.augmentShopShelf(ctx, def, base, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -545,7 +545,7 @@ func (d *DB) SyncFishingStorePrices(ctx context.Context, source string, targets 
 	}
 	// 源店的有效货架作为数据来源（静态值 + 覆盖）。
 	base, sourceKind, def, known := resolveShopBase(source, catalog, recorded)
-	base, _, err = d.augmentShopShelf(ctx, def, base)
+	base, _, err = d.augmentShopShelf(ctx, def, base, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -579,7 +579,7 @@ func (d *DB) SyncFishingStorePrices(ctx context.Context, source string, targets 
 		}
 		// 目标店的有效货架：只有目标店里存在的商品才写。
 		base, _, def, known := resolveShopBase(target, catalog, recorded)
-		base, _, err = d.augmentShopShelf(ctx, def, base)
+		base, _, err = d.augmentShopShelf(ctx, def, base, nil)
 		if err != nil {
 			return 0, err
 		}

@@ -351,7 +351,7 @@ func (s *Server) grantEventStageGift(ctx context.Context, uid int64, plan *event
 	for _, gift := range plan.Gifts {
 		if !seen[gift.ItemID] {
 			seen[gift.ItemID] = true
-			names = append(names, s.lootItemName(ctx, gift.ItemID))
+			names = append(names, s.chatItemName(ctx, gift.ItemID))
 		}
 	}
 	return finalEventStageGiftItems(out), names
