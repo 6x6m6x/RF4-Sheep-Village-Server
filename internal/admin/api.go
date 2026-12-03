@@ -116,6 +116,7 @@ func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server 
 	mux.HandleFunc("GET /api/stores/items", s.handleStoreItems)      // 匿名只读：不登录也能看
 	mux.HandleFunc("POST /api/stores/items/update", auth(s.handleStoreItemUpdate))
 	mux.HandleFunc("POST /api/stores/items/reset", auth(s.handleStoreItemReset))
+	mux.HandleFunc("POST /api/stores/items/sync", auth(s.handleStoreItemsSync))
 	mux.HandleFunc("GET /api/fish/areas", s.handleFishAreas)   // 匿名只读：不登录也能看
 	mux.HandleFunc("GET /api/fish/config", s.handleFishConfig) // 匿名只读：不登录也能看
 	mux.HandleFunc("POST /api/fish/config", auth(s.handleFishConfigSave))

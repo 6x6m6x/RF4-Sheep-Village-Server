@@ -255,7 +255,6 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
             <p id="heroText">稍等片刻，状态会自动刷新。</p>
           </div>
           <div class="hero-actions">
-            <button class="btn pri lg" id="heroPrimary" onclick="heroPrimary()" disabled>开始游戏</button>
             <div class="menu">
               <button class="btn lg" id="serverMenuBtn" aria-haspopup="true" aria-expanded="false" onclick="toggleMenu(event)" title="服务器操作">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
@@ -365,7 +364,6 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   var MAP = {
   "/admin/ · 本页": "/admin/ · this page",
   "1 · 先确认「游戏本体路径」": "1 · Confirm the game path first",
-  "2 · 点「开始游戏」": "2 · Click \"Start game\"",
   "3 · 连服务器还是官方": "3 · Server or official",
   "4 · 管理后台能做什么": "4 · What the admin console does",
   "5 · 出问题了看哪里": "5 · Where to look when something breaks",
@@ -382,9 +380,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "」「": ", ",
   "」没有正常运行。可以先试试重启；如果反复出现，请到「诊断」查看日志。": "\" is not running properly. Try restarting; if it keeps happening, check logs under Diagnostics.",
   "」没有正常运行。请在组件表中查看对应进程日志。": "\" is not running properly. Check that process's log in the component table.",
-  "一切就绪，可以开始游戏了。已稳定运行": "Everything is ready; you can start the game. Running stable for",
   "下载（国内加速）": "Download (mirror)",
-  "两个组件都在运行后，再启动游戏本体。「只启动游戏客户端」不会启动或重启服务。": "Once both components are running, start the game itself. \"Launch game client only\" does not start or restart the services.",
   "从 GitHub 下载": "Download from GitHub",
   "件 · 档案": "items · profiles",
   "你正在使用最新版本。": "You are using the latest version.",
@@ -412,7 +408,6 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "加速下载": "Mirrored download",
   "去看诊断": "Open diagnostics",
   "发布页（国内加速）": "Releases (mirror)",
-  "只启动游戏客户端": "Launch game client only",
   "只看警告和错误": "Warnings and errors only",
   "可调参数": "Tunables",
   "右侧「运行日志」显示所选组件的标准输出。重启服务会让正在游戏的玩家掉线。": "\"Runtime logs\" on the right show the standard output of the selected component. Restarting the services drops players who are in game.",
@@ -439,7 +434,6 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "密码": "Password",
   "小技巧：在文件夹里按住 Shift 右键点击 rf4_x64.exe，选「复制为路径」。启动时会附带": "Tip: in the folder, hold Shift and right-click rf4_x64.exe, then choose \"Copy as path\". The game starts with",
   "小时": "h",
-  "已保存游戏位置。": "Game location saved.",
   "已停止": "Stopped",
   "已加载": "Loaded",
   "已崩溃": "Crashed",
@@ -452,7 +446,6 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "已连接": "Connected",
   "库未就绪": "Database not ready",
   "开始前确认这两件事": "Check these two things first",
-  "开始游戏": "Start game",
   "异常": "Error",
   "打开管理后台": "Open admin console",
   "打开诊断": "Open diagnostics",
@@ -572,13 +565,11 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   "读取失败": "Failed to read",
   "账号": "Account",
   "账号密码在 config.yaml 的 admin 段": "The account and password are in the admin section of config.yaml",
-  "路径。路径不对就在下面点「更换路径」重新选一次；选对了「开始游戏」按钮才会亮。": ". If it is wrong, click \"Change path\" below and pick it again; only then does the \"Start game\" button light up.",
   "跳过检测": "Checks skipped",
   "跳过这个版本": "Skip this version",
   "运行中": "Running",
   "运行日志": "Runtime logs",
   "返回首页": "Back to home",
-  "还差一步：在下方填写游戏位置，就能从这里直接开始游戏。": "One step left: set the game location below and you can start the game from here.",
   "还没有日志": "No logs yet",
   "这个组件还没有输出。": "This component has no output yet.",
   "这些数字是服务器库的只读统计，每 30 秒随状态一起刷新；要改内容请进管理后台。": "These numbers are read-only stats from the server database, refreshed with the status every 30 seconds; go to the admin console to change anything.",
@@ -643,12 +634,6 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
     ["^(.+?)/(.+?) 运行中$", "{0}/{1} running"],
     ["^最近一次出错：(.+)$", "Last error: {0}", 1],
     ["^已运行 (.+)$", "Running for {0}"],
-    ["^一切就绪，可以开始游戏了。已稳定运行 刚刚启动。$", "All set: you can start the game. Running stable since just now."],
-    ["^一切就绪，可以开始游戏了。已稳定运行 (.+?) 分 (.+?) 秒。$", "All set: you can start the game. Running stable for {0} min {1} s."],
-    ["^一切就绪，可以开始游戏了。已稳定运行 (.+?) 分钟。$", "All set: you can start the game. Running stable for {0} min."],
-    ["^一切就绪，可以开始游戏了。已稳定运行 (.+?) 小时 (.+?) 分。$", "All set: you can start the game. Running stable for {0} h {1} min."],
-    ["^一切就绪，可以开始游戏了。已稳定运行 (.+?) 天 (.+?) 小时。$", "All set: you can start the game. Running stable for {0} d {1} h."],
-    ["^一切就绪，可以开始游戏了。已稳定运行 (.+)。$", "All set: you can start the game. Running stable for {0}."],
     ["^构建：(.+?) · 来源：(.+)$", "Build: {0} · Source: {1}"],
     ["^(.+?) · 来源：(.+)$", "{0} · Source: {1}"],
     ["^(.+?) 件 · 档案 (.+)$", "{0} items · profiles {1}"],
@@ -877,49 +862,30 @@ function renderHero(st){
   const hero = document.getElementById("hero");
   const title = document.getElementById("heroTitle");
   const text = document.getElementById("heroText");
-  const primary = document.getElementById("heroPrimary");
-  const hasPath = !!((st && st.game_path) || "").trim();
   const tone = s.tone === "idle" ? "" : s.tone;
   hero.dataset.tone = tone || "idle";
   document.getElementById("heroIcon").innerHTML = s.key === "stopped" ? ICONS.stop : ICONS[s.tone] || ICONS.busy;
-  primary.dataset.mode = "play";
   if(s.key === "running"){
     const up = Math.min(...s.procs.map(p => p.uptime_s || 0));
     title.textContent = "服务器运行中";
-    text.textContent = !hasPath
-      ? "游戏位置尚未配置，请在服务端设置后开始游戏。"
-      : "一切就绪，可以开始游戏了。已稳定运行 " + humanUptime(up) + "。";
-    primary.textContent = "开始游戏";
-    primary.disabled = !hasPath || primary.dataset.busy === "1";
+    text.textContent = "已稳定运行 " + humanUptime(up) + "。";
   }else if(s.key === "init"){
     title.textContent = "首次启动，正在准备数据";
     text.textContent = "正在导入游戏资料并初始化存档，通常不超过一分钟。";
-    primary.textContent = "开始游戏"; primary.disabled = true;
   }else if(s.key === "starting"){
     title.textContent = "服务器正在启动";
     text.textContent = "稍等几秒，准备好后这里会变成绿色。";
-    primary.textContent = "开始游戏"; primary.disabled = true;
   }else if(s.key === "stopped"){
     title.textContent = "服务器已停止";
-    text.textContent = "启动后才能进入游戏。";
-    primary.textContent = "启动服务器"; primary.dataset.mode = "start"; primary.disabled = false;
+    text.textContent = "可在右侧菜单启动服务器。";
   }else if(s.key === "failed" || s.key === "partial"){
     const bad = s.procs.filter(p => p.state !== "running").map(p => SERVICE_LABELS[p.name] || p.name);
     title.textContent = "服务器有部分功能没有运行";
     text.textContent = "「" + bad.join("」「") + "」没有正常运行。可以先试试重启；如果反复出现，请到「诊断」查看日志。";
-    primary.textContent = "重启服务器"; primary.dataset.mode = "restart"; primary.disabled = false;
   }else{
     title.textContent = "连接不上服务器";
     text.textContent = "启动器可能已经退出。请重新打开「启动服务器」，再刷新本页面。";
-    primary.textContent = "开始游戏"; primary.disabled = true;
   }
-}
-
-function heroPrimary(){
-  const mode = document.getElementById("heroPrimary").dataset.mode;
-  if(mode === "start") return act("start", "");
-  if(mode === "restart") return act("restart", "");
-  return launchGame();
 }
 
 function renderSteps(st){
@@ -1202,26 +1168,6 @@ async function readAPIError(r, fallback){
   try{ return (await r.json()).error || fallback; }catch(e){ return fallback; }
 }
 
-async function launchGame(){
-  const btn = document.getElementById("heroPrimary");
-  btn.disabled = true;
-  btn.dataset.busy = "1";
-  btn.textContent = "正在启动游戏…";
-  try{
-    const r = await apiFetch("/api/game/launch", {
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:"{}"
-    });
-    if(!r.ok) throw new Error(await readAPIError(r, "启动失败"));
-    setGameNotice("游戏已启动，窗口出现可能需要几秒钟。", "ok");
-  }catch(e){
-    setGameNotice("没能启动游戏：" + (e.message || String(e)), "bad");
-  }finally{
-    btn.dataset.busy = "";
-    if(lastStatus) renderHero(lastStatus);
-  }
-}
 
 // ---- 管理后台 iframe ----
 function syncAdminFrame(){

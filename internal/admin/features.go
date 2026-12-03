@@ -246,6 +246,48 @@ func (s *Server) handleStoreItemUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
+// handleStoreItemsSync 把源钓鱼站的价格批量同步到其它钓鱼站。
+// 目标店由服务端按 is_fishing 判定，前端只传源店和要同步的字段。
+func (s *Server) handleStoreItemsSync(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Source       string          `json:"source"`
+		Fields       map[string]bool `json:"fields"`
+		OnlyAbnormal bool            `json:"only_abnormal"`
+	}
+	if err := readJSON(r, &req); err != nil || req.Source == "" {
+		httpError(w, 400, "参数错误")
+		return
+	}
+	// 目标从服务端实时读取，避免前端伪造商店列表。
+	stores, err := s.db.ListAdminStores(r.Context())
+	if err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	targets := make([]string, 0, len(stores))
+	for _, st := range stores {
+		if st.IsFishing && st.StoreID != req.Source {
+			targets = append(targets, st.StoreID)
+		}
+	}
+	if len(targets) == 0 {
+		writeJSON(w, map[string]any{"ok": true, "affected": 0, "targets": 0, "message": "没有其它钓鱼站可同步"})
+		return
+	}
+	affected, err := s.db.SyncFishingStorePrices(r.Context(), req.Source, targets, req.Fields, req.OnlyAbnormal, adminOf(r))
+	if err != nil {
+		httpError(w, 400, err.Error())
+		return
+	}
+	aw := adminWrite{admin: adminOf(r)}
+	aw.markBusinessApplied()
+	aw.audit("shop_override_sync", req.Source, fmt.Sprintf("targets=%d affected=%d", len(targets), affected))
+	if !s.commitAdmin(r.Context(), w, aw) {
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "affected": affected, "targets": len(targets)})
+}
+
 func (s *Server) handleStoreItemReset(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		StoreID string `json:"store_id"`

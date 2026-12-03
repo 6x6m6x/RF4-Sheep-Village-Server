@@ -52,6 +52,7 @@ type AdminStoreView struct {
 	Brands        []string `json:"brands"`
 	CatalogKnown  bool     `json:"catalog_known"`
 	ShelfSource   string   `json:"shelf_source"`
+	IsFishing     bool     `json:"is_fishing"`
 }
 
 // AdminStoreItemView 有效货架行（静态值 + 后台覆盖）。
@@ -67,6 +68,8 @@ type AdminStoreItemView struct {
 	BaseGold    int64  `json:"base_gold"`
 	BaseStock   int64  `json:"base_stock"`
 	HasOverride bool   `json:"has_override"`
+	Brand       string `json:"brand"`
+	GearKind    string `json:"gear_kind"`
 }
 
 // FishAreaView 可配置鱼口的水域。
@@ -367,6 +370,7 @@ func (d *DB) ListAdminStores(ctx context.Context) ([]*AdminStoreView, error) {
 			Brands:        append([]string(nil), def.Brands...),
 			CatalogKnown:  known,
 			ShelfSource:   source,
+			IsFishing:     known && def.Kind == 0 && len(def.Brands) == 0,
 		}
 		out = append(out, v)
 	}
@@ -376,6 +380,8 @@ func (d *DB) ListAdminStores(ctx context.Context) ([]*AdminStoreView, error) {
 type adminShopItemMeta struct {
 	Name     string
 	Category int64
+	Brand    string
+	GearKind string
 }
 
 func (d *DB) loadAdminShopItemMeta(ctx context.Context, itemIDs []string) (map[string]adminShopItemMeta, error) {
@@ -395,7 +401,9 @@ func (d *DB) loadAdminShopItemMeta(ctx context.Context, itemIDs []string) (map[s
 		}
 		query := `SELECT d.item_id,
 			COALESCE(MAX(NULLIF(c.name_zh,'')), MAX(c.name), ''),
-			COALESCE(MAX(d.category),0)
+			COALESCE(MAX(d.category),0),
+			COALESCE(MAX(NULLIF(d.brand,'')),''),
+			COALESCE(MAX(NULLIF(json_extract(d.attrs_json,'$.dlfjnokncfl'),'')),'')
 			FROM item_def d
 			LEFT JOIN item_catalog c ON c.item_id=d.item_id
 			WHERE d.item_id IN (` + strings.Join(placeholders, ",") + `)
@@ -407,7 +415,7 @@ func (d *DB) loadAdminShopItemMeta(ctx context.Context, itemIDs []string) (map[s
 		for rows.Next() {
 			var itemID string
 			var meta adminShopItemMeta
-			if err := rows.Scan(&itemID, &meta.Name, &meta.Category); err != nil {
+			if err := rows.Scan(&itemID, &meta.Name, &meta.Category, &meta.Brand, &meta.GearKind); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}
@@ -480,6 +488,8 @@ func (d *DB) ListAdminStoreItemsFiltered(ctx context.Context, storeID, query str
 			BaseGold:    base.Gold,
 			BaseStock:   base.Stock,
 			HasOverride: hasOverride,
+			Brand:       m.Brand,
+			GearKind:    m.GearKind,
 		})
 		if len(out) >= limit {
 			break
@@ -511,6 +521,107 @@ func (d *DB) SetAdminShopOverride(ctx context.Context, storeID, itemID string, s
 			updated_ts=excluded.updated_ts, updated_by=excluded.updated_by`,
 		storeID, itemID, silver, gold, stock, float64(time.Now().UnixNano())/1e9, updatedBy)
 	return err
+}
+
+// SyncFishingStorePrices 把源钓鱼站的价格/库存批量同步到其它钓鱼站。
+// fields 为要同步的字段集合（silver/gold/stock）；onlyAbnormal=true 时只写
+// 目标店里"不对劲"的行（库存=1 或 1000，或双价均为 0）。
+// 所有写入在单一事务内完成；只写 shop_item_override，不改原始货架。
+func (d *DB) SyncFishingStorePrices(ctx context.Context, source string, targets []string, fields map[string]bool, onlyAbnormal bool, updatedBy string) (int64, error) {
+	if source == "" || len(targets) == 0 || len(fields) == 0 {
+		return 0, fmt.Errorf("参数错误")
+	}
+	catalog, err := embeddedShopKindCatalog()
+	if err != nil {
+		return 0, err
+	}
+	recorded, err := d.loadRecordedShopShelves(ctx)
+	if err != nil {
+		return 0, err
+	}
+	fishingPrices, err := d.loadFishingPrices(ctx, catalog, recorded)
+	if err != nil {
+		return 0, err
+	}
+	// 源店的有效货架作为数据来源（静态值 + 覆盖）。
+	base, sourceKind, def, known := resolveShopBase(source, catalog, recorded)
+	base, _, err = d.augmentShopShelf(ctx, def, base)
+	if err != nil {
+		return 0, err
+	}
+	if known && def.Kind == 0 && len(def.Brands) == 0 {
+		fillMissingPrices(base, fishingPrices)
+	}
+	_ = sourceKind
+	srcOverrides, err := d.loadAllShopOverrides(ctx)
+	if err != nil {
+		return 0, err
+	}
+	effective := applyShopOverrides(base, srcOverrides[source])
+	prices := make(map[string]*ShopPrice, len(effective))
+	for _, row := range effective {
+		prices[row.ItemID] = row
+	}
+	if len(prices) == 0 {
+		return 0, fmt.Errorf("源商店没有可同步的商品")
+	}
+
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := float64(time.Now().UnixNano()) / 1e9
+	var affected int64
+	for _, target := range targets {
+		if target == source {
+			continue
+		}
+		// 目标店的有效货架：只有目标店里存在的商品才写。
+		base, _, def, known := resolveShopBase(target, catalog, recorded)
+		base, _, err = d.augmentShopShelf(ctx, def, base)
+		if err != nil {
+			return 0, err
+		}
+		if known && def.Kind == 0 && len(def.Brands) == 0 {
+			fillMissingPrices(base, fishingPrices)
+		}
+		targetEff := applyShopOverrides(base, srcOverrides[target])
+		for _, row := range targetEff {
+			p, ok := prices[row.ItemID]
+			if !ok {
+				continue
+			}
+			if onlyAbnormal && !(row.Stock == 1 || row.Stock == 1000 || (row.Silver == 0 && row.Gold == 0)) {
+				continue
+			}
+			// 逐字段取目标现值，只覆盖选中的字段。
+			silver, gold, stock := row.Silver, row.Gold, row.Stock
+			if fields["silver"] {
+				silver = p.Silver
+			}
+			if fields["gold"] {
+				gold = p.Gold
+			}
+			if fields["stock"] {
+				stock = p.Stock
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO shop_item_override(store_id,item_id,silver,gold,stock,updated_ts,updated_by)
+				VALUES(?,?,?,?,?,?,?)
+				ON CONFLICT(store_id,item_id) DO UPDATE SET
+					silver=excluded.silver, gold=excluded.gold, stock=excluded.stock,
+					updated_ts=excluded.updated_ts, updated_by=excluded.updated_by`,
+				target, row.ItemID, silver, gold, stock, now, updatedBy); err != nil {
+				return 0, err
+			}
+			affected++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return affected, nil
 }
 
 func (d *DB) ResetAdminShopOverride(ctx context.Context, storeID, itemID string) error {
