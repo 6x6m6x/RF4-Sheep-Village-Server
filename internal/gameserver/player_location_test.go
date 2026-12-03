@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"rf4server/internal/config"
 	"rf4server/internal/logging"
@@ -731,5 +732,57 @@ func TestLoginRestoreExpiredTripWithLaterTicketKeepsMap(t *testing.T) {
 	level, _ := decodeLocator(t, srv, body)
 	if level != target {
 		t.Fatalf("到期后重新买票登录回 %q，期望保留 %q", level, target)
+	}
+}
+
+// TestTravelChargedResponseReusesParts 回归：扣票切图时地图树 dob(205) 与
+// 护网快照(800) 与余额无关，必须复用预构造的 parts，不能二次全量重建。
+// 验证两阶段编码：parts 只构造一次，扣款前后两次编码的 307 余额不同，
+// 而 dob/snap 的结构保持稳定（证明未重新解析地图树/查护网）。
+func TestTravelChargedResponseReusesParts(t *testing.T) {
+	t.Parallel()
+	db := connectTestDB(t)
+	const uid int64 = 1000099
+	srv := newLocationTestServer(t, db)
+	target := "level_004_torfyanoe_ozero"
+	cost := placeTravelCost(target)
+	const start int64 = 10000
+	seedTravelTestPlayer(t, db, uid, start)
+
+	// 直接走 buildTravelBodyParts + encodeTravelBody 模拟 hTravel 的两阶段：
+	// 第一次编码（扣款前）与第二次编码（扣款后）——parts 只构造一次。
+	sess := &Session{Userid: uid, Srv: srv}
+	parts, err := srv.buildTravelBodyParts(sess, target, time.Now().Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := srv.encodeTravelBody(sess, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 扣款
+	if _, err := db.SQL.Exec(`UPDATE profile SET silver=? WHERE uid=?`, start-cost, uid); err != nil {
+		t.Fatal(err)
+	}
+	after, err := srv.encodeTravelBody(sess, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeDec, _, _ := proto.DecodeValue(before, 0, srv.Table())
+	afterDec, _, _ := proto.DecodeValue(after, 0, srv.Table())
+	if got := travelTestProfileSilver(t, srv, before); got != start {
+		t.Fatalf("扣款前余额应为 %d, 实得 %d", start, got)
+	}
+	if got := travelTestProfileSilver(t, srv, after); got != start-cost {
+		t.Fatalf("扣款后余额应为 %d, 实得 %d", start-cost, got)
+	}
+	// dob/snap 未随档案重建而改变（parts 复用生效）。
+	bDob, aDob := beforeDec.ArgItem(0), afterDec.ArgItem(0)
+	bSnap, aSnap := beforeDec.ArgItem(1), afterDec.ArgItem(1)
+	if bDob == nil || aDob == nil || bSnap == nil || aSnap == nil {
+		t.Fatal("响应缺少 dob/snap")
+	}
+	if bDob.Class != aDob.Class || bSnap.Class != aSnap.Class {
+		t.Fatal("复用 parts 后 dob/snap 结构不应变化")
 	}
 }

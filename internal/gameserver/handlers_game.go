@@ -635,7 +635,13 @@ func hTravel(ctx *Ctx) ([]byte, bool) {
 	// 则整体回滚。这样票到期后可以重新付费进入，也不会无扣款绕过切图结算。
 	nowUnix := time.Now().Unix()
 	// 预构造只用于确认响应可用，避免扣款后才暴露构造失败。
-	body, err := sess.Srv.buildTravelBodyAt(sess, key, nowUnix)
+	// 保留地图树/护网 parts：扣票后只需重建 307（余额变化），不重解析地图树。
+	parts, err := sess.Srv.buildTravelBodyParts(sess, key, nowUnix)
+	if err != nil {
+		ctx.Log.Warn("1/14 travel 构造失败", "level", key, "err", err)
+		return nil, false
+	}
+	body, err := sess.Srv.encodeTravelBody(sess, parts)
 	if err != nil {
 		ctx.Log.Warn("1/14 travel 构造失败", "level", key, "err", err)
 		return nil, false
@@ -650,9 +656,10 @@ func hTravel(ctx *Ctx) ([]byte, bool) {
 		return nil, true
 	}
 	if charged {
-		// 307 必须反映实扣后的余额；重新构造是只读的，不会再改状态。极端
-		// 情况下构造失败时仍返回预构造响应，且切图已成功，才用 2/1 刷新档案。
-		if fresh, err := sess.Srv.buildTravelBodyAt(sess, key, nowUnix); err == nil {
+		// 307 必须反映实扣后的余额；地图树/护网与余额无关，复用预构造的
+		// parts 只重建 307（只读，不改状态）。极端构造失败时仍返回预构造
+		// 响应，且切图已成功，才用 2/1 刷新档案。
+		if fresh, err := sess.Srv.encodeTravelBody(sess, parts); err == nil {
 			body = fresh
 		} else {
 			ctx.Log.Warn("1/14 扣款后档案构造失败，改用 2/1 刷新", "level", key, "err", err)

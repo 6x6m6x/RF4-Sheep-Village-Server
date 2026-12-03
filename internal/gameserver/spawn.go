@@ -319,7 +319,15 @@ func (s *Server) buildTravelBody(sess *Session, key string) ([]byte, error) {
 	return s.buildTravelBodyAt(sess, key, time.Now().Unix())
 }
 
-func (s *Server) buildTravelBodyAt(sess *Session, key string, nowUnix int64) ([]byte, error) {
+// travelBodyParts 是 1/14 响应的四个元素。扣票后档案 307 的银币余额变化，
+// 但地图树 dob(205) 与护网快照(800) 与余额无关——把它们留在这里，扣票后
+// 只重建 307，避免第二次全量解析地图树+查护网（进图慢的最大杠杆）。
+type travelBodyParts struct {
+	dob  *proto.Value
+	snap *proto.Value
+}
+
+func (s *Server) buildTravelBodyParts(sess *Session, key string, nowUnix int64) (*travelBodyParts, error) {
 	dobBody, err := s.buildMapDobBody(sess.Userid, key, nowUnix)
 	if err != nil {
 		return nil, err
@@ -344,14 +352,28 @@ func (s *Server) buildTravelBodyAt(sess *Session, key string, nowUnix int64) ([]
 		proto.Field{Op: "VAL", Val: nullVal()},
 		proto.Field{Op: "VAL", Val: nullVal()},
 	)
+	return &travelBodyParts{dob: dobVal, snap: snap}, nil
+}
+
+// encodeTravelBody 用给定 parts + 当前档案组装 1/14 响应。
+func (s *Server) encodeTravelBody(sess *Session, parts *travelBodyParts) ([]byte, error) {
+	ctx := sess.pushCtx()
 	prof, err := s.BuildProfile307W(ctx, sess.Userid, worldTotalGameMin(time.Now()))
 	if err != nil {
 		return nil, fmt.Errorf("profile 307: %w", err)
 	}
 	vl := &proto.Value{Kind: proto.KindValList, Items: []*proto.Value{
-		dobVal, snap, prof, nullVal(),
+		parts.dob, parts.snap, prof, nullVal(),
 	}}
 	return proto.EncodeValue(vl, s.Table())
+}
+
+func (s *Server) buildTravelBodyAt(sess *Session, key string, nowUnix int64) ([]byte, error) {
+	parts, err := s.buildTravelBodyParts(sess, key, nowUnix)
+	if err != nil {
+		return nil, err
+	}
+	return s.encodeTravelBody(sess, parts)
 }
 
 // ---- 地图解锁 ----
