@@ -4,59 +4,81 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 )
 
-// 欢乐时光：会员专享，每个自然日 1 小时（Asia/Shanghai 零点重置）。
-// 普通玩家没有资格（Qualified=false），不享受任何加成。
-// 会员资格：永久会员，或限时会员且未过期；到期立即失去资格。
-// 额度只在同一在线会话"正在钓鱼"时累计；离线、换会话、进程重启都不补扣。
+// 欢乐时光资格跟随会员，但时长仍是每天 1 小时：永久会员有长期资格，
+// 限时会员在到期前有资格，非会员没有资格；所有有资格玩家共享同一份
+// 每日 60 分钟额度，按 Asia/Shanghai 本地日重置。
+// happy_hour / happy_hour_exp 列保留但不再作为真值来源；
+// happy_hour_state 记录当天已消耗的活跃钓鱼时长。
 
+// 资格类型历史枚举（会员类型同为 0/1/2，保留常量便于对照）。
 const (
 	HappyHourNone      = int64(0)
 	HappyHourLimited   = int64(1)
 	HappyHourUnlimited = int64(2)
 )
 
-// HappyHourMemberMillis 会员每日欢乐时光额度：1 小时。
-const HappyHourMemberMillis = int64(60 * 60 * 1000)
+// HappyHourDefaultDailyMinutes 是未配置时的默认每日额度（分钟）。
+// 实际额度由 tunables.happy_hour_daily_minutes 控制，后台「游戏参数」可改。
+const HappyHourDefaultDailyMinutes = int64(60)
+
+const (
+	HappyHourMinDailyMinutes = int64(1)
+	HappyHourMaxDailyMinutes = int64(24 * 60)
+)
+
+// HappyHourDefaultDailyMillis 是默认每日额度对应的毫秒数。
+const HappyHourDefaultDailyMillis = HappyHourDefaultDailyMinutes * 60 * 1000
+
+// HappyHourMemberMillis 历史常量：会员每日欢乐时光额度（1 小时）。
+// 保留供旧代码兼容；新逻辑走 tunables.happy_hour_daily_minutes。
+const HappyHourMemberMillis = HappyHourDefaultDailyMillis
 
 // HappyHourUnlimitedSeconds 历史哨兵，仅供旧后台展示兼容，不再表示无限时长。
 const HappyHourUnlimitedSeconds = int64(9999 * 60)
 
 var happyHourZone = time.FixedZone("Asia/Shanghai", 8*60*60)
 
-type HappyHourEntitlement struct {
-	Qualified        bool  `json:"qualified"`         // 是否会员（有资格）
-	Member           bool  `json:"member"`            // 同 Qualified，兼容补丁字段
-	Unlimited        bool  `json:"unlimited"`         // 兼容字段，恒 false
-	ExpiresAt        int64 `json:"expires_at"`        // 会员到期时间，仅供展示
-	QuotaMillis      int64 `json:"quota_millis"`      // 当日额度上限：会员 3600000，普通 0
-	RemainingSeconds int64 `json:"remaining_seconds"` // 兼容展示用（剩余秒）
+// happyHourDailyMillis 把配置值解析成毫秒；非法值回退默认 60 分钟。
+func happyHourDailyMillis(raw string) int64 {
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n < HappyHourMinDailyMinutes || n > HappyHourMaxDailyMinutes {
+		return HappyHourDefaultDailyMillis
+	}
+	return n * 60 * 1000
 }
 
-// HappyHourEntitled 计算会员资格与当日额度。普通玩家额度为 0（无欢乐时光）。
+type HappyHourEntitlement struct {
+	Qualified bool `json:"qualified"`
+	// Unlimited 只表示永久会员类型；欢乐时光仍受每日额度限制。
+	Unlimited bool  `json:"unlimited"`
+	ExpiresAt int64 `json:"expires_at"`
+	// RemainingSeconds 是会员剩余秒数；永久会员为 0，由每日额度决定。
+	RemainingSeconds int64 `json:"remaining_seconds"`
+}
+
+// HappyHourEntitled 按会员类型和到期时间计算欢乐时光资格。
 func HappyHourEntitled(kind, expiresAt, now int64) HappyHourEntitlement {
-	member := kind == HappyHourUnlimited || (kind == HappyHourLimited && expiresAt > now)
-	if !member {
-		return HappyHourEntitlement{ExpiresAt: expiresAt}
+	if kind == HappyHourUnlimited {
+		return HappyHourEntitlement{Qualified: true, Unlimited: true}
 	}
-	return HappyHourEntitlement{
-		Qualified: true, Member: true, ExpiresAt: expiresAt,
-		QuotaMillis: HappyHourMemberMillis, RemainingSeconds: HappyHourMemberMillis / 1000,
+	if kind == HappyHourLimited && expiresAt > now {
+		return HappyHourEntitlement{Qualified: true, ExpiresAt: expiresAt, RemainingSeconds: expiresAt - now}
 	}
+	return HappyHourEntitlement{ExpiresAt: expiresAt}
 }
 
 type HappyHourStatus struct {
 	Enabled          bool    `json:"enabled"`
 	Qualified        bool    `json:"qualified"`
-	Member           bool    `json:"member"`
 	Unlimited        bool    `json:"unlimited"`
 	ExpiresAt        int64   `json:"expires_at"`
 	Started          bool    `json:"started"`
 	Active           bool    `json:"active"`
-	UsedMillis       int64   `json:"used_millis"`
-	QuotaMillis      int64   `json:"quota_millis"`
 	RemainingSeconds int64   `json:"remaining_seconds"`
 	XPBonus          float64 `json:"xp_bonus"`
 	BiteBonus        float64 `json:"bite_bonus"`
@@ -65,20 +87,18 @@ type HappyHourStatus struct {
 
 func happyHourDay(now time.Time) string { return now.In(happyHourZone).Format("2006-01-02") }
 
-func happyHourStatus(enabled bool, ent HappyHourEntitlement, started, active bool, used int64) HappyHourStatus {
+// happyHourStatus 把每日额度剩余与会员剩余取小后写入展示字段。
+func happyHourStatus(enabled bool, ent HappyHourEntitlement, started, active bool, used, daily int64) HappyHourStatus {
 	remaining := int64(0)
 	if ent.Qualified {
-		remaining = (ent.QuotaMillis - used) / 1000
-		if remaining < 0 {
-			remaining = 0
+		remaining = max(int64(0), daily-used)
+		if !ent.Unlimited && ent.RemainingSeconds*1000 < remaining {
+			remaining = max(int64(0), ent.RemainingSeconds*1000)
 		}
 	}
-	r := HappyHourStatus{
-		Enabled: enabled, Qualified: ent.Qualified, Member: ent.Member,
-		Unlimited: false, ExpiresAt: ent.ExpiresAt, Started: started,
-		Active: enabled && ent.Qualified && active,
-		UsedMillis: used, QuotaMillis: ent.QuotaMillis, RemainingSeconds: remaining,
-	}
+	r := HappyHourStatus{Enabled: enabled, Qualified: ent.Qualified, Unlimited: ent.Unlimited, ExpiresAt: ent.ExpiresAt,
+		Started: started, RemainingSeconds: (remaining + 999) / 1000}
+	r.Active = enabled && ent.Qualified && active && remaining > 0
 	if r.Active {
 		r.XPBonus, r.BiteBonus, r.ProficiencyBonus = .5, .1, .25
 	}
@@ -111,14 +131,16 @@ func (d *DB) happyHourEntitlement(ctx context.Context, uid, now int64) (HappyHou
 	return HappyHourEntitled(kind, expires, now), nil
 }
 
-// AdvanceHappyHour 会员每日额度：按 Asia/Shanghai 自然日重置，只在同一在线会话钓鱼时累计。
-func (d *DB) AdvanceHappyHour(ctx context.Context, uid int64, owner string, now time.Time, fishing, takeover bool, maxGap time.Duration) (HappyHourStatus, error) {
+// AdvanceHappyHour 维护当天欢乐时光：start 表示首次抛竿/挖饵/制作触发激活；
+// 激活后只要会话在线就按真实时间累计，离线、重登前的空档不补扣。
+// 每日额度按本地日重置，跨日后需要重新触发激活。
+func (d *DB) AdvanceHappyHour(ctx context.Context, uid int64, owner string, now time.Time, start, online, takeover bool, maxGap time.Duration) (HappyHourStatus, error) {
 	tx, err := d.SQL.BeginTx(ctx, nil)
 	if err != nil {
 		return HappyHourStatus{}, err
 	}
 	defer tx.Rollback()
-	// 写锁：多个连接不能同时消费同一账户的时长。
+	// 先取得写锁，多个连接不能同时消费同一账户的时长。
 	if _, err := tx.ExecContext(ctx, `UPDATE happy_hour_state SET active=active WHERE uid=?`, uid); err != nil {
 		return HappyHourStatus{}, err
 	}
@@ -126,6 +148,13 @@ func (d *DB) AdvanceHappyHour(ctx context.Context, uid int64, owner string, now 
 	var flag string
 	if err := tx.QueryRowContext(ctx, `SELECT value FROM tunables WHERE key='happy_hour_enabled'`).Scan(&flag); err == nil {
 		enabled = flag == "1"
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return HappyHourStatus{}, err
+	}
+	daily := HappyHourDefaultDailyMillis
+	var raw string
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM tunables WHERE key='happy_hour_daily_minutes'`).Scan(&raw); err == nil {
+		daily = happyHourDailyMillis(raw)
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return HappyHourStatus{}, err
 	}
@@ -143,31 +172,28 @@ func (d *DB) AdvanceHappyHour(ctx context.Context, uid int64, owner string, now 
 		return HappyHourStatus{}, err
 	}
 	millis, currentDay := now.UnixMilli(), happyHourDay(now)
-	// 另一在线会话仍活跃时，新会话不能顶掉它。
+	started := exists && day == currentDay
+	if !started {
+		// 新的一天从零开始；昨天的 active 不能跨天继续，也不能挡住新会话。
+		used, last, previousActive = 0, millis, false
+	}
+	// 另一个在线会话仍在活跃时，新会话不能顶掉它，避免两个客户端同时吃加成。
 	if exists && previousOwner != owner && (!takeover || previousActive && millis-last < max(30000, maxGap.Milliseconds())) {
-		return happyHourStatus(enabled, ent, true, false, used), nil
+		return happyHourStatus(enabled, ent, started, false, used, daily), nil
 	}
-	if !exists || day != currentDay {
-		used = 0
-		if exists && previousOwner == owner && previousActive {
-			local := now.In(happyHourZone)
-			midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, happyHourZone).UnixMilli()
-			last = max(last, midnight)
-		} else {
-			last = millis
-		}
-	}
-	if exists && previousOwner == owner && previousActive {
+	if started && exists && previousOwner == owner && previousActive {
 		elapsed := max(int64(0), millis-last)
 		if maxGap > 0 {
 			elapsed = min(elapsed, maxGap.Milliseconds())
 		}
-		used = min(ent.QuotaMillis, used+elapsed)
+		used = min(daily, used+elapsed)
 	}
-	// 只有会员（QuotaMillis>0）且额度未用尽才激活。
-	active := fishing && enabled && ent.Qualified && used < ent.QuotaMillis
-	if !exists && !active {
-		return happyHourStatus(enabled, ent, false, false, 0), nil
+	if start && enabled && ent.Qualified {
+		started = true
+	}
+	active := started && enabled && ent.Qualified && online && used < daily
+	if !exists && !started {
+		return happyHourStatus(enabled, ent, false, false, 0, daily), nil
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO happy_hour_state(uid,local_day,used_millis,last_tick,session_key,active)
 		VALUES(?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET local_day=excluded.local_day,
@@ -178,7 +204,7 @@ func (d *DB) AdvanceHappyHour(ctx context.Context, uid int64, owner string, now 
 	if err := tx.Commit(); err != nil {
 		return HappyHourStatus{}, err
 	}
-	return happyHourStatus(enabled, ent, true, active, used), nil
+	return happyHourStatus(enabled, ent, started, active, used, daily), nil
 }
 
 func (d *DB) GetHappyHourStatus(ctx context.Context, uid int64, now time.Time) (HappyHourStatus, error) {
@@ -187,6 +213,12 @@ func (d *DB) GetHappyHourStatus(ctx context.Context, uid int64, now time.Time) (
 		return HappyHourStatus{}, err
 	} else if found {
 		enabled = flag == "1"
+	}
+	daily := HappyHourDefaultDailyMillis
+	if raw, found, err := d.TunableGet(ctx, "happy_hour_daily_minutes"); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return HappyHourStatus{}, err
+	} else if found {
+		daily = happyHourDailyMillis(raw)
 	}
 	ent, err := d.happyHourEntitlement(ctx, uid, now.Unix())
 	if err != nil {
@@ -197,11 +229,18 @@ func (d *DB) GetHappyHourStatus(ctx context.Context, uid int64, now time.Time) (
 	var active bool
 	err = d.SQL.QueryRowContext(ctx, `SELECT local_day,used_millis,active,last_tick FROM happy_hour_state WHERE uid=?`, uid).
 		Scan(&day, &used, &active, &last)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && day != happyHourDay(now)) {
-		return happyHourStatus(enabled, ent, false, false, 0), nil
+	if errors.Is(err, sql.ErrNoRows) || err == nil && day != happyHourDay(now) {
+		return happyHourStatus(enabled, ent, false, false, 0, daily), nil
 	}
 	if err != nil {
 		return HappyHourStatus{}, err
 	}
-	return happyHourStatus(enabled, ent, true, active && now.UnixMilli()-last <= 30000, used), nil
+	return happyHourStatus(enabled, ent, true, active && now.UnixMilli()-last <= 30000, used, daily), nil
+}
+
+// ResetHappyHour 清掉玩家当天的激活状态与已用额度，回到当天首次登录、
+// 尚未抛竿/挖饵/制作之前的状态。
+func (d *DB) ResetHappyHour(ctx context.Context, uid int64) error {
+	_, err := d.SQL.ExecContext(ctx, `DELETE FROM happy_hour_state WHERE uid=?`, uid)
+	return err
 }

@@ -300,6 +300,12 @@ func (s *Server) tryBaitDig(ctx *Ctx) ([]byte, bool) {
 	if err := tx.Commit(); err != nil {
 		return s.replyBaitDigFailed(ctx, "挖饵事务提交失败: "+err.Error()), true
 	}
+	if ctx.Sess.startHappyHourForAction() {
+		ctx.AfterResponse(func() {
+			ctx.Sess.announceHappyHour()
+			ctx.Sess.Push2_1()
+		})
+	}
 
 	after := mastery
 	// 挖饵默认是固定收益；后台填了 1~100 的固定概率后，改为每次挖饵按该概率判定。

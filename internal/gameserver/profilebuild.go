@@ -292,12 +292,19 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 		// 普通玩家不进入此分支（Qualified=false → 状态 0，无欢乐时光）。
 		if !hh.Enabled || hh.RemainingSeconds <= 0 {
 			hhState = 4
+		} else if !hh.Started {
+			// 当天首次抛竿/挖饵/制作前：就绪（无倒计时）。
+			hhState = 1
 		} else {
 			hhMinutes = wNow + (hh.RemainingSeconds+59)/60*24
 			if hhMinutes > math.MaxUint32 {
 				hhMinutes = math.MaxUint32
 			}
 			hhState = 3
+			// 限时会员激活时 f2 下发会员到期时间；永久会员保留 pass745F2。
+			if !hh.Unlimited && hh.ExpiresAt > 0 {
+				hhEnd = uint64(proto.UnixToFiletime(hh.ExpiresAt))
+			}
 		}
 	}
 	// 307.f19 = 比赛报名预算（官服实包初始 5000=50 银币，本地 300 银币，报名按门票递减）。

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"rf4server/internal/proto"
 	"rf4server/internal/store"
 )
 
@@ -57,7 +58,6 @@ func TestHappyHourXPAddsToBaseAndReplaysOnce(t *testing.T) {
 	if err != nil || p.XP != want {
 		t.Fatalf("duplicate XP %+v %v", p, err)
 	}
-	// 吃口资格随原鱼保存，结算失败后重启仍沿用同一资格。
 	second := &RolledFish{FishGUID: newFishGUID(), Species: "perch", Grade: 2, WeightG: 642, HappyHour: true, HappyHourKnown: true}
 	st.mu.Lock()
 	st.Pending = second
@@ -134,32 +134,21 @@ func TestHappyHourProficiencyChanceAndPermanentCap(t *testing.T) {
 	}
 }
 
-func TestHappyHourValidFishingPendingAndCloseFence(t *testing.T) {
+func TestHappyHourStartsOnActionAndCloseFence(t *testing.T) {
 	s, db := newRigTestServer(t)
 	ctx := context.Background()
 	const uid = int64(1000001)
 	grantHappyHourTestProfile(t, db, uid)
-	rod := baitTestRod(t, s)
 	sess := registerHappyHourTestSession(t, s, 828)
-	st := s.fishingState(uid)
-	st.mu.Lock()
-	st.GearGuid = rod
-	st.CastActive, st.InWater, st.Resolved = true, true, false
-	st.mu.Unlock()
 	now := time.Now()
-	if r := sess.updateHappyHour(now, false); r.Active {
-		t.Fatal("empty rod started happy hour")
+	if r := sess.updateHappyHour(now, false); r.Started || r.Active {
+		t.Fatal("idle session activated happy hour")
 	}
-	st.mu.Lock()
-	st.Pending = &RolledFish{FishGUID: newFishGUID()}
-	st.Hooked = true
-	st.mu.Unlock()
-	if r := sess.updateHappyHour(now, false); !r.Active {
-		t.Fatal("pending fight after bait consumption lost qualification")
+	if r := sess.startHappyHour(now); !r.Started || !r.Active {
+		t.Fatal("first action did not activate happy hour")
 	}
-	// 会员每日 1 小时额度：10 秒后剩余 3590 秒（每日额度制，不再无限）。
-	if r := sess.updateHappyHour(now.Add(10*time.Second), false); r.RemainingSeconds != 3590 {
-		t.Fatalf("member quota remaining changed: %+v", r)
+	if r := sess.updateHappyHour(now.Add(10*time.Second), false); r.RemainingSeconds != store.HappyHourDefaultDailyMinutes*60-10 {
+		t.Fatalf("daily quota not consumed: %+v", r)
 	}
 	var wg sync.WaitGroup
 	for range 12 {
@@ -190,6 +179,7 @@ func TestHappyHourBiteQualificationPersistsBeforeFailedPush(t *testing.T) {
 	st.CastTs = time.Now().Add(-time.Minute)
 	st.Armed = fish
 	st.mu.Unlock()
+	sess.startHappyHour(time.Now())
 	s.onBiteTimer(sess.Userid)
 	st.mu.Lock()
 	if st.Pending != fish || !fish.HappyHour || !fish.HappyHourKnown {
@@ -206,10 +196,6 @@ func TestHappyHourBiteQualificationPersistsBeforeFailedPush(t *testing.T) {
 	}
 }
 
-// TestProfile307HappyHourState 锁定 307.f24 的状态映射：状态 3 只在
-// "总开关开启 + 有资格 + 限时会员" 时下发；永久会员用 1（就绪，无倒计时），
-// 因为客户端状态机只有 0~4，且状态 3 文案必然是"{n} 分钟剩余"或"剩余不到
-// 一分钟"，不存在"不限时长"表示。
 func TestProfile307HappyHourState(t *testing.T) {
 	db := connectTestDB(t)
 	srv := NewServerForGearTest(t, db)
@@ -221,6 +207,18 @@ func TestProfile307HappyHourState(t *testing.T) {
 	setMembership := func(kind, exp int64) {
 		t.Helper()
 		if _, err := db.SQL.Exec(`UPDATE profile SET membership=?,membership_exp=? WHERE uid=?`, kind, exp, uid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clear := func() {
+		t.Helper()
+		if _, err := db.SQL.Exec(`DELETE FROM happy_hour_state WHERE uid=?`, uid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func() {
+		t.Helper()
+		if _, err := db.AdvanceHappyHour(ctx, uid, "test", time.Now(), true, true, true, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -239,29 +237,82 @@ func TestProfile307HappyHourState(t *testing.T) {
 		t.Fatalf("非会员 f24=%d/%d/%d", state, minutes, end)
 	}
 
-	// 会员每日 1 小时：状态 3 + 60 游戏分钟倒计时（非会员才是状态 0）。
+	clear()
 	setMembership(store.HappyHourUnlimited, 0)
+	if state, minutes, end := build(0); state != 1 || minutes != 0 || end != pass745F2 {
+		t.Fatalf("永久会员就绪 f24=%d/%d/%d", state, minutes, end)
+	}
+	start()
 	if state, minutes, end := build(0); state != 3 || minutes != 60*24 || end != pass745F2 {
-		t.Fatalf("永久会员 f24=%d/%d/%d", state, minutes, end)
+		t.Fatalf("永久会员激活 f24=%d/%d/%d", state, minutes, end)
 	}
 
-	exp := time.Now().Unix() + 3600
+	clear()
+	exp := time.Now().Unix() + 7200
 	setMembership(store.HappyHourLimited, exp)
 	const wNow = 1000
+	if state, minutes, end := build(wNow); state != 1 || minutes != 0 || end != pass745F2 {
+		t.Fatalf("限时会员就绪 f24=%d/%d/%d", state, minutes, end)
+	}
+	start()
 	state, minutes, end := build(wNow)
 	if state != 3 || minutes != wNow+60*24 {
-		t.Fatalf("限时会员 f24=%d/%d/%d", state, minutes, end)
+		t.Fatalf("限时会员激活 f24=%d/%d/%d", state, minutes, end)
 	}
-	// 每日额度制不再在 f2 下发会员到期时间（保持固定 pass745F2）。
-	if end != pass745F2 {
-		t.Fatalf("限时会员 f2=%d 期望 %d", end, pass745F2)
+	if end != uint64(proto.UnixToFiletime(exp)) {
+		t.Fatalf("限时会员 f2=%d 期望 %d", end, proto.UnixToFiletime(exp))
 	}
 
+	clear()
 	if err := db.TunableSet(ctx, "happy_hour_enabled", "0", "test"); err != nil {
 		t.Fatal(err)
 	}
 	setMembership(store.HappyHourUnlimited, 0)
 	if state, minutes, end := build(0); state != 4 || minutes != 0 || end != pass745F2 {
 		t.Fatalf("总开关关闭 f24=%d/%d/%d", state, minutes, end)
+	}
+}
+
+func TestProfile307HappyHourStateDailyExhausted(t *testing.T) {
+	db := connectTestDB(t)
+	srv := NewServerForGearTest(t, db)
+	ctx := context.Background()
+	const uid = int64(1000001)
+	if _, err := db.EnsureProfile(ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.Exec(`UPDATE profile SET membership=?,membership_exp=0 WHERE uid=?`, store.HappyHourUnlimited, uid); err != nil {
+		t.Fatal(err)
+	}
+	local := time.Now().In(time.FixedZone("Asia/Shanghai", 8*60*60))
+	if _, err := db.SQL.Exec(`INSERT INTO happy_hour_state(uid,local_day,used_millis,last_tick,session_key,active)
+		VALUES(?,?,3600000,0,'',0)`, uid, local.Format("2006-01-02")); err != nil {
+		t.Fatal(err)
+	}
+	p, err := srv.BuildProfile307W(ctx, uid, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f24 := p.Fields[24].Val
+	if state, minutes, end := u32Of(f24.Field(0).Num), u32Of(f24.Field(1).Num), u64Of(f24.Field(2).Num); state != 4 || minutes != 0 || end != pass745F2 {
+		t.Fatalf("额度用完 f24=%d/%d/%d", state, minutes, end)
+	}
+}
+
+func TestResetHappyHourAdminCommand(t *testing.T) {
+	s, db := newRigTestServer(t)
+	const uid = int64(1000001)
+	grantHappyHourTestProfile(t, db, uid)
+	sess := registerHappyHourTestSession(t, s, 830)
+	if r := sess.startHappyHour(time.Now()); !r.Started || !r.Active {
+		t.Fatalf("activation setup %+v", r)
+	}
+	s.execAdminCmd(&AdminCommand{Op: "reset_happy_hour", UID: uid})
+	if r := sess.currentHappyHour(); r.Started || r.Active {
+		t.Fatalf("reset command did not return to ready %+v", r)
+	}
+	var n int
+	if err := db.SQL.QueryRow(`SELECT COUNT(*) FROM happy_hour_state WHERE uid=?`, uid).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("reset command left state rows=%d err=%v", n, err)
 	}
 }

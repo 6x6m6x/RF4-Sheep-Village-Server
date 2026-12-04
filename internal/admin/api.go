@@ -109,6 +109,7 @@ func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server 
 	mux.HandleFunc("POST /api/players/skills/update", auth(s.handlePlayerSkillUpdate))
 	mux.HandleFunc("POST /api/players/skills/points", auth(s.handlePlayerSkillPoints))
 	mux.HandleFunc("POST /api/players/kick", auth(s.handleKick))
+	mux.HandleFunc("POST /api/players/happy-hour/reset", auth(s.handleHappyHourReset))
 	mux.HandleFunc("POST /api/players/ban", auth(s.handleBan))
 	mux.HandleFunc("POST /api/players/achievements/complete", auth(s.handleCompleteAllAchievements))
 	mux.HandleFunc("POST /api/players/qualifications/complete", auth(s.handleCompleteAllQualifications))
@@ -563,6 +564,14 @@ func (s *Server) handleTunableSet(w http.ResponseWriter, r *http.Request) {
 	if boolTunableKeys[req.Key] && req.Value != "0" && req.Value != "1" {
 		httpError(w, 400, "开关只能为 0 或 1")
 		return
+	}
+	if req.Key == "happy_hour_daily_minutes" {
+		v, err := strconv.Atoi(strings.TrimSpace(req.Value))
+		if err != nil || v < int(store.HappyHourMinDailyMinutes) || v > int(store.HappyHourMaxDailyMinutes) {
+			httpError(w, 400, fmt.Sprintf("欢乐时光每日时长必须是 %d ~ %d 分钟的整数",
+				store.HappyHourMinDailyMinutes, store.HappyHourMaxDailyMinutes))
+			return
+		}
 	}
 	if req.Key == "hook_spawn_match_strength" {
 		v, err := strconv.ParseFloat(req.Value, 64)
@@ -1232,6 +1241,33 @@ func (s *Server) handleKick(w http.ResponseWriter, r *http.Request) {
 	aw := adminWrite{admin: adminOf(r)}
 	aw.push(mustJSON(map[string]any{"op": "kick", "uid": req.UID}))
 	aw.audit("kick", strconv.FormatInt(req.UID, 10), "")
+	if !s.commitAdmin(r.Context(), w, aw) {
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// handleHappyHourReset 把玩家恢复到当天首次登录、尚未激活欢乐时光的状态。
+func (s *Server) handleHappyHourReset(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		UID int64 `json:"uid"`
+	}
+	if err := readJSON(r, &req); err != nil || req.UID <= 0 {
+		httpError(w, 400, "参数错误")
+		return
+	}
+	if _, err := s.db.GetProfile(r.Context(), req.UID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			httpError(w, http.StatusNotFound, "玩家不存在")
+			return
+		}
+		s.log.l.Error("读取玩家档案失败", "uid", req.UID, "err", err)
+		httpError(w, http.StatusInternalServerError, "读取玩家档案失败")
+		return
+	}
+	aw := adminWrite{admin: adminOf(r)}
+	aw.push(mustJSON(map[string]any{"op": "reset_happy_hour", "uid": req.UID}))
+	aw.audit("happy_hour_reset", strconv.FormatInt(req.UID, 10), "恢复为当天未激活")
 	if !s.commitAdmin(r.Context(), w, aw) {
 		return
 	}

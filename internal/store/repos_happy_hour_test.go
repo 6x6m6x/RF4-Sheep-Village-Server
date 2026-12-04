@@ -19,7 +19,7 @@ func grantTestHappyHour(t *testing.T, db *DB, uid int64) {
 	}
 }
 
-func TestHappyHourFollowsPermanentMembership(t *testing.T) {
+func TestHappyHourPermanentMemberActivatesAndHasDailyCap(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "happy.db")
 	db, err := Open(path)
 	if err != nil {
@@ -31,26 +31,28 @@ func TestHappyHourFollowsPermanentMembership(t *testing.T) {
 	ctx := context.Background()
 	grantTestHappyHour(t, db, 101)
 	now := time.Date(2026, 11, 4, 12, 0, 0, 0, happyHourZone)
-	advance := func(owner string, at time.Time, fishing, takeover bool) HappyHourStatus {
+	advance := func(owner string, at time.Time, start, online bool) HappyHourStatus {
 		t.Helper()
-		r, err := db.AdvanceHappyHour(ctx, 101, owner, at, fishing, takeover, 0)
+		r, err := db.AdvanceHappyHour(ctx, 101, owner, at, start, online, online, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r
 	}
-	if r := advance("a", now, false, true); r.Started || r.Active || !r.Qualified || r.Unlimited || r.RemainingSeconds != 3600 {
+	if r := advance("a", now, false, true); r.Started || r.Active || !r.Qualified || !r.Unlimited || r.RemainingSeconds != HappyHourDefaultDailyMinutes*60 {
 		t.Fatalf("idle %+v", r)
 	}
-	if r := advance("a", now, true, true); !r.Active || r.XPBonus != .5 || r.BiteBonus != .1 || r.ProficiencyBonus != .25 {
+	if r := advance("a", now, true, true); !r.Started || !r.Active || r.RemainingSeconds != HappyHourDefaultDailyMinutes*60 || r.XPBonus != .5 || r.BiteBonus != .1 || r.ProficiencyBonus != .25 {
 		t.Fatalf("start %+v", r)
 	}
-	if r := advance("a", now.Add(20*time.Second), false, false); r.Active {
-		t.Fatalf("pause %+v", r)
+	if r := advance("a", now.Add(20*time.Minute), false, true); !r.Active || r.RemainingSeconds != 40*60 {
+		t.Fatalf("20 minutes used %+v", r)
 	}
-	// 前一个会话已暂停时，另一个会话可以接手；不会消耗任何每日额度。
-	if r := advance("b", now.Add(time.Hour), true, true); !r.Active {
-		t.Fatalf("idle session blocked takeover %+v", r)
+	if r := advance("a", now.Add(60*time.Minute), false, true); r.Active || r.RemainingSeconds != 0 {
+		t.Fatalf("daily cap not enforced %+v", r)
+	}
+	if r := advance("a", now.Add(61*time.Minute), false, true); r.Active || r.RemainingSeconds != 0 {
+		t.Fatalf("exhausted quota revived %+v", r)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -63,12 +65,11 @@ func TestHappyHourFollowsPermanentMembership(t *testing.T) {
 	if err := db.Migrate(); err != nil {
 		t.Fatal(err)
 	}
-	if r := advance("c", now.Add(2*time.Hour), true, true); !r.Active || r.RemainingSeconds != 3580 {
-		t.Fatalf("restart consumed time %+v", r)
+	if r := advance("c", now.Add(24*time.Hour), false, true); r.Started || r.Active || r.RemainingSeconds != HappyHourDefaultDailyMinutes*60 {
+		t.Fatalf("new day should be ready %+v", r)
 	}
-	// 连续在线一整天也不会用完（会员无每日时长限制）。
-	if r := advance("c", now.Add(24*time.Hour), true, true); r.Active || r.RemainingSeconds != 0 {
-		t.Fatalf("daily cap still enforced %+v", r)
+	if r := advance("c", now.Add(24*time.Hour), true, true); !r.Started || !r.Active || r.RemainingSeconds != HappyHourDefaultDailyMinutes*60 {
+		t.Fatalf("daily quota did not reset %+v", r)
 	}
 }
 
@@ -86,16 +87,16 @@ func TestHappyHourConcurrentSessionCannotStealActiveSession(t *testing.T) {
 	if _, err := db.SQL.Exec(`INSERT INTO profile(uid,name,membership,membership_exp) VALUES(10,'player',1,?)`, expires); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.AdvanceHappyHour(ctx, 10, "first", now, true, true, 30*time.Second); err != nil {
+	if _, err := db.AdvanceHappyHour(ctx, 10, "first", now, true, true, true, 30*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	other, err := db.AdvanceHappyHour(ctx, 10, "second", now.Add(5*time.Second), true, true, 30*time.Second)
+	other, err := db.AdvanceHappyHour(ctx, 10, "second", now.Add(5*time.Second), true, true, true, 30*time.Second)
 	if err != nil || other.Active {
 		t.Fatalf("second session stole active time %+v %v", other, err)
 	}
-	first, err := db.AdvanceHappyHour(ctx, 10, "first", now.Add(10*time.Second), true, true, 30*time.Second)
-	if err != nil || !first.Active || first.RemainingSeconds != 3590 {
-		t.Fatalf("clock stopped following membership %+v %v", first, err)
+	first, err := db.AdvanceHappyHour(ctx, 10, "first", now.Add(10*time.Second), false, true, true, 30*time.Second)
+	if err != nil || !first.Active || first.RemainingSeconds != HappyHourDefaultDailyMinutes*60-10 {
+		t.Fatalf("daily quota clock stopped %+v %v", first, err)
 	}
 }
 
@@ -110,26 +111,26 @@ func TestHappyHourSwitchPausesBonusWithoutTouchingMembership(t *testing.T) {
 	}
 	ctx := context.Background()
 	grantTestHappyHour(t, db, 1)
-	now := time.Date(2026, 11, 4, 23, 59, 50, 0, happyHourZone)
-	if _, err := db.AdvanceHappyHour(ctx, 1, "a", now, true, true, 0); err != nil {
+	now := time.Date(2026, 11, 4, 12, 0, 0, 0, happyHourZone)
+	if _, err := db.AdvanceHappyHour(ctx, 1, "a", now, true, true, true, 0); err != nil {
 		t.Fatal(err)
 	}
-	r, err := db.AdvanceHappyHour(ctx, 1, "a", now.Add(20*time.Second), true, true, 0)
-	if err != nil || !r.Active {
+	r, err := db.AdvanceHappyHour(ctx, 1, "a", now.Add(20*time.Second), false, true, true, 0)
+	if err != nil || !r.Active || r.RemainingSeconds != HappyHourDefaultDailyMinutes*60-20 {
 		t.Fatalf("member not active %+v %v", r, err)
 	}
 	if err := db.TunableSet(ctx, "happy_hour_enabled", "0", "test"); err != nil {
 		t.Fatal(err)
 	}
-	r, err = db.AdvanceHappyHour(ctx, 1, "a", now.Add(30*time.Second), true, true, 0)
-	if err != nil || r.Active || r.Enabled || !r.Qualified || r.RemainingSeconds != 3580 {
+	r, err = db.AdvanceHappyHour(ctx, 1, "a", now.Add(30*time.Second), false, true, true, 0)
+	if err != nil || r.Active || r.Enabled || !r.Qualified || r.RemainingSeconds != HappyHourDefaultDailyMinutes*60-30 {
 		t.Fatalf("disabled %+v %v", r, err)
 	}
 	if err := db.TunableSet(ctx, "happy_hour_enabled", "1", "test"); err != nil {
 		t.Fatal(err)
 	}
-	r, err = db.AdvanceHappyHour(ctx, 1, "b", now.Add(2*time.Hour), true, true, 0)
-	if err != nil || !r.Active {
+	r, err = db.AdvanceHappyHour(ctx, 1, "a", now.Add(40*time.Second), false, true, true, 0)
+	if err != nil || !r.Active || r.RemainingSeconds != HappyHourDefaultDailyMinutes*60-30 {
 		t.Fatalf("resumed %+v %v", r, err)
 	}
 }
@@ -145,27 +146,25 @@ func TestHappyHourRequiresValidMembership(t *testing.T) {
 	}
 	ctx := context.Background()
 	now := time.Date(2026, 11, 8, 12, 0, 0, 0, happyHourZone)
-	if r, err := db.AdvanceHappyHour(ctx, 55, "a", now, true, true, 0); err != nil || r.Qualified || r.Active {
+	if r, err := db.AdvanceHappyHour(ctx, 55, "a", now, true, true, true, 0); err != nil || r.Qualified || r.Active {
 		t.Fatalf("非会员仍然生效 %+v %v", r, err)
 	}
 	expires := now.AddDate(0, 0, 30).Unix()
 	if _, err := db.SQL.Exec(`INSERT INTO profile(uid,name,membership,membership_exp) VALUES(55,'p',1,?)`, expires); err != nil {
 		t.Fatal(err)
 	}
-	r, err := db.AdvanceHappyHour(ctx, 55, "a", now, true, true, 0)
-	// 限时会员：固定每日 1 小时额度（不再跟随会员到期时间）。
-	if err != nil || !r.Qualified || r.Unlimited || !r.Active || r.RemainingSeconds != 3600 {
+	r, err := db.AdvanceHappyHour(ctx, 55, "a", now, true, true, true, 0)
+	if err != nil || !r.Qualified || r.Unlimited || !r.Active || r.RemainingSeconds != HappyHourDefaultDailyMinutes*60 {
 		t.Fatalf("限时会员未生效 %+v %v", r, err)
 	}
-	if r, err := db.AdvanceHappyHour(ctx, 55, "a", now.AddDate(0, 0, 31), true, true, 0); err != nil || r.Qualified || r.Active {
+	if r, err := db.AdvanceHappyHour(ctx, 55, "a", now.AddDate(0, 0, 31), true, true, true, 0); err != nil || r.Qualified || r.Active {
 		t.Fatalf("会员过期仍然生效 %+v %v", r, err)
 	}
 	if err := db.SetMembership(ctx, 55, HappyHourUnlimited, 0, "test", now.Unix()); err != nil {
 		t.Fatal(err)
 	}
 	r, err = db.GetHappyHourStatus(ctx, 55, now)
-	// 永久会员：每日 1 小时额度，不再无限。
-	if err != nil || !r.Qualified || r.Unlimited || r.RemainingSeconds != 3600 {
+	if err != nil || !r.Qualified || !r.Unlimited || r.RemainingSeconds != HappyHourDefaultDailyMinutes*60 {
 		t.Fatalf("永久会员未同步欢乐时光 %+v %v", r, err)
 	}
 }
@@ -179,7 +178,7 @@ func TestHappyHourMigrationPreservesOldProfile(t *testing.T) {
 	if err := db.Migrate(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SQL.Exec(`DROP TABLE happy_hour_state; DELETE FROM schema_migrations WHERE version=32;
+	if _, err := db.SQL.Exec(`DROP TABLE happy_hour_state; DELETE FROM schema_migrations WHERE version IN (32,100);
 		INSERT INTO profile(uid,name,level,xp,gold) VALUES(7,'旧角色',25,123456,456789)`); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +215,7 @@ func TestHappyHourConcurrentOwnersShareOneActiveSession(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			r, err := db.AdvanceHappyHour(context.Background(), 18, fmt.Sprintf("owner-%d", i), now, true, true, 30*time.Second)
+			r, err := db.AdvanceHappyHour(context.Background(), 18, fmt.Sprintf("owner-%d", i), now, true, true, true, 30*time.Second)
 			if err != nil {
 				failures <- err
 			} else if r.Active {
@@ -247,7 +246,7 @@ func TestHappyHourMigrationFailureRollsBackAndRetries(t *testing.T) {
 	if err := db.Migrate(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SQL.Exec(`DROP TABLE happy_hour_state;DELETE FROM schema_migrations WHERE version=32;DELETE FROM tunables WHERE key='happy_hour_enabled';
+	if _, err := db.SQL.Exec(`DROP TABLE happy_hour_state;DELETE FROM schema_migrations WHERE version IN (32,100);DELETE FROM tunables WHERE key='happy_hour_enabled';
  INSERT INTO profile(uid,name,level,xp,gold) VALUES(22,'preserved',25,123456,7890);
  CREATE TRIGGER fail_happy_migration BEFORE INSERT ON tunables WHEN NEW.key='happy_hour_enabled' BEGIN SELECT RAISE(ABORT,'test failure');END;`); err != nil {
 		t.Fatal(err)
@@ -268,4 +267,119 @@ func TestHappyHourMigrationFailureRollsBackAndRetries(t *testing.T) {
 	}
 	assertCount(t, db, `SELECT COUNT(*) FROM schema_migrations WHERE version=32`, 1)
 	assertCount(t, db, `SELECT COUNT(*) FROM tunables WHERE key='happy_hour_enabled' AND value='1'`, 1)
+}
+
+func TestHappyHourDailyMinutesConfigurable(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "configured.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	grantTestHappyHour(t, db, 202)
+	if err := db.TunableSet(ctx, "happy_hour_daily_minutes", "2", "test"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 4, 12, 0, 0, 0, happyHourZone)
+	advance := func(at time.Time) HappyHourStatus {
+		t.Helper()
+		r, err := db.AdvanceHappyHour(ctx, 202, "a", at, true, true, true, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := advance(now); !r.Active || r.RemainingSeconds != 2*60 {
+		t.Fatalf("configured start %+v", r)
+	}
+	if r := advance(now.Add(time.Minute)); !r.Active || r.RemainingSeconds != 60 {
+		t.Fatalf("configured minute %+v", r)
+	}
+	if r := advance(now.Add(2 * time.Minute)); r.Active || r.RemainingSeconds != 0 {
+		t.Fatalf("configured cap %+v", r)
+	}
+	if err := db.TunableSet(ctx, "happy_hour_daily_minutes", "120", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if r := advance(now.Add(2 * time.Minute)); !r.Active || r.RemainingSeconds != 118*60 {
+		t.Fatalf("raised quota %+v", r)
+	}
+}
+
+func TestHappyHourDailyMinutesMigrationRelaxesCap(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "cap-migration.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.Exec(`
+		DROP TABLE happy_hour_state;
+		CREATE TABLE happy_hour_state(
+			uid INTEGER PRIMARY KEY,
+			local_day TEXT NOT NULL,
+			used_millis INTEGER NOT NULL DEFAULT 0 CHECK(used_millis BETWEEN 0 AND 3600000),
+			last_tick INTEGER NOT NULL,
+			session_key TEXT NOT NULL DEFAULT '',
+			active INTEGER NOT NULL DEFAULT 0 CHECK(active IN (0,1))
+		);
+		INSERT INTO happy_hour_state(uid,local_day,used_millis,last_tick,session_key,active)
+			VALUES(9,'2026-12-04',3600000,1,'old',1);
+		DELETE FROM schema_migrations WHERE version=100;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	var used int64
+	if err := db.SQL.QueryRow(`SELECT used_millis FROM happy_hour_state WHERE uid=9`).Scan(&used); err != nil || used != 3600000 {
+		t.Fatalf("legacy used_millis lost: %d %v", used, err)
+	}
+	if _, err := db.SQL.Exec(`UPDATE happy_hour_state SET used_millis=86400000 WHERE uid=9`); err != nil {
+		t.Fatalf("used_millis CHECK not relaxed: %v", err)
+	}
+	if v, found, err := db.TunableGet(context.Background(), "happy_hour_daily_minutes"); err != nil || !found || v != "60" {
+		t.Fatalf("default tunable missing: %q %v %v", v, found, err)
+	}
+}
+
+func TestHappyHourResetReturnsToNotStarted(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "reset.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	grantTestHappyHour(t, db, 303)
+	now := time.Date(2026, 11, 4, 12, 0, 0, 0, happyHourZone)
+	advance := func(at time.Time, start bool) HappyHourStatus {
+		t.Helper()
+		r, err := db.AdvanceHappyHour(ctx, 303, "a", at, start, true, true, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	advance(now, true)
+	if r := advance(now.Add(20*time.Minute), false); !r.Started || r.RemainingSeconds != 40*60 {
+		t.Fatalf("activation setup %+v", r)
+	}
+	if err := db.ResetHappyHour(ctx, 303); err != nil {
+		t.Fatal(err)
+	}
+	r, err := db.GetHappyHourStatus(ctx, 303, now.Add(20*time.Minute))
+	if err != nil || r.Started || r.Active || r.RemainingSeconds != HappyHourDefaultDailyMinutes*60 {
+		t.Fatalf("reset did not return to ready %+v %v", r, err)
+	}
+	if r := advance(now.Add(21*time.Minute), false); r.Started || r.Active {
+		t.Fatalf("idle tick reactivated after reset %+v", r)
+	}
 }

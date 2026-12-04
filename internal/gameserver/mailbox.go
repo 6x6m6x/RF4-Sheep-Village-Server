@@ -950,6 +950,19 @@ func (s *Server) execAdminCmd(cmd *AdminCommand) {
 			sess.Close("admin_kick")
 			s.log.Info("管理指令：踢下线", "uid", cmd.UID)
 		}
+	case "reset_happy_hour":
+		sessions := s.sessionsForUID(cmd.UID)
+		if len(sessions) == 0 {
+			if err := s.DB.ResetHappyHour(ctx, cmd.UID); err != nil {
+				s.log.Warn("管理指令：重置欢乐时光失败", "uid", cmd.UID, "err", err)
+				break
+			}
+		} else {
+			for _, sess := range sessions {
+				sess.resetHappyHour()
+			}
+		}
+		s.log.Info("管理指令：重置欢乐时光", "uid", cmd.UID, "sessions", len(sessions))
 	case "delete_profile":
 		// 必须先关会话：Close 会回写欢乐时光、酒兴、钓鱼游等玩家行，
 		// 反过来做会把刚删掉的数据重新写回来。

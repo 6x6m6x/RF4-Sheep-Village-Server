@@ -1156,6 +1156,12 @@ func hCraft(ctx *Ctx) ([]byte, bool) {
 	if err := tx.Commit(); err != nil {
 		return fail("事务提交失败", "err", err)
 	}
+	if ctx.Sess.startHappyHourForAction() {
+		ctx.AfterResponse(func() {
+			ctx.Sess.announceHappyHour()
+			ctx.Sess.Push2_1()
+		})
+	}
 	skillCat := craftSkillCatForRecipe(recipe.RecipeID)
 	masteryGain := srv.awardCraftProficiency(cctx, uid, skillCat, times)
 	ctx.Log.Info("9/1 制作入库", "output", outputID, "qty", times,

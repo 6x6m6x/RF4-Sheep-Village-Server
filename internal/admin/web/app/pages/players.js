@@ -163,8 +163,14 @@ function profile(p, reload, setDirty) {
   const expWrap = h('div', { class: 'row', hidden: String(p.membership) !== '1' }, h('span', { class: 'muted small', text: '到期时间' }), expInput);
   const seg = segmented([['0', '普通'], ['1', '限时会员'], ['2', '永久会员']], String(p.membership || 0), (v) => { memberField.input.value = v; expWrap.hidden = v !== '1'; form.refresh(); });
   const hh = p.happy_hour || {};
-  const hhText = hh.enabled === false ? '欢乐时光已在「玩法规则」里关闭。' : !hh.qualified ? '普通玩家没有欢乐时光；会员每日在线钓鱼累计 1 小时可享（经验+50%/鱼口+10%/熟练度+25%）。'
-    : `会员欢乐时光有效，今日剩余约 ${Math.ceil((hh.remaining_seconds || 0) / 60)} 分钟（每日 1 小时）。`;
+  const hhText = hh.enabled === false ? '欢乐时光已在「玩法规则」里关闭。' : !hh.qualified ? '普通玩家没有欢乐时光；会员当天首次抛竿/挖饵/制作后激活（经验+50%/鱼口+10%/熟练度+25%）。'
+    : hh.started === false ? '欢乐时光就绪：当天首次抛竿/挖饵/制作后激活。'
+    : `欢乐时光进行中，今日剩余约 ${Math.ceil((hh.remaining_seconds || 0) / 60)} 分钟。`;
+  const hhReset = btn('重置', async () => {
+    if (!(await confirmDialog({ title: `重置「${p.name}」的欢乐时光？`, desc: '恢复到今天首次登录、尚未激活的状态，今天的已用时长会清零。', confirm: '重置', danger: true }))) return;
+    try { await post('/api/players/happy-hour/reset', { uid: p.uid }); toast('已重置，约 2 秒后生效'); setTimeout(reload, 2300); }
+    catch (e) { toast(errText(e), 'bad'); }
+  }, 'ghost sm');
   // IP 绑定：与 gateway 共用映射，独立于档案保存。
   const ipBody = h('tbody');
   const newIp = h('input', { class: 'input', placeholder: '例如 192.168.1.9', style: { width: '180px' } });
@@ -363,7 +369,7 @@ function profile(p, reload, setDirty) {
       form.row({ key: 'bank', label: '银行存款', kind: 'float', min: 0 }, cents(p.bank))),
     h('div', {},
       h('h3', { class: 'small', style: { color: 'var(--muted)', margin: '8px 0 10px' }, text: '会员' }),
-      h('div', { class: 'stack' }, h('div', { class: 'row' }, seg, expWrap), h('div', { class: 'muted small', text: hhText }))), ipSection, saySection, progressSection, trophySection, cardSection, dangerBlock);
+      h('div', { class: 'stack' }, h('div', { class: 'row' }, seg, expWrap), h('div', { class: 'row', style: { gap: '8px' } }, h('span', { class: 'muted small', text: hhText }), hhReset))), ipSection, saySection, progressSection, trophySection, cardSection, dangerBlock);
 }
 
 // ---------- 背包 ----------

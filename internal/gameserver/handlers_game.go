@@ -1115,6 +1115,12 @@ func hCast(ctx *Ctx) ([]byte, bool) {
 			return nil, true
 		}
 	}
+	if ctx.Sess.startHappyHourForAction() {
+		ctx.AfterResponse(func() {
+			ctx.Sess.announceHappyHour()
+			ctx.Sess.Push2_1()
+		})
+	}
 	// 抛投已受理（含够不到水面的空杆）：扣本次抛投精力，动作写入总是落库。
 	srv.spendEnergy(ctx.Sess.pushCtx(), ctx.Sess.Userid, srv.conditionParams().CastEnergyCost)
 

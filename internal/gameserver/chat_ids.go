@@ -88,6 +88,7 @@ const (
 	msgFrictionWorn            i18n.MessageID = "chat.damage.friction_worn"
 	msgMultiHookKept           i18n.MessageID = "chat.fish.multi_hook_kept"
 	msgLevelGift               i18n.MessageID = "chat.reward.level_gift"
+	msgHappyHourStarted        i18n.MessageID = "chat.happy_hour.started"
 	msgRewardReceived          i18n.MessageID = "chat.reward.received"
 	msgWaterwayComplete        i18n.MessageID = "chat.reward.waterway_complete"
 	msgLootCaught              i18n.MessageID = "chat.loot.caught"
