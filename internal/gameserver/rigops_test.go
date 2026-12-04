@@ -337,6 +337,90 @@ func TestRigSetTypeStaleCorrection(t *testing.T) {
 	}
 }
 
+func TestBottomMarkerRigMountsMarkerFloat(t *testing.T) {
+	srv, db := newRigTestServer(t)
+	ctx := context.Background()
+	const uid = int64(1000001)
+
+	rod, err := srv.CreateItem(ctx, uid, "mark_10168_4LB", "backpack", 1)
+	if err != nil {
+		t.Fatalf("造测竿失败: %v", err)
+	}
+	marker, err := srv.CreateItem(ctx, uid, "m_float_25181", "backpack", 1)
+	if err != nil {
+		t.Fatalf("造测漂失败: %v", err)
+	}
+	if !srv.rigSetType(ctx, uid, rod.GUID, 23) {
+		t.Fatal("选择测竿钓组失败")
+	}
+
+	sess := newProbeSess(srv)
+	mountGearForTest(t, srv, sess, rod.GUID, marker.GUID)
+
+	if got := rigSlotGUIDs(t, srv, rod.GUID)[catFloat]; got != marker.GUID {
+		t.Fatalf("测漂投影 guid=%q，期望 %q", got, marker.GUID)
+	}
+	rodRow := mustItem(t, db, rod.GUID)
+	if got := rigCompsOf(rigStoredF5(t, rodRow))[catFloat]; got.GUID != marker.GUID || got.Extra != 125 {
+		t.Fatalf("测竿 f5 测漂组件=%+v，期望 guid=%q extra=125", got, marker.GUID)
+	}
+	tree, err := srv.ItemToTree(ctx, rodRow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rigCompsOf(tree.Field(5).Val)[catFloat]; got.GUID != marker.GUID {
+		t.Fatalf("下发给客户端的测竿 f5 缺少测漂，实得 %+v", got)
+	}
+	if got := rigCompsOf(srv.defaultRig153(ctx, rodRow))[catFloat]; got.GUID != marker.GUID {
+		t.Fatalf("按派生索引重建测竿 f5 时缺少测漂，实得 %+v", got)
+	}
+}
+
+func TestBobberSubtypeMatchesRigFamily(t *testing.T) {
+	srv, db := newRigTestServer(t)
+	ctx := context.Background()
+	const uid = int64(1000001)
+
+	markerRod, err := srv.CreateItem(ctx, uid, "mark_10168_4LB", "backpack", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	floatRod, err := srv.CreateItem(ctx, uid, "tele_10180_4", "backpack", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker, err := srv.CreateItem(ctx, uid, "m_float_25181", "backpack", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary, err := srv.CreateItem(ctx, uid, "bob_25001", "backpack", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !srv.rigSetType(ctx, uid, markerRod.GUID, rigTypeBottomMarker) {
+		t.Fatal("选择测竿钓组失败")
+	}
+	if res := srv.rigSetComponent(ctx, uid, markerRod.GUID, catFloat, ordinary.GUID, 125,
+		rigSetOpts{ParentType: familyRod, EnforceCategory: true}); !res.Rejected {
+		t.Fatal("测竿钓组不应接受普通浮漂")
+	}
+	if !srv.rigSetType(ctx, uid, floatRod.GUID, 1) {
+		t.Fatal("选择普通浮钓组失败")
+	}
+	if res := srv.rigSetComponent(ctx, uid, floatRod.GUID, catFloat, marker.GUID, 125,
+		rigSetOpts{ParentType: familyRod, EnforceCategory: true}); !res.Rejected {
+		t.Fatal("普通浮钓组不应接受测漂")
+	}
+
+	for _, guid := range []string{marker.GUID, ordinary.GUID} {
+		row := mustItem(t, db, guid)
+		if row.Container != "backpack" || row.RigGUID != "" {
+			t.Fatalf("被拒浮漂不应改变归属: %+v", row)
+		}
+	}
+}
+
 // TestRigSetTypeRejectsUnsupportedRodType 确保 17/1 不能把不属于本竿型的
 // 钓组写进实例或 rig 派生表。
 func TestRigSetTypeRejectsUnsupportedRodType(t *testing.T) {

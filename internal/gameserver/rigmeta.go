@@ -59,7 +59,7 @@ var rodDefaultRigType = map[int64]int64{
 	16: 55, // rig_MarineBottomClassic
 }
 
-// bottomRigTypes 沉底族（无浮漂槽、竿尖梢必需）。
+// bottomRigTypes 沉底族（竿尖梢必需）；其中 BottomMarker 有专用测漂槽。
 var bottomRigTypes = map[int64]bool{
 	12: true, 13: true, 14: true, 15: true, 16: true, 17: true, 18: true,
 	23: true, 24: true, 25: true, 26: true, 27: true, 28: true, 29: true,
