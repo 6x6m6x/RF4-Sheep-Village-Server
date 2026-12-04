@@ -2,7 +2,6 @@ package gameserver
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -187,23 +186,23 @@ func openTestDBFromTemplate(t *testing.T, kind testDBTemplateKind) *store.DB {
 	return db
 }
 
+// testDBTemplateCache 把模板库内容缓存到内存：2598 个子测试各要一份独立库，
+// 若每次都从磁盘读 19MB 模板，Windows 上数百并发 XReadFile syscall 会把
+// 全量测试拖到 10 分钟超时（2026-12-04 实测）。内存缓存后只剩写入目标文件。
+var testDBTemplateCache sync.Map // src path -> []byte
+
 func copyTestDBFile(t *testing.T, src, dst string) {
 	t.Helper()
-	in, err := os.Open(src)
-	if err != nil {
-		t.Fatalf("打开数据库模板: %v", err)
+	data, ok := testDBTemplateCache.Load(src)
+	if !ok {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatalf("读取数据库模板: %v", err)
+		}
+		data, _ = testDBTemplateCache.LoadOrStore(src, b)
 	}
-	defer in.Close()
-	out, err := os.Create(dst)
-	if err != nil {
-		t.Fatalf("创建测试数据库: %v", err)
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
+	if err := os.WriteFile(dst, data.([]byte), 0o600); err != nil {
 		t.Fatalf("复制数据库模板: %v", err)
-	}
-	if err := out.Close(); err != nil {
-		t.Fatalf("关闭测试数据库: %v", err)
 	}
 }
 
