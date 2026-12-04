@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"rf4server/internal/ecology/baitfirst"
 	"rf4server/internal/i18n"
 	"rf4server/internal/proto"
 	"rf4server/internal/store"
@@ -141,17 +140,6 @@ type FishState struct {
 	PaceLureGroups []paceLureGroup
 	// PaceRearmAt 是上次「动作改善重排」的时刻（2 秒防抖），仅进程内。
 	PaceRearmAt time.Time
-
-	// 生态发鱼：排 timer 时预抽的鱼种、空轮标记与三档/路亚检查点。
-	// 仅进程内；generation 与本次抛竿一致才生效。
-	BaitFirstSpecies     string
-	BaitFirstFactor      float64
-	BaitFirstGeneration  uint64
-	BaitFirstEmpty       bool
-	BaitFirstRerollStage int
-	BaitFirstRerollBase  time.Time
-	BaitFirstRerollDone  uint8
-	BaitFirstLureReroll  bool
 
 	hookedChatFishGUID string // 仅进程内：同一尾鱼的确认与拒收重推共用播报标记。
 	// 仅进程内：耐力播报的节流时间与鱼标识，不进持久化快照。
@@ -1582,21 +1570,6 @@ func (s *Server) rollFishFromDBWithRules(loc, bait string, gearCapKg float64, bo
 			return nil
 		}
 	}
-	// 生态编辑器：手涂权重覆盖 + 手涂热点零和聚团。二者都只改权重，
-	// 不增删鱼种；预抽鱼路径已在候选表里走过同一套链，不能重复作用。
-	if pk, pw, hit := s.applyFishPaint(cctx, statLoc, keys, wts, c); hit && c.forcedSpecies == "" {
-		keys, wts = pk, pw
-		if len(keys) == 0 {
-			markEmpty("鱼群画笔分布（全被过滤）")
-			if c.gateBlocked != nil {
-				*c.gateBlocked = true
-			}
-			return nil
-		}
-	}
-	if s.tunableF("fish_active_zone_enabled", 0) == 1 && c.forcedSpecies == "" {
-		s.applyFishHotspot(cctx, statLoc, keys, wts, c)
-	}
 	interests := map[string]float64{}
 	// ★2026-11-28：散布份额必须用「饵权加成之前」的区域名册权重算，
 	// 否则用户喜爱饵的满档 1.725 会把稀有鱼的缺席线对折，让后台鱼种
@@ -1620,7 +1593,7 @@ func (s *Server) rollFishFromDBWithRules(loc, bait string, gearCapKg float64, bo
 	}
 	// Regional queries capture bait/skill weights once, then apply the same
 	// distribution function to every region without rerunning the DB pipeline.
-	if distribution && c.forcedSpecies == "" && (c.query == nil || !c.query.regional) {
+	if distribution && (c.query == nil || !c.query.regional) {
 		if distBase == nil {
 			distBase = wts
 		}
@@ -1674,21 +1647,6 @@ func (s *Server) rollFishFromDBWithRules(loc, bait string, gearCapKg float64, bo
 			wts[i] *= baitPrefScale(0.9-0.6*cov, prefScale)
 		}
 	}
-	// 生态发鱼：鱼种已在排咬钩时按候选表抽定，这里只保留该鱼种走体重/等级链。
-	if c.forcedSpecies != "" {
-		found := false
-		for i, key := range keys {
-			if key == c.forcedSpecies {
-				wts[i] = 1
-				found = true
-			} else {
-				wts[i] = 0
-			}
-		}
-		if !found {
-			return nil
-		}
-	}
 	scale := s.tunableF("fish_weight_scale", 1)
 	if scale <= 0 {
 		scale = 1
@@ -1736,11 +1694,10 @@ func (s *Server) rollFishFromDBWithRules(loc, bait string, gearCapKg float64, bo
 			continue
 		}
 		interest := 1.0
-		// 预抽鱼已过食性/昼夜/权重门，这里按中性兴趣放行，避免空轮。
-		if strict && c.forcedSpecies == "" {
+		if strict {
 			interest = interests[key]
 		}
-		if c.forRig && c.forcedSpecies == "" && !c.acceptHappyHourBite(fishingBaitInterest(interest, bonus), s.weatherFishActivity(key, c)) {
+		if c.forRig && !c.acceptHappyHourBite(fishingBaitInterest(interest, bonus), s.weatherFishActivity(key, c)) {
 			return nil
 		}
 		if grade <= 0 {
@@ -3291,44 +3248,9 @@ func (s *Server) scheduleBiteState(sess *Session, st *FishState, preserveHooked,
 	}
 	st.Bonus = bonus
 	st.storePaceState(pace)
-	// 生态发鱼：排 timer 前先按候选表整单轮选定鱼种；抽空后按三档检查点
-	// （路亚走独立重排间隔）分别重抽，基准不再重新起算。
-	if s.baitFirstEnabled() && st.Armed == nil && st.Bait != "" {
-		rollCtx := s.baitFirstContext(st, st.Loc, now, sess.weatherAt(st.Loc, now))
-		rollCtx.happyBite = sess.currentHappyHour().BiteBonus
-		statLoc := s.cachedResolveStatLoc(s.dbCtx(), rollCtx, st.Loc)
-		pick := s.selectBaitFirstFish(s.dbCtx(), rollCtx, statLoc, bonus)
-		st.BaitFirstSpecies = pick.Species
-		st.BaitFirstFactor = pick.Factor
-		st.BaitFirstGeneration = st.castGeneration
-		st.BaitFirstEmpty = pick.Empty
-		st.BaitFirstRerollStage = 0
-		st.BaitFirstRerollBase = time.Time{}
-		st.BaitFirstRerollDone = 0
-		st.BaitFirstLureReroll = false
-		if !pick.Empty && pick.Species != "" {
-			s.applyFishPaceTier(st, pick.Tier)
-		}
-	} else {
-		st.BaitFirstSpecies = ""
-		st.BaitFirstFactor = 1
-		st.BaitFirstEmpty = false
-		st.BaitFirstRerollStage = 0
-		st.BaitFirstRerollBase = time.Time{}
-		st.BaitFirstRerollDone = 0
-		st.BaitFirstLureReroll = false
-	}
-	if s.baitFirstEnabled() && st.BaitFirstGeneration == st.castGeneration && st.BaitFirstEmpty {
-		if rigTypeLureFamily[st.RigType] {
-			s.armBaitFirstLureRerollLocked(sess, st, now)
-		} else {
-			s.armBaitFirstCheckpointLocked(sess, st, now, 1, true)
-		}
-	} else {
-		delay := s.biteDelayInWeather(st, sess.weatherAt(st.Loc, now), now, bonus)
-		delay *= s.hookBiteDelayFactorForRig(sess.pushCtx(), sess.Userid, st.GearGuid)
-		s.armBiteTimerLocked(sess.Userid, st, now.Add(time.Duration(delay*float64(time.Second))))
-	}
+	delay := s.biteDelayInWeather(st, sess.weatherAt(st.Loc, now), now, bonus)
+	delay *= s.hookBiteDelayFactorForRig(sess.pushCtx(), sess.Userid, st.GearGuid)
+	s.armBiteTimerLocked(sess.Userid, st, now.Add(time.Duration(delay*float64(time.Second))))
 	st.mu.Unlock()
 	if hasPendingWear {
 		s.applyFightReelWear(s.dbCtx(), sess.Userid, pendingWear, "14/7", true)
@@ -3453,86 +3375,44 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 		st.mu.Unlock()
 		return
 	}
-	// 路亚空轮到点：按独立间隔重抽整组饵效；仍未抽中则继续重排。
-	lureHit, lureStillEmpty := s.rerollBaitFirstLureLocked(sess, st, now)
-	if lureStillEmpty {
-		st.mu.Unlock()
-		return
-	}
-	// 三档空轮检查点（非路亚）：哪个档的定时器先到点就抽该档鱼，抽中即到点咬钩。
-	checkpointHit := lureHit
-	if s.baitFirstEnabled() && st.BaitFirstGeneration == st.castGeneration && st.BaitFirstEmpty && !rigTypeLureFamily[st.RigType] {
-		stage := st.BaitFirstRerollStage
-		if stage < 1 || stage > 3 {
-			stage = 1
-		}
-		baitTier := baitfirst.TierGood
-		switch stage {
-		case 2:
-			baitTier = baitfirst.TierMid
-		case 3:
-			baitTier = baitfirst.TierBad
-		}
-		rollCtx := s.baitFirstContext(st, st.Loc, now, sess.weatherAt(st.Loc, now))
-		rollCtx.happyBite = sess.currentHappyHour().BiteBonus
-		statLoc := s.cachedResolveStatLoc(s.dbCtx(), rollCtx, st.Loc)
-		pick := s.selectBaitFirstTierFish(s.dbCtx(), rollCtx, statLoc, st.Bonus, baitTier)
-		if pick.Empty || pick.Species == "" {
-			st.EmptyStreak++
-			s.advanceBaitFirstCheckpointLocked(sess, st, now)
-			st.mu.Unlock()
-			return
-		}
-		st.BaitFirstSpecies = pick.Species
-		st.BaitFirstFactor = pick.Factor
-		st.BaitFirstEmpty = false
-		st.BaitFirstRerollStage = 0
-		st.BaitFirstRerollBase = time.Time{}
-		st.BaitFirstRerollDone = 0
-		st.BaitFirstLureReroll = false
-		s.applyFishPaceTier(st, pick.Tier)
-		checkpointHit = true
-	}
 	groundX, groundZ, hasGroundPos := st.CastPosX, st.CastPosZ, st.HasCastPos
 	if !hasGroundPos {
 		groundX, groundZ, hasGroundPos = st.PosX, st.PosZ, st.HasPos
 	}
-	// 检查点抽中的鱼不再掷第二次开口骰子，否则抽中也会被否掉。
-	paceByHook := false
-	if !checkpointHit {
-		probability := s.biteProbabilityGate(st)
-		// 海钓水层影响开启时，海钓模式整杆开口率取实时海钓水层，并按钩位/饵数
-		// 分摊：刚入水约 0.05、贴底约 0.93，越接近目标水层鱼口越高；关闭开关
-		// 或非海钓返回原概率。
-		if s.marineLayerEnabled() && marineRigType(st.RigType) {
-			groups := s.baitedHookSets(s.dbCtx(), st.GearGuid)
-			probability = s.marineLayerBiteProbability(probability, st, s.marineBaitHookCount(s.dbCtx(), st.RigType, groups))
-		}
-		// 用户补丁：海洋钓组（rigType 50-60）挪威海专用；非海图强制归零。可 tunable 关闭。
-		if s.tunableF("marine_rig_map_limit", 1) != 0 && marineBlockedOnLevel(st.RigType, s.currentLevel(uid)) {
-			probability = 0
-		}
-		if s.tunableF("fish_bait_rules_enabled", 0) == 1 || s.tunableF("fish_weather_enabled", 0) == 1 {
-			probability = math.Min(.95, probability)
-		}
-		// 窝料死窝闸门：同一格子堆超过 15 份开始压开口率，22 份以上不排咬钩。
-		probability *= s.groundbaitBiteGate(s.dbCtx(), uid, st.Loc, groundX, groundZ, hasGroundPos, st.Spot, st.RigType)
-		// 饵效控速：非路亚族按对口分三档乘整杆概率（受当前开关门控，热关闭
-		// 立即回 1，审查 P2-1）。路亚族多钩位各自算是否上鱼：整杆概率不乘，
-		// 由 rollFishForRig 在逐钩循环里直接用该钩位的饵实时算开口率，第一口
-		// 命中即停、其它饵跳过（与关闭 pace 时逐钩判鱼同一条循环）。
-		paceByHook = rigTypeLureFamily[st.RigType] && s.paceEnabled() && st.PaceKnown
-		if paceByHook {
-			s.refreshLurePaceTierLocked(st)
-		} else {
-			probability *= s.rodPaceProb(st)
-		}
-		if rand.Float64() >= probability {
-			s.log.Info("鱼口未命中，继续等待", "rod", shortGUID(st.GearGuid), "rig_type", st.RigType)
-			s.emptyWeatherBiteLocked(sess, st, now)
-			st.mu.Unlock()
-			return
-		}
+	probability := s.biteProbabilityForPlayer(st.Loc, uid)
+	// 海钓水层影响开启时，海钓模式整杆开口率取实时海钓水层，并按钩位/饵数
+	// 分摊：刚入水约 0.05、贴底约 0.93，越接近目标水层鱼口越高；关闭开关
+	// 或非海钓返回原概率。
+	if s.marineLayerEnabled() && marineRigType(st.RigType) {
+		groups := s.baitedHookSets(s.dbCtx(), st.GearGuid)
+		probability = s.marineLayerBiteProbability(probability, st, s.marineBaitHookCount(s.dbCtx(), st.RigType, groups))
+	}
+	// 用户补丁：海洋钓组（rigType 50-60）挪威海专用；非海图强制归零。可 tunable 关闭。
+	if s.tunableF("marine_rig_map_limit", 1) != 0 && marineBlockedOnLevel(st.RigType, s.currentLevel(uid)) {
+		probability = 0
+	}
+	if s.tunableF("fish_bait_rules_enabled", 0) == 1 || s.tunableF("fish_weather_enabled", 0) == 1 {
+		probability = math.Min(.95, probability)
+	}
+	// 窝料死窝闸门：同一格子堆超过 15 份开始压开口率，22 份以上不排咬钩。
+	probability *= s.groundbaitBiteGate(s.dbCtx(), uid, st.Loc, groundX, groundZ, hasGroundPos, st.Spot, st.RigType)
+	// 饵效控速：非路亚族按对口分三档乘整杆概率（受当前开关门控，热关闭
+	// 立即回 1，审查 P2-1）。路亚族多钩位各自算是否上鱼：整杆概率不乘，
+	// 由 rollFishForRig 在逐钩循环里直接用该钩位的饵实时算开口率，第一口
+	// 命中即停、其它饵跳过（与关闭 pace 时逐钩判鱼同一条循环）。
+	paceByHook := rigTypeLureFamily[st.RigType] && s.paceEnabled() && st.PaceKnown
+	if paceByHook {
+		// fire 时按当前动作刷新最好一组的档位：动作降档后空轮重排，再恢复
+		// 好动作时 paceLureActionRearm 才能按「只升不降」重新进短窗。
+		s.refreshLurePaceTierLocked(st)
+	} else {
+		probability *= s.rodPaceProb(st)
+	}
+	if rand.Float64() >= probability {
+		s.log.Info("鱼口未命中，继续等待", "rod", shortGUID(st.GearGuid), "rig_type", st.RigType)
+		s.emptyWeatherBiteLocked(sess, st, now)
+		st.mu.Unlock()
+		return
 	}
 	baitDepthCM := st.effectiveBaitDepthCMLocked(now)
 	rigType := st.RigType
@@ -3552,18 +3432,9 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 		}
 	}
 	rollCtx := buildRollCtx(false)
-	if s.baitFirstEnabled() && st.BaitFirstGeneration == st.castGeneration && st.BaitFirstSpecies != "" {
-		rollCtx.forcedSpecies = st.BaitFirstSpecies
-	}
 	f := s.rollFishForRig(s.dbCtx(), uid, st.GearGuid, st.Loc, st.Bait, st.Bonus, rollCtx)
 	if f == nil {
 		st.EmptyStreak++
-		if rollCtx.forcedSpecies != "" {
-			// 预抽鱼可能因当前钩位饵或重量上限无法落地；清掉锁定后按正常链重试一轮。
-			st.BaitFirstSpecies = ""
-			rollCtx.forcedSpecies = ""
-			f = s.rollFishForRig(s.dbCtx(), uid, st.GearGuid, st.Loc, st.Bait, st.Bonus, rollCtx)
-		}
 		// 保底杂口（bite_gate_pity_rounds，0=关）：连续空杆后放宽环境类因素重掷一次，
 		// 食性硬门不动——泥鳅依然不攻亮片，只是「鱼群不在/水层不对」不再死寂。
 		if pityN := int(s.tunableF("bite_gate_pity_rounds", 0)); pityN > 0 && st.EmptyStreak >= pityN {

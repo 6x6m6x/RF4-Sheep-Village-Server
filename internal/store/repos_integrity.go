@@ -48,9 +48,6 @@ var RuntimeTables = []string{
 	"cafe_giant_subsidy_blacklist",
 	// 消耗品效果配置与叠加规则：运营数据，后台可改，不属于玩家存档。
 	"consumable_effect_config", "consumable_effect_settings",
-	// 生态编辑器：手涂鱼群/水域/热点、活跃度快照、权重刻度与热点倍率真源。
-	"fish_paint", "brush_weight_preset", "fish_active_zone", "fish_water_mask",
-	"fish_global_zone_points", "fish_active_boost",
 	// rf4records 官方周纪录捕获表：tools/fetch_rf4records.py（外部证据管道）写入，
 	// 运营数据，非静态资料也非玩家存档。
 	"rf4records_catch", "mail_templates",
