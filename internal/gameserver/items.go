@@ -1040,7 +1040,7 @@ func firstNonNil(fields []proto.Field, idx int) proto.Field {
 }
 
 // defaultRig153 在 f5 缺失时按竿型构造默认钓组。
-// 钓线和渔轮放在 f3/f4 专用字段中，不进入 f5；沉底族不包含浮漂组件。
+// 钓线和渔轮放在 f3/f4 专用字段中，不进入 f5；没有浮漂槽的钓组不包含浮漂组件。
 func (s *Server) defaultRig153(ctx context.Context, it *store.Item) *proto.Value {
 	components := proto.Args(proto.S("81"))
 	rigType := s.rigTypeOfItem(ctx, it)
@@ -1054,8 +1054,8 @@ func (s *Server) defaultRig153(ctx context.Context, it *store.Item) *proto.Value
 			if _, special := categorySlotField[rc.Slot]; special {
 				continue // 钓线/渔轮：写竿的 f3/f4 专用字段，不进 f5
 			}
-			if bottomRigTypes[rigType] && rc.Slot == 28 {
-				continue // 沉底族无浮漂槽
+			if rigType != 0 && rc.Slot == catFloat && len(slotIndicesFor(rigType, catFloat)) == 0 {
+				continue // 没有浮漂槽
 			}
 			components.Items = append(components.Items,
 				wiregen.MustMakeObj("gcfcdnfmnbh", map[int]*proto.Value{

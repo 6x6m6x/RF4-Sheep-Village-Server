@@ -233,9 +233,12 @@ func ExportedBaitOutcomes(fishZh string, baits []struct {
 // ExportedBaitVerdict 单款饵的判定，给后台画「会咬/保底/不吃」三态。
 // 与 filterFishBaitSet 同源：规则允许 → 会咬；官服占比够高 → 会咬；
 // 只有社区证据 → 会咬但权重低；其余 → 保底；规则禁 → 不吃。
-func ExportedBaitVerdict(fishZh, baitID, baitName string, category, lureType, baitType int64, officialPct float64, tier int) (string, float64, string) {
+func ExportedBaitVerdict(fishZh, baitID, baitName string, category, lureType, baitType int64, officialPct float64, tier int, carnivore ...bool) (string, float64, string) {
 	r, hasRule := lookupFishBaitRule(fishZh)
 	rb := ruleBait{id: baitID, name: baitName, category: category, lureType: lureType, baitType: baitType}
+	if len(carnivore) > 0 && carnivore[0] && plantBoilieBait(rb) {
+		return "blocked", 0, "肉食鱼不吃植物饵/煮饵"
+	}
 	if hasRule && baitBlockedByRule(r, fishRollContext{}, rb) {
 		return "blocked", 0, "规则标明不吃"
 	}

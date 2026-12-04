@@ -26,6 +26,7 @@ import (
 
 	"rf4server"
 	"rf4server/internal/config"
+	"rf4server/internal/ecology/paint"
 	"rf4server/internal/gameserver"
 	"rf4server/internal/logging"
 	"rf4server/internal/store"
@@ -76,6 +77,7 @@ const releaseNotesFilename = "发布说明.md"
 func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server {
 	s := &Server{cfg: cfg, db: db, log: &plog{l: log}, jwtKey: []byte(cfg.JWTSecret), webFS: webFS,
 		deleteWait: 6 * time.Second}
+	paintSvc := paint.NewService(&paintBridge{s: s})
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 
@@ -178,9 +180,44 @@ func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server 
 	mux.HandleFunc("POST /api/cafe/pool/regenerate", auth(s.handleCafePoolRegenerate))
 	mux.HandleFunc("POST /api/cafe/orders/clear", auth(s.handleCafeOrdersClear))
 	mux.HandleFunc("GET /api/audit", auth(s.handleAudit))          // 含管理员账号与操作明细，必须登录（上游安全修复）
+	// 生态编辑器：活动区 / 热点区 / 水域共用一套 handler，原生只做认证包装。
+	mux.HandleFunc("GET /api/fish/water", auth(paint.FishWaterListHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/water", auth(paint.FishWaterSaveHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/paint", auth(paint.FishPaintListHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint", auth(paint.FishPaintSaveHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/zone-config", auth(paint.FishPaintZoneConfigHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/zone-enabled", auth(paint.FishZoneEnabledHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/paint/boosts", auth(paint.FishPaintBoostsHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/paint/boost", auth(paint.FishPaintBoostGetHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/boost", auth(paint.FishPaintBoostHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/paint/global-zone-config", auth(paint.FishGlobalZoneConfigGetHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/global-zone-config", auth(paint.FishGlobalZoneConfigSaveHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/delete", auth(paint.FishPaintDeleteHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/clear", auth(paint.FishPaintClearHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/paint/export", auth(paint.FishPaintExportHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/import", auth(paint.FishPaintImportHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/water/export", auth(paint.FishWaterExportHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/water/import", auth(paint.FishWaterImportHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/hotspots", auth(paint.FishHotspotsHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/active-zones", auth(paint.FishActiveZonesHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/active-zones/update", auth(paint.FishActiveZonesUpdateHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/active-zones/reset", auth(paint.FishActiveZonesResetHandler(paintSvc)))
+	// 鱼情浮框的三个只读诊断接口。
+	mux.HandleFunc("GET /api/fish/bait-drop-weights", auth(s.handleBaitDropWeights))
+	mux.HandleFunc("GET /api/fish/fish-bait-ranks", auth(s.handleFishBaitRanks))
+	mux.HandleFunc("GET /api/fish/hotspot-catch-expect", auth(s.handleHotspotCatchExpect))
+
 	mux.HandleFunc("GET /api/about", s.handleAbout)                // 匿名只读：不登录也能看
 	mux.HandleFunc("GET /api/release-notes", s.handleReleaseNotes) // 匿名只读：不登录也能看
 
+	// 生态编辑器前端资源独立 embed 在 internal/ecology/paint/web，始终不缓存。
+	paintAssets := http.StripPrefix("/paint-assets/", http.FileServer(http.FS(paint.WebFS())))
+	mux.Handle("GET /paint-assets/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+		w.Header().Set("Pragma", "no-cache")
+		w.Header().Set("Expires", "0")
+		paintAssets.ServeHTTP(w, r)
+	}))
 	// 纸地图贴图运行时加载（素材不入仓库，见 paper_maps.go）：
 	// 先于 SPA FileServer 注册，web/ 内已不再内嵌 maps 目录。
 	mux.Handle("GET /maps/", http.HandlerFunc(s.handleMapTextures))

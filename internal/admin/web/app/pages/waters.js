@@ -1,11 +1,111 @@
 // 水域与鱼种：每个水域出哪些鱼、各占多少、咬钩快慢。
 import { zonesEditor } from './zones.js';
 import {
-  h, api, apiList, post, toast, errText, pageHead, section, callout, badge, btn, empty, loading, searchBox, debounce, dialog,
+  h, api, apiList, post, toast, errText, pageHead, section, callout, badge, btn, empty, loading, searchBox, debounce, dialog, icon, drawer,
   confirmDialog, navigate, Form, savebar, setLeaveGuard, render, tabs, webURL, fmt,
 } from '../core.js';
 
 const ORDER = ['克马羚诺也湖', '埃尔克湖', '惟有诺克河', '旧奥斯特罗格湖', '白河', '廓里湖', '梅德韦杰湖', '沃尔霍夫河', '北顿涅茨河', '苏拉河', '拉多加湖', '琥珀湖', '拉多加湖群岛', '阿赫图巴河', '铜湖', '下通古斯卡河', '亚马河', '挪威海'];
+
+// 水域选择器：我方 UI 写法（core.js 的 h/图标 + 设计系统变量）。
+// 替换 waters.js 鱼群区域页标题栏里的原生 <select>；交互对齐 #669 但架构/样式全是我方。
+// 依赖：core.js 的 h, icon；不需要后端新增接口（数据源就是 /api/fish/areas 的 list）。
+export function waterPicker({ list, loc, onPick }) {
+  const cur = list.find((a) => a.loc === loc) || list[0];
+  const trigger = h('button', {
+    type: 'button', class: 'btn wp-trigger', 'aria-haspopup': 'listbox', 'aria-expanded': 'false',
+    'aria-label': '选择水域', title: '选择水域',
+    onclick: () => (window.innerWidth <= 640 ? openSheet() : openPop()),
+  },
+    icon('rules'), h('span', { class: 'wp-name', text: cur ? cur.loc : '选择水域' }),
+    cur && cur.map_kind === 'sea' ? badge('海图') : null,
+    h('span', { class: 'wp-caret', 'aria-hidden': 'true' }));
+
+  const label = (a) => a.loc + (a.map_kind === 'sea' ? '（海图）' : '');
+
+  // 通用列表（搜索 + 键盘 + 选中），popover 与 sheet 共用。
+  function makeList(close) {
+    const search = h('input', { class: 'input', placeholder: '搜索水域', 'aria-label': '搜索水域', autocomplete: 'off' });
+    const body = h('div', { class: 'wp-list', role: 'listbox', 'aria-label': '水域列表' });
+    const emptyBox = empty('没有匹配的水域');
+    emptyBox.hidden = true;
+    const rows = list.map((a) => h('div', {
+      class: 'wp-opt' + (a.loc === loc ? ' on' : ''), role: 'option', tabindex: '-1',
+      'aria-selected': String(a.loc === loc), dataset: { loc: a.loc },
+      onclick: () => { if (a.loc !== loc) onPick(a.loc); close(); },
+    }, h('span', { class: 'grow', text: label(a) }), a.loc === loc ? icon('check') : null));
+    const visible = () => rows.filter((r) => !r.hidden);
+    const draw = () => {
+      const q = (search.value || '').trim().toLowerCase();
+      let n = 0;
+      rows.forEach((r) => { r.hidden = !!q && !r.dataset.loc.toLowerCase().includes(q); if (!r.hidden) n++; });
+      emptyBox.hidden = n > 0;
+    };
+    search.addEventListener('input', draw);
+    search.addEventListener('keydown', (e) => {
+      const vs = visible();
+      const at = vs.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const next = e.key === 'ArrowDown' ? vs[Math.min(vs.length - 1, at + 1)] : vs[Math.max(0, at - 1)];
+        if (next) next.focus();
+      } else if (e.key === 'Home' || e.key === 'End') {
+        e.preventDefault(); const next = e.key === 'Home' ? vs[0] : vs[vs.length - 1]; if (next) next.focus();
+      } else if (e.key === 'Enter' && at >= 0) { e.preventDefault(); vs[at].click(); }
+    });
+    rows.forEach((r) => r.addEventListener('keydown', (e) => {
+      const vs = visible(), at = vs.indexOf(r);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const next = e.key === 'ArrowDown' ? vs[Math.min(vs.length - 1, at + 1)] : vs[Math.max(0, at - 1)];
+        if (next) next.focus();
+      } else if (e.key === 'Home' || e.key === 'End') {
+        e.preventDefault(); const next = e.key === 'Home' ? vs[0] : vs[vs.length - 1]; if (next) next.focus();
+      } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); r.click(); }
+    }));
+    body.append(...rows, emptyBox);
+    return { head: h('div', { class: 'wp-search' }, search), body, search };
+  }
+
+  // 桌面：贴触发按钮的浮层（用我方变量，不引 theme-aerial.css）。
+  function openPop() {
+    if (document.querySelector('.wp-layer')) return;
+    let layer;
+    const close = () => { layer?.remove(); document.removeEventListener('keydown', onKey); document.removeEventListener('mousedown', onDoc); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const onDoc = (e) => { if (layer && !layer.contains(e.target) && e.target !== trigger) close(); };
+    const parts = makeList(close);
+    const panel = h('div', { class: 'wp-panel', role: 'dialog', 'aria-label': '选择水域' },
+      h('div', { class: 'wp-head' }, h('b', { class: 'grow', text: '选择水域' }),
+        h('button', { class: 'btn ghost icon sm', 'aria-label': '关闭', onclick: close }, icon('x'))),
+      parts.head, parts.body);
+    layer = h('div', { class: 'wp-layer' }, panel);
+    document.body.append(layer);
+    trigger.setAttribute('aria-expanded', 'true');
+    const r = trigger.getBoundingClientRect(), gap = 8, pad = 12;
+    const w = Math.min(380, Math.max(260, Math.round(r.width)));
+    const below = innerHeight - r.bottom - gap - pad, above = r.top - gap - pad;
+    const up = below < 240 && above > below, avail = up ? above : below;
+    panel.style.width = w + 'px';
+    panel.style.maxHeight = Math.min(420, Math.max(160, avail)) + 'px';
+    panel.style.left = Math.max(pad, Math.min(Math.round(r.left), innerWidth - w - pad)) + 'px';
+    if (up) panel.style.bottom = Math.round(innerHeight - r.top + gap) + 'px';
+    else panel.style.top = Math.round(r.bottom + gap) + 'px';
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onDoc);
+    setTimeout(() => parts.search.focus(), 20);
+  }
+
+  // 窄屏：复用 core.js 的 drawer（底部抽屉），关掉自动把焦点还给触发按钮。
+  function openSheet() {
+    const parts = makeList(() => d.close());
+    const d = drawer({ title: '选择水域', sub: '搜索或点选，选择后立即生效', body: h('div', {}, parts.head, parts.body), onClose: () => trigger.focus() });
+    setTimeout(() => parts.search.focus(), 20);
+  }
+
+  return trigger;
+}
+
 
 export function fishIcon(key, w = 64) {
   const img = h('img', { src: webURL('/icons/fish/' + encodeURIComponent(String(key || '').toLowerCase().replace(/\./g, '_')) + '.png'), alt: '', loading: 'lazy', style: { width: w + 'px', height: (w / 2) + 'px', objectFit: 'contain', flex: 'none' } });
@@ -38,8 +138,7 @@ export default async function waters(params) {
     // 画地图需要空间：收起左侧水域列表，改用标题栏的下拉选择
     const cfg = await api('/api/fish/config?loc=' + encodeURIComponent(loc)).catch(() => ({ fish: [] }));
     const area = list.find((a) => a.loc === loc);
-    const picker = h('select', { class: 'select', style: { width: '220px' }, 'aria-label': '选择水域', onchange: (e) => navigate('waters', e.target.value, 'zones') },
-      list.map((a) => h('option', { value: a.loc, text: a.loc + (a.map_kind === 'sea' ? '（海图）' : ''), selected: a.loc === loc })));
+    const picker = waterPicker({ list, loc, onPick: (next) => navigate('waters', next, 'zones') });
     return h('div', { class: 'page' },
       pageHead('水域与鱼种', '在地图上画出一块区域，规定那里出哪些鱼。', picker),
       h('div', { class: 'card card-pad' }, tabBar,

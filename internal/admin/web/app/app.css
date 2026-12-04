@@ -376,3 +376,24 @@ details.advanced>summary small{font-weight:400;color:var(--muted)}
 }
 .grade-ratio-handle:disabled { opacity: .55; cursor: default; }
 .grade-ratio-handle:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+
+/* 水域选择器 · 我方设计系统写法（追加到 app.css，不引入 theme-aerial.css） */
+.wp-trigger{max-width:280px}
+.wp-trigger .wp-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wp-trigger .wp-caret{width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-2px) rotate(45deg);opacity:.7;flex:none;margin-left:2px}
+.wp-layer{position:fixed;inset:0;z-index:50}
+.wp-panel{position:absolute;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
+.wp-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
+.wp-head b{font-size:13px;font-weight:650}
+.wp-search{padding:10px 12px;border-bottom:1px solid var(--line)}
+.wp-list{padding:6px;overflow:auto;min-height:60px}
+.wp-opt{display:flex;align-items:center;gap:8px;min-height:34px;padding:6px 10px;border-radius:var(--r-sm);color:var(--text-2);cursor:pointer;user-select:none}
+.wp-opt:hover{background:var(--surface-3);color:var(--text)}
+.wp-opt.on{background:var(--accent-soft);color:var(--accent)}
+.wp-opt:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.wp-list .empty{padding:16px 8px}
+@media (max-width:640px){
+  .wp-trigger{max-width:100%}
+  .wp-panel{display:none}
+}
+

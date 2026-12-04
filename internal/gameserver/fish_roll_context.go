@@ -58,6 +58,9 @@ type fishRollContext struct {
 	// 直接用当前钩位的饵实时算复合档位与开口率，第一口命中即停、其它钩位
 	// 跳过——与关闭 pace 时「每钩独立判鱼、哪口先上算哪口」同一条循环。
 	paceOn bool
+	// forcedSpecies 是生态发鱼预抽到的鱼种。预抽链已经过食性/昼夜/权重门，
+	// 后续判鱼不能再被同一套门二次否掉，否则会 100% 空轮。
+	forcedSpecies string
 }
 
 type fishRollAudit struct {

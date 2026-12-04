@@ -103,6 +103,21 @@ type Server struct {
 	fishZoneCache map[string][]store.FishZone
 	fishZoneAt    time.Time
 
+	// 生态编辑器缓存：手涂权重、活跃度快照与 companion 饵证据表。
+	fishPaintMu       sync.RWMutex
+	fishPaintCache    map[string]map[string]store.FishPaint
+	fishPaintAt       time.Time
+	fishActiveMu      sync.RWMutex
+	fishActiveCache   map[string]map[string]store.FishActiveZone
+	fishActiveEpoch   int64
+	fishActiveAt      time.Time
+	fishBoostMu       sync.RWMutex
+	fishBoostCache    map[string]map[string]store.FishActiveBoost
+	fishBoostAt       time.Time
+	baitFirstMu       sync.RWMutex
+	baitFirstEvidence map[string][]baitFirstEvidenceRow
+	baitFirstLoaded   bool
+
 	// 饵效控速：名册级食性聚合缓存（statLoc -> 拟饵/天然饵食性最大权重），
 	// 每条目独立 30 秒 TTL（对齐 tunables 热更节奏）；reload/invalidate 时
 	// 整体清空。零值可用，首用时建表。

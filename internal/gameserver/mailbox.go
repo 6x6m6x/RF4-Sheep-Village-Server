@@ -880,6 +880,7 @@ type AdminCommand struct {
 	ItemID       string              `json:"item_id,omitempty"`
 	Qty          int64               `json:"qty,omitempty"`
 	Text         string              `json:"text,omitempty"`
+	Loc          string              `json:"loc,omitempty"` // rebuild_fish_active_zones：要重掷的水域
 	Items        []store.MailItem    `json:"items,omitempty"`
 	GUIDs        []string            `json:"guids,omitempty"`
 	Keepnet      *store.KeepnetEntry `json:"keepnet,omitempty"`
@@ -1206,6 +1207,20 @@ func (s *Server) execAdminCmd(cmd *AdminCommand) {
 		}
 		s.broadcastChatProbe(nil, uint64(cmd.UID), 27, kind, text, nil)
 		s.log.Info("管理指令：代玩家发言", "uid", cmd.UID, "kind", kind, "text", text)
+	case "reload_fish_paint":
+		s.invalidateFishPaint()
+		s.invalidateFishActiveZones()
+		s.invalidateFishActiveBoosts()
+		if s.DB != nil && s.tunableF("fish_active_zone_enabled", 0) == 1 {
+			s.RebuildFishActiveZonesForAllLocs(s.dbCtx())
+		}
+		s.log.Info("管理指令：鱼群画笔分布已刷新")
+	case "invalidate_fish_active_zones":
+		// 手动改倍率/移动活跃区：只丢缓存，不重掷、不碰 3 天周期。
+	case "rebuild_fish_active_zones":
+		// 水域标记变更后按新水域落点重掷本图活跃区，epoch/salt 不变。
+		s.RebuildFishActiveZonesForLoc(s.dbCtx(), cmd.Loc)
+		s.log.Info("管理指令：活跃区已按水域标记重掷", "水域", cmd.Loc)
 	case "fish_tv_test":
 		// 鱼汛通道探测：向指定玩家（0=全部在线会话）推送一条测试消息。
 		var targets []*Session

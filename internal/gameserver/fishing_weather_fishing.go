@@ -101,6 +101,15 @@ func (s *Server) emptyWeatherBiteLocked(sess *Session, st *FishState, now time.T
 		return
 	}
 	st.Resolved = false
+	// 生态发鱼空轮：路亚走独立重排间隔；其它钓法由三档检查点分别重抽。
+	if s.baitFirstEnabled() && st.BaitFirstGeneration == st.castGeneration && st.BaitFirstEmpty {
+		if rigTypeLureFamily[st.RigType] {
+			s.armBaitFirstLureRerollLocked(sess, st, now)
+		} else {
+			s.advanceBaitFirstCheckpointLocked(sess, st, now)
+		}
+		return
+	}
 	delay := s.biteDelayInWeather(st, sess.weatherAt(st.Loc, now), now, st.Bonus)
 	delay *= s.hookBiteDelayFactorForRig(sess.pushCtx(), sess.Userid, st.GearGuid)
 	// 空轮快速重排（bite_empty_retry_scale，默认 1=与正常咬钩同节奏）：
