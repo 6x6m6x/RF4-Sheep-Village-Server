@@ -205,6 +205,13 @@ var (
 	albinoCarpKeys = []string{
 		"carp_albino", "l_carp_albino", "m_carp_albino", "n_carp_albino", "r_carp_albino",
 	}
+	// matchRodCarpKeys 是 5603 文案「名单内鱼种 ≥32kg」的名单，逐字取自客户端 5007.Idx16（PR#681）。
+	// 名单里没有普通鲤鱼 carp，按 species 白名单判才不会把 carp 算进这条任务。
+	matchRodCarpKeys = []string{
+		"n_carp", "n_carp_albino", "n_carp_ghost", "m_carp", "m_carp_albino", "m_carp_red",
+		"m_carp_ghost", "l_carp", "l_carp_albino", "l_carp_ghost", "r_carp", "r_carp_albino",
+		"r_carp_ghost", "din_n_carp", "din_m_carp", "din_l_carp", "s_freaks",
+	}
 )
 
 // 每增加一条任务，只加一行：绑定事件 + 一个去重键函数。
@@ -301,7 +308,7 @@ var qualificationRules = []qualificationRuleDef{
 	// 阶段 6
 	{ID: 3501, Event: qevFishLanded, Counted: qCountSpecies(qLightSpinning(), qGradeAtLeast(3))},
 	{ID: 3502, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qSpeciesIn("zs_grayling", "os_grayling"), qGradeAtLeast(3))},
-	{ID: 3503, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qSpeciesIn("a_omul"), qGradeAtLeast(3))},
+	{ID: 3503, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qSpeciesIn("a_omul", "b_omul"), qGradeAtLeast(3))},
 	// 阶段 7
 	{ID: 3601, Event: qevFishLanded, Counted: qCountSpecies(qULSpinning())},
 	{ID: 3602, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qSpeciesIn("nelma", "wfish"), qGradeAtLeast(3))},
@@ -360,7 +367,7 @@ var qualificationRules = []qualificationRuleDef{
 	// 阶段 4
 	{ID: 5301, Event: qevFishLanded, Counted: qCountSpecies(qDrifting())},
 	{ID: 5302, Event: qevFishLanded, Counted: qCountSingle(qWeightAtLeast(10000))},
-	{ID: 5303, Event: qevFishLanded, Counted: qCountSingle(qDrifting(), qSpeciesIn("bream"), qGradeAtLeast(3))},
+	{ID: 5303, Event: qevFishLanded, Counted: qCountSingle(qDrifting(), qSpeciesIn("bream", "e_bream"), qGradeAtLeast(3))},
 	// 阶段 5
 	{ID: 5401, Event: qevFishLanded, Counted: qCountSingle(qIsNight(), qDrifting(), qGradeAtLeast(3))},
 	{ID: 5402, Event: qevFishLanded, Counted: qCountSingle(qCastDistanceAtLeast(30), qXPAtLeast(10000))},
@@ -372,7 +379,7 @@ var qualificationRules = []qualificationRuleDef{
 	// 阶段 7
 	{ID: 5601, Event: qevFishLanded, Counted: qCountSpecies(qRodIn(4, 5), qGradeAtLeast(3))},
 	{ID: 5602, Event: qevFishLanded, Counted: qCountSpecies(qRodIn(4, 5))},
-	{ID: 5603, Event: qevFishLanded, Counted: qCountSingle(qRigIn(21), qSpeciesIn("carp"), qWeightAtLeast(32000))},
+	{ID: 5603, Event: qevFishLanded, Counted: qCountSingle(qRigIn(21), qSpeciesIn(matchRodCarpKeys...), qWeightAtLeast(32000))},
 
 	// ---- 分支 6 飞德钓竿（阶段 1-7）----
 	// 飞德竿=竿型 10，Picker=竿型 9；面团=饵类 13；红虫=bloodworm 前缀；
@@ -437,7 +444,7 @@ var qualificationRules = []qualificationRuleDef{
 	// 阶段 7
 	{ID: 7601, Event: qevFishLanded, Counted: qCountSpecies(qRigIn(24, 25, 26, 27, 28, 29, 30, 31, 32, 34), qGradeAtLeast(3))},
 	{ID: 7602, Event: qevFishLanded, Counted: qCountSingle(qRigIn(24, 25, 26, 27, 28, 29, 30, 31, 32, 34), qSpeciesIn("common_carp"), qGradeAtLeast(4))},
-	{ID: 7603, Event: qevFishLanded, Counted: qCountSpecies(qSpeciesIn("n_carp", "r_carp", "l_carp", "m_carp_red", "carp_red"))},
+	{ID: 7603, Event: qevFishLanded, Counted: qCountSpecies(qSpeciesIn("n_carp", "r_carp", "l_carp", "m_carp_red", "carp_red", "din_l_carp"))},
 
 	// ---- 分支 8 海洋钓鱼（阶段 1-7）----
 	// 所有任务限定挪威海；仅任务明确指定钓组时再限制钓组类型。

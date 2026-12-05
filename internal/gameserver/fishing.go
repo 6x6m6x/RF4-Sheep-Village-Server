@@ -3591,6 +3591,10 @@ func (s *Server) pushPendingBite(sess *Session, st *FishState, f *RolledFish, ge
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if generation != st.castGeneration {
+		// 推送期间本竿已重排；只清掉属于这条旧鱼的 pushing（PR#679）。
+		if st.pushing == f {
+			st.pushing = nil
+		}
 		return
 	}
 	st.pushing = nil

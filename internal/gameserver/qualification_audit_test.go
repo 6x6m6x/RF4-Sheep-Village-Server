@@ -7,6 +7,7 @@ import (
 
 	"rf4server/internal/logging"
 	"rf4server/internal/proto"
+	"rf4server/internal/store"
 	"rf4server/internal/wiregen"
 )
 
@@ -243,5 +244,102 @@ func TestQualificationMarineExtrasSettleAndDeliverProgress(t *testing.T) {
 	states, err = db.QualificationStates(t.Context(), uid)
 	if err != nil || len(states[8502].Counted) != 3 {
 		t.Fatalf("14/4 retry changed counted fish: %+v err=%v", states[8502], err)
+	}
+}
+
+// 5603「用竞赛竿+钓组钓名单内鱼种 32kg 以上」：面板列出的 17 种鲤鱼变种必须都能计数，
+// 而名单外的普通鲤鱼 carp 不能计数。改前服务端只判 carp —— 面板列出的鱼一条都不认，
+// 反而算进名单里没有的鱼，任务永远做不完。
+func TestQualificationMatchRodCarpSpeciesFollowsWireList(t *testing.T) {
+	s, db := newDetachTestServer(t)
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	sess := newProbeSess(s)
+	ctx := &Ctx{Sess: sess, Log: logging.Discard()}
+	state := func() (int, float64) {
+		t.Helper()
+		states, err := db.QualificationStates(t.Context(), sess.Userid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(states[5603].Counted), states[5603].CompletedTS
+	}
+	catch := func(guid, species string, weightG int64) map[int64]store.QualificationState {
+		t.Helper()
+		return s.evaluateQualifications(ctx, qualificationEvent{
+			Kind: qevFishLanded, CatchGUID: guid, Species: species,
+			WeightG: weightG, RigType: 21, RodType: rodTypeMatch,
+		})
+	}
+
+	// 名单外的普通鲤鱼不计（32kg 也满足重量）。
+	catch("carp-1", "carp", 33000)
+	if n, ts := state(); n != 0 || ts != 0 {
+		t.Fatalf("5603 不应把名单外的普通鲤鱼算进去，实得 %d/%g", n, ts)
+	}
+	// 名单内鱼种但不足 32kg 不计。
+	catch("din-1", "din_n_carp", 31999)
+	if n, _ := state(); n != 0 {
+		t.Fatalf("5603 不足 32kg 不应计数，实得 %d", n)
+	}
+	// 名单内的「C2超级怪胎」与竞赛钓组满足重量即完成。
+	if ch := catch("freaks-1", "s_freaks", 32000); ch[5603].CompletedTS == 0 {
+		t.Fatalf("5603 名单内 32kg 鱼应完成，实得 %+v", ch[5603])
+	}
+	if n, ts := state(); n != 1 || ts == 0 {
+		t.Fatalf("5603 应为 1/已完成，实得 %d/%g", n, ts)
+	}
+}
+
+// 3503/5303/7603 的鱼种名单同样按 5007.Idx16 补齐：
+// 3503 公告写「任何哲罗鱼」含贝加尔白鲑 b_omul；5303 写「欧鳊或东方欧鳊」；
+// 7603 文案列举的 5 种鲤里含丁克斯带形鲤 din_l_carp。
+func TestQualificationCarpAndBreamListsFollowWireRules(t *testing.T) {
+	s, db := newDetachTestServer(t)
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	sess := newProbeSess(s)
+	ctx := &Ctx{Sess: sess, Log: logging.Discard()}
+	state := func(id int64) (int, float64) {
+		t.Helper()
+		states, err := db.QualificationStates(t.Context(), sess.Userid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(states[id].Counted), states[id].CompletedTS
+	}
+	seq := 0
+	catch := func(ev qualificationEvent) {
+		t.Helper()
+		seq++
+		ev.Kind = qevFishLanded
+		if ev.CatchGUID == "" {
+			ev.CatchGUID = qualificationCountedGUID("wire-list-" + strconv.Itoa(seq))
+		}
+		s.evaluateQualifications(ctx, ev)
+	}
+
+	// 3503：超轻竿钓到的贝加尔白鲑奖杯个体。
+	catch(qualificationEvent{Species: "b_omul", RodPower: "UL", Grade: 3})
+	if n, ts := state(3503); n != 1 || ts == 0 {
+		t.Fatalf("3503 应计入贝加尔白鲑，实得 %d/%g", n, ts)
+	}
+	// 5303：顺流钓到的东方欧鳊奖杯个体。
+	catch(qualificationEvent{Species: "e_bream", Drift: true, Grade: 3, RodType: rodTypeMatch})
+	if n, ts := state(5303); n != 1 || ts == 0 {
+		t.Fatalf("5303 应计入东方欧鳊，实得 %d/%g", n, ts)
+	}
+	// 7603：丁克斯带形鲤是名单里的第 6 种，集满 5 种即完成。
+	for _, species := range []string{"n_carp", "r_carp", "l_carp", "m_carp_red"} {
+		catch(qualificationEvent{Species: species})
+	}
+	if n, _ := state(7603); n != 4 {
+		t.Fatalf("7603 四种后应为 4，实得 %d", n)
+	}
+	catch(qualificationEvent{Species: "din_l_carp"})
+	if n, ts := state(7603); n != 5 || ts == 0 {
+		t.Fatalf("7603 丁克斯带形鲤应作为第 5 种完成，实得 %d/%g", n, ts)
 	}
 }
