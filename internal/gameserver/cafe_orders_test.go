@@ -204,3 +204,62 @@ func TestCafeAndFishMarketKeepPlayerTradeLocks(t *testing.T) {
 		t.Fatalf("挂单鱼被删除: %d %v", n, err)
 	}
 }
+
+// TestProfile307CafeOrdersCompleted 锁定统计页「完成咖啡订购」的承载槽位：
+// 307.f13（322）f5 = cafe_order_completion 行数；他玩家的完成单不计入。
+func TestProfile307CafeOrdersCompleted(t *testing.T) {
+	t.Parallel()
+	srv, db := newEconomyTxTestServer(t)
+	ctx := context.Background()
+	const uid = int64(1000001)
+	const peer = int64(1000002)
+	insert := func(owner int64, orderID string, completedAt int64) {
+		t.Helper()
+		if _, err := db.SQL.Exec(`INSERT INTO cafe_order_completion(uid,order_id,reward_cents,fish_guids_json,completed_at) VALUES(?,?,?,?,?)`,
+			owner, orderID, 100, `[]`, completedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(uid, "cafe_order_a", 0)
+	insert(uid, "cafe_order_b", 1)
+	insert(peer, "cafe_order_peer", 2)
+
+	profile, err := srv.BuildProfile307(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f13 := profile.Field(13)
+	stats := f13.Tree()
+	if stats == nil || stats.Class != "kkmhfbeldpg" {
+		t.Fatalf("307.f13 应为 kkmhfbeldpg，实得 %+v", stats)
+	}
+	f5 := stats.Field(5)
+	if got := f5.U32(); got != 2 {
+		t.Fatalf("322.f5 完成咖啡订购=%d，期望 2", got)
+	}
+}
+
+// TestProfile307SurvivesCafeCountFailure 锁定失败路径：完成单数查询出错时
+// 307 仍正常返回，322.f5 按 0 下发，不影响档案其它字段。
+func TestProfile307SurvivesCafeCountFailure(t *testing.T) {
+	t.Parallel()
+	srv, db := newEconomyTxTestServer(t)
+	ctx := context.Background()
+	const uid = int64(1000001)
+	if _, err := db.SQL.Exec(`DROP TABLE cafe_order_completion`); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := srv.BuildProfile307(ctx, uid)
+	if err != nil {
+		t.Fatalf("计数查询失败不应拖垮档案: %v", err)
+	}
+	f13 := profile.Field(13)
+	stats := f13.Tree()
+	if stats == nil || stats.Class != "kkmhfbeldpg" {
+		t.Fatalf("307.f13 应为 kkmhfbeldpg，实得 %+v", stats)
+	}
+	f5 := stats.Field(5)
+	if got := f5.U32(); got != 0 {
+		t.Fatalf("失败路径 322.f5=%d，期望 0", got)
+	}
+}

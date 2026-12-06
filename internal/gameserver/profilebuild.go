@@ -92,6 +92,10 @@ func build315() *proto.Value {
 // f0 不是最大渔获重量，而是客户端世界时钟的游戏日内分钟；客户端在
 // 接收 307 后以它校准 24 倍速时钟。把鱼重写进这里会导致篝火等所有
 // 依赖世界时钟的功能把鱼重误当成时间。
+//
+// 注意：本函数不带 f5（完成咖啡订购）等统计计数，且当前全仓无调用点。
+// 档案下发统一走 buildStats322W；新增调用点若误用本函数，统计页计数卡会
+// 静默回到 0。
 func BuildStats322(_ context.Context, _ *store.DB, _ int64) *proto.Value {
 	return wiregen.MustMakeObj("kkmhfbeldpg", map[int]*proto.Value{
 		0: proto.U32(gameMinuteOfDayAt(time.Now())),
@@ -103,10 +107,20 @@ func BuildStats322(_ context.Context, _ *store.DB, _ int64) *proto.Value {
 // 时钟基址 = f13.f0，之后 ×24 流逝。钓鱼游锚点（f23.oieepfcgjgn）用同一
 // 连续坐标（见 f23 注释），基址回绕会让跨午夜的锚点与 W 错位 1440 分钟。
 // 昼夜时刻 = W mod 1440，连续值 mod 回后与原日内分钟一致。
-func buildStats322W(wNow int64) *proto.Value {
+//
+// 玩家信息「统计」页顶部的计数卡不在 3/2 的 321 上，而是这张档案统计子块：
+// 2026-12-06 实机探针在 321 的 f11/f13(U64)、f22(U32) 与 322 的
+// f1~f3/f5~f7(U32) 同时打哨兵后，只有 322 的 f2/f3/f5/f6/f7 点亮对应卡片。
+//
+//	f2 损坏的钓竿  f3 损坏的渔轮  f5 完成咖啡订购
+//	f6 已参加赛事  f7 已赢赛事
+//
+// 目前只接 f5（本次需求）；f2/f3/f6/f7 尚未接入数据源，保持 0。
+func buildStats322W(wNow, cafeOrdersCompleted int64) *proto.Value {
 	return wiregen.MustMakeObj("kkmhfbeldpg", map[int]*proto.Value{
 		0: proto.U32(uint32(wNow)),
 		4: build315(),
+		5: proto.U32(uint32(cafeOrdersCompleted)),
 	})
 }
 
@@ -276,6 +290,14 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 		s.log.Warn("奖杯鱼种数读取失败，按 0 下发", "uid", uid, "err", rareErr)
 	}
 
+	// 统计页「完成咖啡订购」= cafe_order_completion 的行数。该表按
+	// (uid, order_id) 唯一，回执重放与同单重交不会重复计；查询失败按 0
+	// 下发，不能让整个档案响应失败。
+	cafeOrdersCompleted, cafeErr := s.DB.CafeOrdersCompleted(ctx, uid)
+	if cafeErr != nil {
+		s.log.Warn("咖啡厅完成订单数读取失败，按 0 下发", "uid", uid, "err", cafeErr)
+	}
+
 	// f24(pdomjfdnghk/dlgnjgfjcaj).emegkdcimkp 是欢乐时光状态枚举（客户端
 	// RUIHappyHourWidget 的 0~4 分支）：0=未开放（显示"需要高级会员"）、
 	// 1=已就绪（无倒计时）、2=下一场时间、3=进行中（按剩余分钟倒计时）、
@@ -330,7 +352,7 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 		10: proto.U32(membershipKind),
 		11: proto.U64(membershipExp),
 		12: s.buildPose308(ctx, uid),
-		13: buildStats322W(wNow),
+		13: buildStats322W(wNow, cafeOrdersCompleted),
 		14: proto.U32(0),
 		15: proto.U32(profileFlags),
 		16: proto.U32(uint32(rareCatches)),

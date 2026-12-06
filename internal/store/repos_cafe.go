@@ -112,6 +112,17 @@ func (d *DB) GetCafeOrders(ctx context.Context, uid int64, scene, level string, 
 	return orders, nil
 }
 
+// CafeOrdersCompleted 返回玩家已完成的咖啡厅订单数（统计页「完成咖啡订购」）。
+// cafe_order_completion 按 (uid, order_id) 唯一，回执重放与同单重交不会重复计数。
+func (d *DB) CafeOrdersCompleted(ctx context.Context, uid int64) (int64, error) {
+	if uid <= 0 {
+		return 0, nil
+	}
+	var n int64
+	err := d.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM cafe_order_completion WHERE uid=?`, uid).Scan(&n)
+	return n, err
+}
+
 // SubmitCafeOrder 原子扣鱼、支付金币并保存交付回执；同一玩家同单只支付一次。
 func (d *DB) SubmitCafeOrder(ctx context.Context, uid int64, scene, orderID string, fishGUIDs []string, now int64) (*CafeOrderSubmitResult, error) {
 	scene, orderID = strings.TrimSpace(scene), normalizeMarketOfferGUID(orderID)

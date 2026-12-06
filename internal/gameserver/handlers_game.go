@@ -1382,7 +1382,7 @@ func hFishingPull(ctx *Ctx) ([]byte, bool) {
 	if needsConfirmation {
 		nibble = srv.hookNibbleEnabled() && !pending.LuckProtected && pending.BiteQuality == "nibble"
 		if !wasHooked && !nibble {
-			nibble = hookRetentionFails(pending)
+			nibble = srv.hookRetentionFails(pending)
 		}
 		if !nibble {
 			st.Hooked = true
@@ -1490,7 +1490,7 @@ func hFishingHooked(ctx *Ctx) ([]byte, bool) {
 	// 钩型保持率只在首次中钩确认时抽样一次；已经 Hooked 的早期确认
 	// 或登录恢复不再重抽，但仍需为这尾鱼记录一次确认完成。
 	nibble := pending != nil && srv.hookNibbleEnabled() && !pending.LuckProtected && pending.BiteQuality == "nibble"
-	if pending != nil && !wasHooked && !nibble && hookRetentionFails(pending) {
+	if pending != nil && !wasHooked && !nibble && srv.hookRetentionFails(pending) {
 		pending.BiteQuality = "nibble"
 		nibble = true
 	}

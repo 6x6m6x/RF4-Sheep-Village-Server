@@ -29,6 +29,7 @@ const (
 
 const (
 	tunableHookNibbleEnabled      = "hook_nibble_enabled"
+	tunableHookNibbleRate         = "hook_nibble_rate"
 	tunableHookSpawnMatchStrength = "hook_spawn_match_strength"
 	tunableTwoStageHuntEnabled    = "two_stage_hunt_enabled"
 	tunableBiteWatchdogEnabled    = "bite_watchdog_enabled"
@@ -39,6 +40,20 @@ func (s *Server) hookNibbleEnabled() bool {
 		return false
 	}
 	return s != nil && s.tunableF(tunableHookNibbleEnabled, 0) != 0
+}
+
+// hookSolidP 返回本服当前的稳定入口概率（1 - 嘬饵率）。嘬饵率只由后台可调的
+// hook_nibble_rate 决定，不读鱼重与钩型几何：嘬饵是鱼对饵料的试探行为，钩号
+// 大小不改变鱼想不想嘬一口。型号级微调仍走钩型档案的 solid_scale。
+func (s *Server) hookSolidP() float64 {
+	rate := hookVacuousNibbleRate
+	if s != nil {
+		rate = s.tunableF(tunableHookNibbleRate, hookVacuousNibbleRate)
+	}
+	if math.IsNaN(rate) || math.IsInf(rate, 0) {
+		rate = hookVacuousNibbleRate
+	}
+	return 1 - clampUnit(rate)
 }
 
 func (s *Server) gradeRatioEnabled() bool {
@@ -459,31 +474,56 @@ func (s *Server) hookBiteDelayFactorForRig(ctx context.Context, uid int64, rod s
 	return hookBiteDelayFactor(s.loadGearSpecForRig(ctx, ids, rod))
 }
 
+// hookVacuousNibbleRate 是嘬饵判定与钩型几何无关时的默认嘬饵基线：约 4% 的首次
+// 抬竿会被判成"鱼只嘬了饵没吞钩"。它只描述鱼对饵料的试探行为，与钩号大小无关。
+const hookVacuousNibbleRate = .04
+
+// hookVacuousSolid 由基线嘬饵率换算出的稳定入口概率。保留该常量供不依赖 Server
+// 的调用方（钩型档案测试）复用同一口径。
+const hookVacuousSolid = 1 - hookVacuousNibbleRate
+
 // hookSolidHold 返回普通鱼的稳定入口概率与中钩后保持率。
 // 蓝冠不走这里，蓝冠由 luckProtected 直接保送。
+//
+// 两条概率的来源必须分开，这是本函数的核心约束：
+//
+//   - solid（嘬饵）：嘬饵是鱼对饵料的试探行为，取决于饵型、水温、鱼种习性与
+//     摄食欲望。钩号大小不改变鱼想不想嘬一口，因此 solid 不读鱼重与钩门容量，
+//     恒为基线值。旧实现用 r=鱼重/hookGapeG 压 solid 到下限 0.15，等于把"钩太小"
+//     翻译成"高概率抬竿被判嘬饵离场"：新手 3.3mm 钩（hookGapeG≈388g）遇 500g 鱼
+//     嘬饵 26%、860g 鱼 68%、995g 鱼 83%，而这正是站内 47.5% 的发鱼区间；钩号在
+//     官方本体里只决定钩条强度与外观。
+//
+//   - hold（保持率）：钩门塞不下更大的鱼嘴是几何事实，鱼重超过钩门容量后按超载
+//     程度下降。但下限只到 0.75，超载的主要后果交给钩条强度（gear_damage 的
+//     HookStrengthKg 断件路径）表现成拉断/拉直，而不是静默脱钩。
+//
+// 大钩配小鱼（鱼远小于钩门）不加任何惩罚：鱼不吃大钩属于发鱼端的选择性
+// （hookSpawnCompatibility 的 r<0.25 分支），发生在鱼被推到玩家面前之前。
 func hookSolidHold(weightG int64, spec gearPhysicsSpec) (solid, hold float64) {
+	return hookSolidHoldAt(hookVacuousSolid, weightG, spec)
+}
+
+// hookSolidHoldAt 以调用方给定的稳定入口概率 solid 为基线，只计算保持率。
+// 拆出来是为了让 Server 侧能把后台可调的嘬饵率注入进来，而钩型档案等纯函数
+// 调用方仍可使用默认基线。
+func hookSolidHoldAt(solid float64, weightG int64, spec gearPhysicsSpec) (float64, float64) {
+	hold := 1.0
 	if weightG <= 0 || !spec.HookPresent {
-		return .98, .98
+		return solid, hold
 	}
 	gape := hookGapeG(spec)
 	if gape <= 0 {
-		return .98, .98
+		return solid, hold
 	}
 	r := float64(weightG) / gape
-	solid = .96 - .45*math.Max(0, r-.8)
-	if r < .25 {
-		solid *= .55 + 1.8*r
-	}
-	solid = groundbaitClamp(solid, .15, .96)
 	if r <= 1 {
 		// 鱼重没有超过钩型入口容量时，既然已经中钩，就不再做随机保钩失败。
-		// 这样正常鱼不会因为 2% 掷骰在 1~2 秒后突然脱钩；只有明显超过钩容量的
+		// 这样正常鱼不会因为几率的掷骰在 1~2 秒后突然脱钩；只有明显超过钩容量的
 		// 鱼才按超载程度降低保持率。
-		hold = 1
-	} else {
-		hold = groundbaitClamp(.98-.30*(r-1), .50, .98)
+		return solid, hold
 	}
-	return
+	return solid, groundbaitClamp(.98-.30*(r-1), .75, .98)
 }
 
 // hookSpawnCompatibility 是发鱼阶段的几何软匹配权重，只描述鱼重与钩入口容量
@@ -571,22 +611,41 @@ func (s *Server) applyHookBiteQuality(f *RolledFish, spec gearPhysicsSpec) {
 		f.LuckProtected = true
 		return
 	}
-	solid, hold := hookSolidHold(f.WeightG, spec)
+	solid, hold := hookSolidHoldAt(s.hookSolidP(), f.WeightG, spec)
+	// 保持率 hold 是唯一还读钩型几何的量（鱼重超过钩门容量时按超载程度下降），
+	// 因此仍然只在发鱼端的钩型筛选同样作用于本尾鱼时才允许惩罚抬竿端。档位比例
+	// 独占发鱼权重（默认配置）或奖杯保底跳过软匹配时，钩型从未参与筛选，抬竿端
+	// 不得单边按几何扣鱼，此时交还给钓组物理（竿/线/轮）与钩条强度裁决。
+	//
+	// solid（嘬饵）不再受这条闸门约束：它已经不读钩型几何，是一个与钩号无关的
+	// 固定嘬饵基线，鱼嘬饵是摄食行为而不是钩太小的后果。若继续把 solid 一起归零，
+	// 默认配置（档位比例开启）下嘬饵开关会完全空转，玩家永远看不到嘬饵与空竿。
+	if !f.HookSpawnMatched {
+		hold = 1
+	}
 	if p, ok := s.hookBiteProfileFor(spec.HookItemID); ok {
 		solid, hold = applyHookBiteProfile(f.WeightG, spec, p, solid, hold)
 	}
 	f.HookHoldP = hold
-	if s.hookNibbleEnabled() && rand.Float64() > solid {
+	if s.hookNibbleEnabled() && s.rollHookFloat() > solid {
 		f.BiteQuality = "nibble"
 	}
 }
 
-func hookRetentionFails(f *RolledFish) bool {
+// rollHookFloat 返回 [0,1) 随机数；测试可替换 Server.randFloat。
+func (s *Server) rollHookFloat() float64 {
+	if s != nil && s.randFloat != nil {
+		return s.randFloat()
+	}
+	return rand.Float64()
+}
+
+func (s *Server) hookRetentionFails(f *RolledFish) bool {
 	if hookRejectDisabled { // 用户补丁：彻底关闭脱钩
 		return false
 	}
 	return f != nil && !f.LuckProtected && f.BiteQuality == "solid" &&
-		f.HookHoldP > 0 && rand.Float64() > f.HookHoldP
+		f.HookHoldP > 0 && s.rollHookFloat() > f.HookHoldP
 }
 
 func (s *Server) fishFreshwaterHuntReadiness(ctx context.Context, key string, c fishRollContext, h *fishHuntState) fishHuntReadiness {
@@ -817,20 +876,22 @@ func (s *Server) sampleHuntBand(ctx context.Context, key string, grade int64, mo
 }
 
 func (s *Server) sampleHuntWeight(ctx context.Context, key string, modeMult, scale, capG float64, c fishRollContext,
-	h *fishHuntState) (int64, int64, fishHuntReadiness) {
+	h *fishHuntState) (int64, int64, fishHuntReadiness, bool) {
 	readiness := s.fishHuntReadiness(ctx, key, c, h)
+	hookMatched := false
 	if s.gradeRatioEnabled() {
 		// 档位比例是总开关：不得再叠加鱼猎阶段、奖杯保底/补偿或钩型软匹配。
 		weight := s.sampleWeightDB(ctx, key, modeMult, scale, capG, c)
 		if weight <= 0 {
-			return 0, 0, readiness
+			return 0, 0, readiness, false
 		}
-		return weight, s.rollGradeForRoll(ctx, key, weight, c), readiness
+		return weight, s.rollGradeForRoll(ctx, key, weight, c), readiness, false
 	}
 	w1, w2, w3, w4, force := s.fishHuntWeights(readiness.Mode, readiness.Stage, h, c.skill.TrophyLuck, readiness.Comp)
 	if strength := s.effectiveHookSpawnMatchStrength(); strength > 0 && !force {
 		compat := s.hookSpawnCompatibilityByGrade(ctx, c, key, scale, modeMult)
 		applyHookSpawnMatch(&w1, &w2, &w3, &w4, compat, strength)
+		hookMatched = true
 	}
 	if capG > 0 {
 		lines := s.cachedSettleStatics(ctx, c, key)
@@ -871,7 +932,7 @@ func (s *Server) sampleHuntWeight(ctx context.Context, key string, modeMult, sca
 	if capG > 0 && weight > int64(capG) {
 		weight = int64(capG)
 	}
-	return weight, selectedGrade, readiness
+	return weight, selectedGrade, readiness, hookMatched
 }
 
 func (s *Server) recordHuntBite(ctx context.Context, h *fishHuntState) {

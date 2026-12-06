@@ -284,7 +284,9 @@ func TestHookNibbleSwitchKeepsProfileHoldMultiplier(t *testing.T) {
 	if f.BiteQuality != "solid" {
 		t.Fatalf("关闭嘬饵后不得再产生 nibble: %+v", f)
 	}
-	if math.Abs(f.HookHoldP-.25) > 1e-9 {
+	// PR#693：保持率下限由几何基线决定，该鱼未超钩容量时 hold=1，
+	// 后台保持率倍率 0.5 仍生效 → HookHoldP=0.5（旧语义几何 hold=0.5 再乘倍率得 0.25）。
+	if math.Abs(f.HookHoldP-.5) > 1e-9 {
 		t.Fatalf("后台保持率倍率仍应生效，HookHoldP=%.4f", f.HookHoldP)
 	}
 }
@@ -637,11 +639,13 @@ func TestHookQualityPrefersDifferentFishSizes(t *testing.T) {
 	if hookScore(tiny) >= hookScore(large) {
 		t.Fatalf("大钩评分应高于小钩: tiny=%.2f large=%.2f", hookScore(tiny), hookScore(large))
 	}
-	if solid, _ := hookSolidHold(100, large); solid >= .9 {
-		t.Fatalf("大钩遇 100g 小鱼不应有稳定入口，solid=%.2f", solid)
+	// PR#693：嘬饵率已与钩型几何解耦，solid 恒为固定基线（约 0.96），
+	// 大小钩的适配差异移到保持率 hold 与发鱼端 hookSpawnCompatibility。
+	if solid, _ := hookSolidHold(100, large); math.Abs(solid-hookVacuousSolid) > 1e-9 {
+		t.Fatalf("solid 应为与钩型无关的基线 %.2f，实得 %.2f", hookVacuousSolid, solid)
 	}
-	if solid, _ := hookSolidHold(20_000, tiny); solid >= .9 {
-		t.Fatalf("小钩遇 20kg 大鱼不应有稳定入口，solid=%.2f", solid)
+	if solid, _ := hookSolidHold(20_000, tiny); math.Abs(solid-hookVacuousSolid) > 1e-9 {
+		t.Fatalf("solid 应为与钩型无关的基线 %.2f，实得 %.2f", hookVacuousSolid, solid)
 	}
 }
 

@@ -313,3 +313,35 @@ func TestCafeLegacyPricingNumberDoesNotSkipReelMigrations(t *testing.T) {
 		})
 	}
 }
+
+// TestCafeOrdersCompletedCountsPerPlayerAndErrors 锁定完成单计数的口径：
+// 只数本玩家、uid<=0 返回 0、缺表时向上返回错误（由调用方降级为 0）。
+func TestCafeOrdersCompletedCountsPerPlayerAndErrors(t *testing.T) {
+	db := openIntegrityTestDB(t)
+	ctx := context.Background()
+	if n, err := db.CafeOrdersCompleted(ctx, 0); err != nil || n != 0 {
+		t.Fatalf("uid<=0 应返回 0，实得 n=%d err=%v", n, err)
+	}
+	insert := func(uid int64, orderID string) {
+		t.Helper()
+		if _, err := db.SQL.Exec(`INSERT INTO cafe_order_completion(uid,order_id,reward_cents,fish_guids_json,completed_at) VALUES(?,?,?,?,?)`,
+			uid, orderID, 100, `[]`, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(1, "order_a")
+	insert(1, "order_b")
+	insert(2, "order_a")
+	if n, err := db.CafeOrdersCompleted(ctx, 1); err != nil || n != 2 {
+		t.Fatalf("玩家 1 完成单=%d err=%v，期望 2", n, err)
+	}
+	if n, err := db.CafeOrdersCompleted(ctx, 2); err != nil || n != 1 {
+		t.Fatalf("玩家 2 完成单=%d err=%v，期望 1", n, err)
+	}
+	if _, err := db.SQL.Exec(`DROP TABLE cafe_order_completion`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CafeOrdersCompleted(ctx, 1); err == nil {
+		t.Fatal("缺表时应返回错误，交给调用方降级")
+	}
+}

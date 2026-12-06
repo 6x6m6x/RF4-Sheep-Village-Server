@@ -84,8 +84,8 @@ func TestFish27UnknownSpeciesFallback(t *testing.T) {
 // TestFish27F19AutoHookByRigFamily 验证 27.f19 的钓法口径。官方真服抓包
 // （2026-11-10/11，11 个 14/14 逐帧解码）：沉底/海钓/路亚 f19 恒为精确 1.0，
 // 浮钓族为 0.001~0.0024 连续小值（随鱼种/重量上行）——f19 是客户端行为 105
-// 自动上钩尝试的强度输入，非布尔启用位。tunable float_f19_force_one 非 0 时
-// 浮钓族也强制 1（浮钓静置不上钩的应急回滚）。
+// 自动上钩尝试的强度输入，非布尔启用位。PR#688 后 tunable float_f19_force_one
+// 缺省为 1，浮钓族默认也强制 1（静置也会中鱼）；显式置 0 才回落到校准曲线。
 func TestFish27F19AutoHookByRigFamily(t *testing.T) {
 	srv := NewServer(config.Game{Tunnel: config.Tunnel{PSK: "contract"}}, logging.Discard(), nil)
 	mk := func(species string) *RolledFish {
@@ -99,17 +99,20 @@ func TestFish27F19AutoHookByRigFamily(t *testing.T) {
 			}
 		}
 	}
-	// 浮钓族(1)：走鱼种校准曲线 / fallback 曲线，官方量级 (0, 0.01) 小值。
+	// 浮钓族(1)：PR#688 后缺省强制 1（静置也会中鱼）。
+	for _, species := range []string{"c.roach", "not_in_calib"} {
+		got := f32At(srv.buildFish27(mk(species), "", "", 1), 19)
+		if got != 1 {
+			t.Fatalf("浮钓 %s f19=%f，期望缺省 1", species, got)
+		}
+	}
+	// 显式置 0 回落到按鱼种/重量校准的官方量级小值 (0, 0.01)。
+	srv.tunCache = map[string]float64{"float_f19_force_one": 0}
+	srv.tunAt = time.Now()
 	for _, species := range []string{"c.roach", "not_in_calib"} {
 		got := f32At(srv.buildFish27(mk(species), "", "", 1), 19)
 		if got <= 0 || got >= 0.01 {
-			t.Fatalf("浮钓 %s f19=%f，期望官方量级小值 (0, 0.01)", species, got)
+			t.Fatalf("float_f19_force_one=0 时浮钓 %s f19=%f，期望官方量级小值 (0, 0.01)", species, got)
 		}
-	}
-	// 应急回滚开关：浮钓族也应恢复为精确 1。
-	srv.tunCache = map[string]float64{"float_f19_force_one": 1}
-	srv.tunAt = time.Now()
-	if got := f32At(srv.buildFish27(mk("c.roach"), "", "", 1), 19); got != 1 {
-		t.Fatalf("float_f19_force_one=1 时浮钓 f19=%f，期望 1", got)
 	}
 }

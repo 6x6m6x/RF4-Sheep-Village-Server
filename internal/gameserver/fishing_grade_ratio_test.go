@@ -199,7 +199,7 @@ func TestGradeRatioOverridesFishHuntStageWeights(t *testing.T) {
 	c := fishRollContext{cache: newFishingRollCache()}
 	ctx := context.Background()
 	for i := 0; i < 80; i++ {
-		weight, grade, readiness := srv.sampleHuntWeight(ctx, "perch", 1, 1, 0, c, &fishHuntState{})
+		weight, grade, readiness, _ := srv.sampleHuntWeight(ctx, "perch", 1, 1, 0, c, &fishHuntState{})
 		if weight <= 0 {
 			t.Fatalf("第 %d 次抽样没有结果", i)
 		}

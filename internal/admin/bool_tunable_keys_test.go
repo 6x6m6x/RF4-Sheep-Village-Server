@@ -30,6 +30,7 @@ var expectedBoolTunableKeys = []string{
 	"fish_hunt_enabled",
 	"two_stage_hunt_enabled",
 	"hook_nibble_enabled",
+	"float_f19_force_one",
 	"event_anniversary_enabled",
 	"event_newyear_enabled",
 	"condition_health_enabled",

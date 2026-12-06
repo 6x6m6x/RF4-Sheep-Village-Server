@@ -39,6 +39,7 @@ const OTHER = [
   ['condition_health_enabled', '饥饿和寒冷会掉血', '关闭后生命值始终是满的，药品也不会消耗。', '1'],
   ['condition_fishing_pause_enabled', '钓鱼时精力不恢复', '竿在水里时精力暂停恢复，收竿后再恢复。关闭则一直正常恢复。', '1'],
   ['hook_nibble_enabled', '鱼会先嘬饵', '鱼咬钩前先轻嘬几下，抬竿太早会钓空。关闭后第一次抬竿不会判嘬饵。', '0'],
+  ['float_f19_force_one', '浮钓自动上钩强度', '开启后浮钓族也按其他钓法的满强度上报（静置也会中鱼）；关闭则回到按鱼种、重量校准的曲线值，浮钓需要等黑漂。默认开。', '1'],
   ['bite_pace_enabled', '饵效控速', '开启后来鱼快慢由饵与动作共同决定：底钓/浮钓看饵对不对口；路亚/海钓铁板还看收线动作对不对口——饵与动作都对口时 1.5~6 秒内来鱼，动作不对口像差饵一样长时间才有鱼。只控节奏，不改出什么鱼。', '0'],
 ];
 
@@ -106,6 +107,7 @@ export default async function rules() {
     section({ title: '其他', body: h('div', {},
       OTHER.map(([k, l, d, def]) => form.row({ key: k, label: l, help: d, kind: 'bool', def }, val(k, def))),
       form.row({ key: 'hook_spawn_match_strength', label: '鱼钩大小影响出鱼', help: '0 表示不影响；1 表示大钩更容易钓到大鱼、小钩更容易钓到小鱼；2 更明显。选「按比例出鱼」时不起作用。', kind: 'float', min: 0, max: 2, def: '0' }, val('hook_spawn_match_strength', '0')),
+      form.row({ key: 'hook_nibble_rate', label: '嘬饵概率', help: '抬竿时鱼只嘬饵没吞钩的概率，0~1。与钩号大小无关，钩型档案的咬口倍率仍会叠加。默认 0.04。', kind: 'float', min: 0, max: 1, def: '0.04' }, val('hook_nibble_rate', '0.04')),
       h('p', { class: 'muted small', style: { margin: '18px 0 6px', fontWeight: 600 }, text: '鱼会咬断线组（与常规张力断线互不影响，默认关）' }),
       BITE_OFF.map(([k, l, d, def, kind, unit, min, max]) =>
         form.row({ key: k, label: l, help: d, kind: kind || 'bool', def, unit, min, max }, val(k, def)))) }));

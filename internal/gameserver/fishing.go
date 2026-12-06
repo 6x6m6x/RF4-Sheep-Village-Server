@@ -340,7 +340,11 @@ type RolledFish struct {
 	BiteQuality    string  // solid / nibble
 	HookHoldP      float64 // 钩型保持率；蓝冠天命鱼固定 1
 	LuckProtected  bool    // 蓝冠天命保护
-	HookConfirmed  bool    // 本尾鱼已经通过首次中钩确认，后续重放不再抽样/扣饵
+	// HookSpawnMatched 记录本尾鱼在发鱼端是否真的经过了钩型软匹配筛选。
+	// 抬竿端的钩型几何惩罚只允许作用在被筛选过的鱼上：档位比例独占发鱼权重
+	// 或奖杯保底跳过软匹配时，钩型从未参与筛选，抬竿端不得单边惩罚。
+	HookSpawnMatched bool
+	HookConfirmed    bool // 本尾鱼已经通过首次中钩确认，后续重放不再抽样/扣饵
 	HuntStage      int     // 发鱼时的鱼猎阶段；用于结算保底，不随入护时状态变化
 	HuntStageKnown bool
 
@@ -1676,9 +1680,10 @@ func (s *Server) rollFishFromDBWithRules(loc, bait string, gearCapKg float64, bo
 		key := weightedChoice(keys, wts)
 		var w, grade int64
 		var huntReady fishHuntReadiness
+		hookMatched := false
 		if s.huntStateEnabled() && c.uid > 0 {
 			h := s.loadFishHuntState(cctx, c.uid, c.loc, c.spot)
-			w, grade, huntReady = s.sampleHuntWeight(cctx, key,
+			w, grade, huntReady, hookMatched = s.sampleHuntWeight(cctx, key,
 				s.baitWeightModeForRoll(key, c.baits, c), scale, capG, c, h)
 			if w > 0 {
 				s.recordHuntBite(cctx, h)
@@ -1711,11 +1716,12 @@ func (s *Server) rollFishFromDBWithRules(loc, bait string, gearCapKg float64, bo
 		length := speciesLengthM(key, lk, lp, float64(w))
 		length = math.Round(length*100000) / 100000
 		f := &RolledFish{
-			FishGUID: newFishGUID(),
-			Species:  key,
-			Grade:    grade,
-			WeightG:  w,
-			LengthM:  length,
+			FishGUID:         newFishGUID(),
+			Species:          key,
+			Grade:            grade,
+			WeightG:          w,
+			LengthM:          length,
+			HookSpawnMatched: hookMatched,
 		}
 		if s.huntStateEnabled() && c.uid > 0 {
 			f.HuntStage = huntReady.Stage
@@ -2954,13 +2960,12 @@ func fight27StaticsForMode(species string, w float64, grade int64, marine, group
 }
 
 // buildFish27 构造 27 判鱼对象。
-// rigType 决定 27.f19 口径：官方真服抓包（2026-11-10/11，11 个 14/14）显示
-// 沉底/海钓/路亚的 f19 恒为 1.0（精确值 0x3f800000），浮钓族则是 0.001~0.0024
-// 的连续小值、随鱼种/重量上行——f19 是客户端行为 105 自动上钩尝试的强度输入，
-// 不是布尔启用位。浮钓官方低值下自动上钩仍发生但时延拉长（+4.4~11.6s vs 其他
-// 钓法 +0.3~1.1s），故浮钓族保留按鱼种/重量校准的曲线值，其余钓法固定 1。
-// tunable float_f19_force_one 非 0 时浮钓族也强制 1.0（回滚到全钓法 1 的口径，
-// 用于浮钓静置不上钩的应急恢复）。
+// rigType 决定 27.f19 口径。f19 是客户端行为 105 自动上钩尝试的强度输入，不是
+// 布尔启用位：官方真服抓包（2026-11-10/11，11 个 14/14）里浮钓族下发的是随
+// 鱼种/重量上行的小值，其余钓法恒为 1.0（精确值 0x3f800000）。低值会让自动上钩
+// 只在兜底时机发生，浮钓玩家因此被要求"非黑漂不上鱼"的看漂手感。浮钓族默认按
+// tunable float_f19_force_one（缺省 1）强制 1.0，把自动上钩强度还原成"静置也会
+// 中鱼"；置 0 可回滚到按鱼种/重量校准的曲线值。
 func (s *Server) buildFish27(f *RolledFish, hookGUID, gearGuid string, rigType int64) *proto.Value {
 	w := float64(f.WeightG)
 	st := fight27StaticsForMode(f.Species, w, f.Grade, s.fishMarineGroupHit(f.Species), s.fishFightGroupFallback())
@@ -2968,7 +2973,7 @@ func (s *Server) buildFish27(f *RolledFish, hookGUID, gearGuid string, rigType i
 	f12v, f13v, f14v, f15v := 0.0, st.f13, st.f14, st.f15
 	f16v, f17v, f18v := st.f16, st.f17, st.f18
 	f19v, f20v := st.f19, st.f20
-	if !floatRigTypes[rigType] || s.tunableF("float_f19_force_one", 0) != 0 {
+	if !floatRigTypes[rigType] || s.tunableF("float_f19_force_one", 1) != 0 {
 		f19v = 1
 	}
 	profile := s.fishFightProfileFor(f)

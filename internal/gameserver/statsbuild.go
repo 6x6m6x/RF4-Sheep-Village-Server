@@ -258,8 +258,10 @@ func (s *Server) buildStats321(ctx context.Context, uid int64) (*proto.Value, er
 	// 19 饵料聚合 20 制作聚合 21 拟饵聚合
 	// 11/13/22 语义未定，恒发 0；9（冒险鱼）缺业务口径，发 null。
 	//
-	// 注意 11/13 不是「损坏的钓竿/渔轮」：按该假设下发实测后，面板对应卡片
-	// 仍显示 0，故不得用未证实的语义占用槽位。
+	// 面板顶部的计数卡（损坏的钓竿/渔轮、完成咖啡订购、赛事）不在这张 321
+	// 上：2026-12-06 实机探针在 321 的 f11/f13(U64)、f22(U32) 与 307.f13 的
+	// f1~f3/f5~f7(U32) 同时打哨兵后，只有 307.f13 的 f2/f3/f5/f6/f7 对应点亮。
+	// 它们由档案 307 的统计子块（322）承载，见 buildStats322W。
 	return wiregen.MustMakeObj("jahbacemfof", map[int]*proto.Value{
 		0: proto.U32(uint32(total)),
 		1: proto.U32(uint32(rare)),

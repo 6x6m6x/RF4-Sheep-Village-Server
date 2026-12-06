@@ -508,6 +508,7 @@ var boolTunableKeys = map[string]bool{
 	"marine_layer_enabled": true, "happy_hour_enabled": true,
 	"grade_ratio_enabled": true, "fish_hunt_enabled": true,
 	"two_stage_hunt_enabled": true, "hook_nibble_enabled": true,
+	"float_f19_force_one": true,
 	"event_anniversary_enabled": true, "event_newyear_enabled": true,
 	"condition_health_enabled": true, "condition_fishing_pause_enabled": true,
 	"bite_pace_enabled": true,
@@ -577,6 +578,13 @@ func (s *Server) handleTunableSet(w http.ResponseWriter, r *http.Request) {
 		v, err := strconv.ParseFloat(req.Value, 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 2 {
 			httpError(w, 400, "钩型发鱼软匹配强度必须在 0~2")
+			return
+		}
+	}
+	if req.Key == "hook_nibble_rate" {
+		v, err := strconv.ParseFloat(req.Value, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+			httpError(w, 400, "嘬饵率必须在 0~1")
 			return
 		}
 	}

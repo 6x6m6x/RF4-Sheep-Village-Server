@@ -203,7 +203,13 @@ func hSocialUserProfile(ctx *Ctx) ([]byte, bool) {
 		9: decks,
 	}
 	if s := ctx.Sess.Srv; s != nil && s.DB != nil {
-		if stats322 := buildStats322W(worldTotalGameMin(time.Now())); stats322 != nil {
+		// 24/18 他人资料卡的统计块同样带「完成咖啡订购」（307.f13.f5）；
+		// 查询失败按 0 下发，不让资料卡整页失败。
+		cafeOrdersCompleted, cafeErr := s.DB.CafeOrdersCompleted(ctx.Sess.pushCtx(), uid)
+		if cafeErr != nil {
+			ctx.Log.Warn("24/18 咖啡厅完成订单数读取失败，按 0 下发", "uid", uid, "err", cafeErr)
+		}
+		if stats322 := buildStats322W(worldTotalGameMin(time.Now()), cafeOrdersCompleted); stats322 != nil {
 			fields[1] = stats322
 		}
 		// 官服 f2=obj321 鱼类记录：复用 3/2 的 buildStats321，鱼卡片/纪录卡完整。
