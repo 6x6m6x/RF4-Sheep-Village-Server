@@ -44,6 +44,17 @@ const (
 	// castNominalTestAnchorG 是标称曲线的锚点 Test 上限：该档对应官服 UL
 	// 实测 27m（满技能）。
 	castNominalTestAnchorG = 4.0
+
+	// maxCastDistanceM 是 14/2 上报距离的物理上限（米）。
+	//
+	// 服务端不拿模型值（actionMaxM）去 clamp 客户端上报的真实落点：模型只是
+	// 同一个物理量的估计，用它收口会把估计误差变成玩家侧的真实损失（详见
+	// handlers_game.go 中 castM 的注释）。这里只挡明显伪造或异常的值——14/2 的
+	// f0 是 F32，客户端可上报 NaN / Inf / 超大值。
+	//
+	// 取 150m 与成就系统 maxAchievementCastM 一致：既有锚点中最远的鲤鱼竿重装
+	// 实测也只有 135~146m，150m 足以拦住伪造值而不误伤真实远投。
+	maxCastDistanceM = 150.0
 )
 
 // 标称曲线的截距与指数。用 var 而非 const，便于测试按锚点重定标

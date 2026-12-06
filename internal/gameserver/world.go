@@ -284,63 +284,177 @@ func treeIntsDeep(v *proto.Value) []uint64 {
 	return out
 }
 
-// hPlaceBuyoutTx 处理 3/37 地点买断：
-// 已拥有检查、余额条件扣减、授权和流水在同一事务内完成。
+// hPlaceBuyoutTx 处理 3/37 地点买断 / 地图捆绑包购买：
+// 已拥有检查、余额条件扣减、授权、附赠物品与流水在同一事务内完成。
+//
+// 附赠物品在事务前只读构造，事务内插入；任一步失败整单回滚，不会出现
+// 「地图已买断、附赠道具没发」。三档共用同一份清单，因此按地图而不是按价格
+// 记账：同一地图只发一次附赠物品；已拥有地图（旧版本买断、当时还没有附赠
+// 逻辑）但从未发过时允许再买一次并补发。重复请求不再扣款也不再发奖
+// （请求级幂等仍由全局请求回执负责）。
 func hPlaceBuyoutTx(ctx *Ctx) ([]byte, bool) {
 	srv := ctx.Sess.Srv
 	if !srv.requireDB(ctx) {
 		return nil, false
 	}
 	uid := ctx.Sess.Userid
-	// bundleGrant 标记本次买断是否落在捆绑包价位，提交后再发附赠物品。
-	bundleGrant := false
 	cctx := ctx.Sess.pushCtx()
+	// 购买路径的失败必须回明确的业务错误：返回 nil,false 会落到兜底合成
+	// 的全零 307，客户端可能把零值档案当成成功。
+	fail := func(msg string) ([]byte, bool) {
+		ctx.ReplyFailure("System.InvalidOperationException", msg)
+		return nil, true
+	}
 	place, packet, price := parsePlaceBuyoutArgs(ctx.Tree)
 	tier := placeBuyoutPrice(place, packet)
+	validPrice := tier > 0 && price == tier
+	if !validPrice {
+		tiers, _ := placeBuyoutTiers[place]
+		ctx.Log.Info("3/37 价格与静态表不符或未授权，不扣款", "place", place,
+			"packet", packet, "price", price, "tiers", tiers)
+		return fail("地图价格已变化，请重新打开购买界面")
+	}
+
+	// 捆绑包配置与内含物必须在事务前只读构造：prepareNewItem 构造竿类会读库，
+	// 事务内只允许插入。任一件构造失败都拒绝购买，不能出现「扣款成功、道具不全」。
+	// 已购玩家先读标记跳过构造：配置漂移不应把幂等返回变成业务错误。
+	var bundle *premiumBundleDef
+	var planned []*store.Item
+	var purchasedPrice int64
+	var already bool
+	sameListUpgrade := false
+	if bundle = srv.premiumBundleFor(cctx, place, tier); bundle != nil {
+		var perr error
+		purchasedPrice, already, perr = srv.bundlePurchasedPrice(cctx, uid, place)
+		if perr != nil {
+			ctx.Log.Warn("3/37 预读捆绑包购买记录失败", "place", place, "err", perr)
+			return fail("购买失败，请重试")
+		}
+		// 已购档与本次档清单不同（铜湖 69.90 vs 89.90）时明确拒绝：
+		// 返回成功却不扣款、不发缺的道具，会让玩家以为升级成功。
+		// 北海三档共用同一份清单，跨档重试仍保持幂等成功。
+		if already && purchasedPrice != 0 && purchasedPrice != tier {
+			purchased := srv.premiumBundleFor(cctx, place, purchasedPrice)
+			if purchased == nil || !samePremiumBundleItems(purchased.Items, bundle.Items) {
+				ctx.Log.Info("3/37 已购其它档且清单不同，拒绝跨档补买", "place", place,
+					"purchased_price", purchasedPrice, "price", tier)
+				return fail("该地图已购买其它档礼包，无法重复购买")
+			}
+			sameListUpgrade = true
+		}
+		if !already {
+			planned, perr = srv.preparePremiumBundleItems(cctx, uid, bundle)
+			if perr != nil {
+				ctx.Log.Warn("3/37 捆绑包含内物构造失败，拒绝购买", "bundle", bundle.Name,
+					"place", place, "price", tier, "err", perr)
+				return fail("捆绑包内容暂不可用，请稍后重试或联系管理员")
+			}
+		}
+	}
 
 	tx, err := beginEconomyTx(cctx, srv.DB)
 	if err != nil {
 		ctx.Log.Warn("3/37 开启事务失败", "err", err)
-		return nil, false
+		return fail("购买失败，请重试")
 	}
 	defer func() { _ = tx.Rollback() }()
+	// 首条语句先取写锁（空更新），再读已拥有/购买标记，避免 DEFERRED 事务
+	// 读完快照再升级写锁时跨进程提交导致 SQLITE_BUSY_SNAPSHOT。
+	if err := ensureProfileTx(cctx, tx, uid); err != nil {
+		ctx.Log.Warn("3/37 档案写锁失败", "err", err)
+		return fail("购买失败，请重试")
+	}
 	var owned int
 	if err := tx.QueryRowContext(cctx, `SELECT COUNT(*) FROM place_access WHERE uid=? AND place=? AND kind='buyout'`,
 		uid, place).Scan(&owned); err != nil {
 		ctx.Log.Warn("3/37 查询已拥有地点失败", "place", place, "err", err)
-		return nil, false
+		return fail("购买失败，请重试")
 	}
-	validPrice := tier > 0 && price == tier
-	if owned == 0 && validPrice {
-		walletErr := applyWalletTx(cctx, tx, uid, 0, -tier, "buy", place, "", "place_buyout")
-		if walletErr != nil {
+	bought := false
+	boughtPrice := int64(0)
+	if bundle != nil {
+		boughtPrice, bought, err = bundlePurchasedPriceTx(cctx, tx, uid, place)
+		if err != nil {
+			ctx.Log.Warn("3/37 读取捆绑包购买记录失败", "place", place, "err", err)
+			return fail("购买失败，请重试")
+		}
+	}
+	if bought {
+		switch {
+		case boughtPrice == 0:
+			// 旧标记没有档价，保持升级前的幂等成功语义。
+		case boughtPrice == tier:
+			// 同档重试：不扣款、不发放。
+		case sameListUpgrade && boughtPrice == purchasedPrice:
+			// 同清单跨档（北海三档）：保持幂等成功。
+		default:
+			ctx.Log.Info("3/37 复核发现已购其它档且清单不同，拒绝跨档补买", "place", place,
+				"purchased_price", boughtPrice, "price", tier)
+			return fail("该地图已购买其它档礼包，无法重复购买")
+		}
+	}
+	// 预读与事务内复核不一致（标记被并发删除）时 planned 可能为空：
+	// 此时拒绝购买，绝不按「零道具」扣款。
+	if bundle != nil && !bought && len(bundle.Items) > 0 && len(planned) == 0 {
+		ctx.Log.Warn("3/37 购买状态复核不一致，拒绝购买", "place", place, "price", tier)
+		return fail("购买失败，请重试")
+	}
+	// 需要付款：首次买断地图，或已拥有地图但从未购买过捆绑包。
+	needCharge := !bought && (owned == 0 || bundle != nil)
+	paid := false
+	if needCharge {
+		if walletErr := applyWalletTx(cctx, tx, uid, 0, -tier, "buy", place, "", "place_buyout"); walletErr != nil {
 			if !errors.Is(walletErr, errInsufficientFunds) {
 				ctx.Log.Warn("3/37 金币扣款失败", "place", place, "tier", packet, "err", walletErr)
-				return nil, false
+				return fail("购买失败，请重试")
 			}
 			ctx.Log.Info("3/37 金币余额不足，不扣款", "place", place, "tier", packet)
-		} else {
+			return fail("余额不足，未购买地图捆绑包")
+		}
+		paid = true
+	}
+	var granted []*store.Item
+	switch {
+	case bought && owned != 0:
+		ctx.Log.Info("3/37 该地图捆绑包已购买，跳过重复发放", "place", place, "price", tier)
+	default:
+		if owned == 0 {
 			if _, err := tx.ExecContext(cctx, `
 				INSERT INTO place_access(uid, place, kind, ts) VALUES(?,?, 'buyout', ?)
 				ON CONFLICT(uid, place, kind) DO NOTHING`, uid, place, float64(time.Now().Unix())); err != nil {
 				ctx.Log.Warn("3/37 授予地点失败", "place", place, "err", err)
-				return nil, false
+				return fail("购买失败，请重试")
 			}
-			ctx.Log.Info("3/37 金币买断地图", "place", place, "tier", packet,
-				"gold", -tier, "gold_yuan", float64(tier)/100.0)
+			if paid {
+				ctx.Log.Info("3/37 金币买断地图", "place", place, "tier", packet,
+					"gold", -tier, "gold_yuan", float64(tier)/100.0)
+			}
 		}
-		bundleGrant = true
-	} else if owned == 0 {
-		tiers, _ := placeBuyoutTiers[place]
-		ctx.Log.Info("3/37 价格与静态表不符或未授权，不扣款", "place", place,
-			"packet", packet, "price", price, "tiers", tiers)
+		if bundle != nil && !bought {
+			rows, gerr := srv.grantPremiumBundleTx(cctx, tx, uid, planned)
+			if gerr != nil {
+				ctx.Log.Warn("3/37 捆绑包附赠物品发放失败，整单回滚", "place", place, "price", tier, "err", gerr)
+				return fail("购买失败，请重试")
+			}
+			if merr := markBundlePurchasedTx(cctx, tx, uid, place, tier); merr != nil {
+				ctx.Log.Warn("3/37 捆绑包购买记录写入失败，整单回滚", "place", place, "price", tier, "err", merr)
+				return fail("购买失败，请重试")
+			}
+			granted = rows
+			ctx.Log.Info("3/37 捆绑包附赠物品已发放", "bundle", bundle.Name, "place", place,
+				"price", tier, "granted", len(rows), "planned", len(planned))
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		ctx.Log.Warn("3/37 事务提交失败", "err", err)
-		return nil, false
+		return fail("购买失败，请重试")
 	}
-	if bundleGrant {
-		srv.grantPremiumBundle(cctx, ctx, uid, place, tier)
+	// 物品已随买断事务落库，客户端不会自动刷新：提交后立即逐件推 4/22。
+	// 不用 AfterResponse：回执落库失败/不发送响应时也仍要保证玩家看到道具。
+	for _, row := range granted {
+		if row != nil {
+			srv.pushItemUpdate(uid, row)
+		}
 	}
 	p, err := srv.BuildProfile307W(cctx, uid, worldTotalGameMin(time.Now()))
 	if err != nil {

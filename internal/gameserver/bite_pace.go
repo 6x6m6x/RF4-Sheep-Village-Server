@@ -719,7 +719,7 @@ func (s *Server) paceLureActionRearm(sess *Session, st *FishState) {
 	_, _, _, newTier := s.paceTierFor(combined)
 	if !st.PaceKnown || newTier <= st.PaceTier ||
 		!st.CastActive || !st.InWater || st.NeedBite || st.Hooked || st.Resolved ||
-		st.Pending != nil || st.PushSent || st.pushing != nil {
+		st.Pending != nil || st.pushing != nil {
 		st.mu.Unlock()
 		return
 	}
@@ -734,10 +734,11 @@ func (s *Server) paceLureActionRearm(sess *Session, st *FishState) {
 	bonus := s.fishingBonus(sess.pushCtx(), sess.Userid, rigType, gear)
 	pace, _, _ := s.paceLureStateForGroups(groups, baitScore, lureType, lureAction, ground)
 	st.mu.Lock()
-	// 复核：等待期间鱼可能已 Pending/PushSent（timer 到点、客户端确认），
-	// 动作也可能又变了（只升不降）。
+	// 复核：等待期间鱼可能已 Pending（timer 到点、客户端确认），
+	// 动作也可能又变了（只升不降）。PushSent 单看不算在途：它只在 Pending != nil
+	// 时才有意义（迟到 14/12 f0=6 会留下 Pending=nil + PushSent=true 的非法残留）。
 	if !st.PaceKnown || !st.CastActive || st.Hooked || st.Resolved ||
-		st.Pending != nil || st.PushSent || st.pushing != nil {
+		st.Pending != nil || st.pushing != nil {
 		st.mu.Unlock()
 		return
 	}

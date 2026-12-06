@@ -15,7 +15,10 @@ import (
 	"rf4server/internal/wiregen"
 )
 
-const sonarAssetSHA256 = "19b44b49f001e1e59723b9a7ed659770acdf9ffdf0fdc35359e340dc8803fa5e"
+const (
+	sonarAssetSHA256            = "19b44b49f001e1e59723b9a7ed659770acdf9ffdf0fdc35359e340dc8803fa5e"
+	archipelagoSonarAssetSHA256 = "86c0d336eeccba3aa8b2b5cd28d4cec5e9af351fe73b55d4591cbc1c50350a1c"
+)
 
 func TestSonarGridAsset(t *testing.T) {
 	normalized := bytes.ReplaceAll(sonarGridsJSON, []byte("\r\n"), []byte("\n"))
@@ -49,6 +52,73 @@ func TestSonarGridAsset(t *testing.T) {
 	}
 	if got := grids["loc12_273"]; got != (sonarGrid{level: "level_012_north_sea", topLeftX: 2480, topLeftZ: -1340, width: 470, length: 210, cellSize: 10}) {
 		t.Fatalf("loc12_273 几何=%+v", got)
+	}
+}
+
+func TestSonarArchipelagoGridAsset(t *testing.T) {
+	normalized := bytes.ReplaceAll(archipelagoSonarGridsJSON, []byte("\r\n"), []byte("\n"))
+	gotHash := fmt.Sprintf("%x", sha256.Sum256(normalized))
+	if gotHash != archipelagoSonarAssetSHA256 {
+		t.Fatalf("拉多加群岛声呐网格资产被改写: %s, 期望 %s", gotHash, archipelagoSonarAssetSHA256)
+	}
+
+	var asset sonarGridAsset
+	if err := json.Unmarshal(archipelagoSonarGridsJSON, &asset); err != nil {
+		t.Fatal(err)
+	}
+	if asset.SchemaVersion != 1 || asset.Profile != "4.0.25034" ||
+		asset.MapID != "level_011_ladoga_02" || asset.SourceLevel != "level22" {
+		t.Fatalf("群岛资产元数据不符: %+v", asset)
+	}
+	if asset.SourceSHA256 != "0e6caf7f7172fe703125a8fe117b8074e21bb3eb2d9fb547f3acb7ed8aabc11d" {
+		t.Fatalf("群岛资产来源哈希不符: %q", asset.SourceSHA256)
+	}
+	if len(asset.Grids) != 266 {
+		t.Fatalf("群岛网格数=%d, 期望 266", len(asset.Grids))
+	}
+
+	grids, err := loadArchipelagoSonarGrids()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grids) != 266 {
+		t.Fatalf("群岛资产加载后网格数=%d, 期望 266（坏条目被静默跳过）", len(grids))
+	}
+	sea, err := loadSonarGrids()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for systemID := range grids {
+		if _, exists := sea[systemID]; exists {
+			t.Fatalf("群岛网格键与北海冲突: %s", systemID)
+		}
+	}
+	if got := grids["loc11_99"]; got != (sonarGrid{
+		level: "level_011_ladoga_02", topLeftX: 692, topLeftZ: 1110,
+		width: 72, length: 76, cellSize: 4,
+	}) {
+		t.Fatalf("loc11_99 几何=%+v", got)
+	}
+	if got := grids["loc11_01"]; got != (sonarGrid{
+		level: "level_011_ladoga_02", topLeftX: 480, topLeftZ: 2400,
+		width: 230, length: 160, cellSize: 10,
+	}) {
+		t.Fatalf("loc11_01 几何=%+v", got)
+	}
+	cols, rows := sonarGridDimensions(grids["loc11_99"])
+	if cols != 18 || rows != 19 {
+		t.Fatalf("loc11_99 网格=%dx%d, 期望 18x19", cols, rows)
+	}
+
+	all, err := loadAllSonarGrids()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := all["loc12_01"]; !ok {
+		t.Fatal("合并网格缺少北海 loc12_01")
+	}
+	if _, ok := all["loc11_99"]; !ok {
+		t.Fatal("合并网格缺少群岛 loc11_99")
 	}
 }
 
@@ -331,6 +401,67 @@ func TestSonarRosterSchoolsFollowZoneFishAndEcology(t *testing.T) {
 	}
 }
 
+func TestSonarArchipelagoRosterSchoolsUseInlandRoster(t *testing.T) {
+	srv, db := newRigTestServer(t)
+	seed := []string{
+		`INSERT INTO loc_alias(alias,loc) VALUES('level_011_ladoga_02','arch-test-loc')`,
+		`INSERT INTO loc_wiki_fish(loc,fish_key,fish_zh) VALUES
+			('arch-test-loc','test_shallow','浅水小鱼'),
+			('arch-test-loc','test_mid','中层鱼'),
+			('arch-test-loc','test_bottom','底层大鱼')`,
+		`INSERT INTO loc_fish(loc,fish_key,name_zh,catches) VALUES
+			('arch-test-loc','test_shallow','浅水小鱼',100),
+			('arch-test-loc','test_mid','中层鱼',100),
+			('arch-test-loc','test_bottom','底层大鱼',100)`,
+		`INSERT INTO species_weight(fish_key,min_g,max_g,trophy_g) VALUES
+			('test_shallow',20,700,300),
+			('test_mid',100,6000,4000),
+			('test_bottom',500,40000,25000)`,
+		`INSERT INTO fish_grade_lines(fish_key,qualified_g,trophy_g,blue_trophy_g) VALUES
+			('test_shallow',50,300,500),
+			('test_mid',500,4000,6000),
+			('test_bottom',3000,25000,35000)`,
+		`INSERT INTO fish_ecology(fish_key,layer_min,layer_pref,layer_max) VALUES
+			('test_shallow',0.05,0.18,0.35),
+			('test_mid',0.30,0.52,0.68),
+			('test_bottom',0.72,0.92,1.0)`,
+	}
+	for _, query := range seed {
+		if _, err := db.SQL.Exec(query); err != nil {
+			t.Fatalf("准备群岛声呐夹具失败: %v", err)
+		}
+	}
+
+	grids, err := loadArchipelagoSonarGrids()
+	if err != nil {
+		t.Fatal(err)
+	}
+	grid := grids["loc11_99"]
+	c := fishRollContext{
+		uid: 1000009, loc: "loc11_99", x: 700, z: 1060, hasPos: true, spot: 7,
+		rigType: 1, now: time.Now(), cache: newFishingRollCache(),
+	}
+	schools := srv.rosterSonarSchools(t.Context(), "loc11_99", grid, nil, c, rand.New(rand.NewSource(47)))
+	if len(schools) < 2 {
+		t.Fatalf("群岛名册应生成多个鱼群，实得 %d", len(schools))
+	}
+	seen := map[string]bool{}
+	for _, school := range schools {
+		switch school.fishKey {
+		case "test_shallow", "test_mid", "test_bottom":
+		default:
+			t.Fatalf("出现了名册外的鱼种 %q", school.fishKey)
+		}
+		seen[school.fishKey] = true
+		if school.depthM <= 0 || school.depthJitterM <= 0 {
+			t.Fatalf("%s 深度无效: school=%+v", school.fishKey, school)
+		}
+	}
+	if len(seen) < 2 {
+		t.Fatalf("群岛鱼群没有按名册分散鱼种: %+v", seen)
+	}
+}
+
 func TestSonarSynthesisCreatesAdjacentSchoolCells(t *testing.T) {
 	obj, err := synthesizeSonar("loc12_01", &sonarProfile{
 		depthMin: 1, depthMax: 8, sizeMed: 2, sizeP90: 20,
@@ -407,6 +538,68 @@ func TestSonarSynthesisKeepsSchoolDepthBandWithoutProfile(t *testing.T) {
 	}
 	if maxDepth-minDepth > 2.1 {
 		t.Fatalf("同一鱼群深度带不连续: min=%.2f max=%.2f depths=%v", minDepth, maxDepth, depths)
+	}
+}
+
+func TestSonarArchipelagoSynthesisHasEchoes(t *testing.T) {
+	obj, err := synthesizeSonar("loc11_99", nil, rand.New(rand.NewSource(43)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obj.TypeID != 15003 {
+		t.Fatalf("响应类型=%s/%d", obj.Class, obj.TypeID)
+	}
+	cells := obj.Field(1).Val
+	if cells == nil || cells.Kind != proto.KindArgs || cells.ArgCodeStr() != sonarCellArgCode {
+		t.Fatalf("f1 应为 args(%s): %#v", sonarCellArgCode, cells)
+	}
+	// loc11_99 宽 72/4、长 76/4。
+	if cells.ArgCount() != 18*19 {
+		t.Fatalf("群岛声呐格数=%d, 期望 %d", cells.ArgCount(), 18*19)
+	}
+	nonEmpty := 0
+	for _, cell := range cells.Items {
+		if cell == nil || cell.Kind == proto.KindNull {
+			continue
+		}
+		nonEmpty++
+		if cell.TypeID != 15004 || cell.Field(0).Val == nil ||
+			cell.Field(0).Val.ArgCodeStr() != sonarEchoArgCode {
+			t.Fatalf("群岛回波格形状错误: %#v", cell)
+		}
+		for _, echo := range cell.Field(0).Val.Items {
+			if echo == nil || echo.TypeID != 15005 {
+				t.Fatalf("群岛回波元素错误: %#v", echo)
+			}
+		}
+	}
+	if nonEmpty == 0 {
+		t.Fatal("群岛声呐没有生成任何鱼群格")
+	}
+}
+
+func TestSonarArchipelagoHandlerReturnsEchoes(t *testing.T) {
+	srv, _ := newRigTestServer(t)
+	registerDynamicProtocolHandlers(srv.dispatch)
+	body, ok := hDynamicSonar(dynamicTestCtx(srv, rigRequestTree(t, proto.StrVal("loc11_99"))))
+	if !ok {
+		t.Fatal("1/10 群岛声呐未处理")
+	}
+	decoded, _, err := proto.DecodeValue(body, 0, srv.Table())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f0 := decoded.Field(0)
+	if decoded.TypeID != 15003 || f0.StrOr() != "loc11_99" {
+		t.Fatalf("1/10 群岛响应=%s/%d f0=%q", decoded.Class, decoded.TypeID, f0.StrOr())
+	}
+	cells := decoded.Field(1).Val
+	if cells == nil || cells.Kind != proto.KindArgs || cells.ArgCodeStr() != sonarCellArgCode ||
+		cells.ArgCount() != 18*19 {
+		t.Fatalf("1/10 应回 loc11_99 的 %d 格: %#v", 18*19, cells)
+	}
+	if reason := srv.dispatch.checkRegisteredResponse(1, 10, body, srv.Table()); reason != "" {
+		t.Fatalf("1/10 群岛合同守卫误拒: %s", reason)
 	}
 }
 
@@ -516,8 +709,8 @@ func TestSonarChartZoneUsesSonarGridNumbers(t *testing.T) {
 	if !sonarChartLevel("level_012_north_sea") {
 		t.Fatal("挪威海应有海图水域网格")
 	}
-	if sonarChartLevel("level_001_lake") || sonarChartLevel("") {
-		t.Fatal("内陆湖不该被当成有海图")
+	if sonarChartLevel("level_001_lake") || sonarChartLevel("level_011_ladoga_02") || sonarChartLevel("") {
+		t.Fatal("内陆湖/群岛不该被当成有海图")
 	}
 	for _, tt := range []struct {
 		name     string
@@ -541,6 +734,9 @@ func TestSonarChartZoneUsesSonarGridNumbers(t *testing.T) {
 	}
 	if _, ok := sonarZoneForPoint("level_001_lake", 1020, 50); ok {
 		t.Fatal("内陆湖不该定位到海图区号")
+	}
+	if _, ok := sonarZoneForPoint("level_011_ladoga_02", 700, 1060); ok {
+		t.Fatal("拉多加群岛有声呐网格，但不应参与海图区号定位")
 	}
 	if zone, ok := sonarZoneNumber("loc12_215"); !ok || zone != 215 {
 		t.Fatalf("sonarZoneNumber(loc12_215)=%d,%v", zone, ok)

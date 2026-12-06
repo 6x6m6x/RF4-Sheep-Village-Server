@@ -356,8 +356,8 @@ func TestPlaceBuyoutAtomicAndIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, ok = hPlaceBuyoutTx(economyTestCtx(srv, uid, tree))
-	if !ok || len(body) == 0 {
-		t.Fatalf("余额不足仍应回档案: ok=%v body=%x", ok, body)
+	if !ok || len(body) != 0 {
+		t.Fatalf("余额不足应回业务错误而非成功档案: ok=%v body=%x", ok, body)
 	}
 	var owned int
 	if err := db.SQL.QueryRow(`SELECT COUNT(*) FROM place_access WHERE uid=? AND place=?`, uid, place).Scan(&owned); err != nil {

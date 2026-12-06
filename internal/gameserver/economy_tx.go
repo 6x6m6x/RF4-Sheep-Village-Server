@@ -26,6 +26,16 @@ func beginEconomyTx(ctx context.Context, db *store.DB) (*sql.Tx, error) {
 	return db.SQL.BeginTx(ctx, nil)
 }
 
+// nextFreeSlotTx 在事务内取容器的下一个空闲槽位。不能复用 store.NextFreeSlot：
+// 它走 d.SQL，单连接模式下会与未提交事务互相等待。
+func nextFreeSlotTx(ctx context.Context, tx *sql.Tx, uid int64, container string) (int64, error) {
+	var next int64
+	err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(slot),-1)+1 FROM item WHERE uid=? AND container=?`,
+		uid, container).Scan(&next)
+	return next, err
+}
+
 func ensureProfileTx(ctx context.Context, tx *sql.Tx, uid int64) error {
 	// 先取写锁，避免 DEFERRED 事务在 SELECT 墓碑后再升级写锁；空更新不改变数据。
 	res, err := tx.ExecContext(ctx, `UPDATE profile SET uid=uid WHERE uid=?`, uid)

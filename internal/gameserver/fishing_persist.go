@@ -274,7 +274,12 @@ func (s *Server) resumeFishingState(st *FishState) {
 		st.mu.Unlock()
 		return
 	}
-	if st.PushSent || st.biteTimer != nil {
+	if st.PushSent {
+		// 走到这里 Pending 已为空（上一分支已返回），PushSent 只可能是迟到
+		// 14/12 f0=6 留下的非法残留。不清掉它，恢复后的竿永远等不到下一尾。
+		st.PushSent = false
+	}
+	if st.biteTimer != nil {
 		st.mu.Unlock()
 		return
 	}

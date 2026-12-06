@@ -21,7 +21,11 @@ import (
 
 // 声呐网格资产；文件定义各水域的网格几何、单元格顺序和采样参数。
 // 资产正本在 internal/fishmaps（与后台海图渲染共用同一副本），此处只解析。
-var sonarGridsJSON = fishmaps.SonarGridsJSON()
+// 北海资产同时服务海图区号判定；拉多加群岛资产只用于 1/10 回波。
+var (
+	sonarGridsJSON            = fishmaps.SonarGridsJSON()
+	archipelagoSonarGridsJSON = fishmaps.ArchipelagoSonarGridsJSON()
+)
 
 const (
 	sonarResponseClass = "efnipphkbce"
@@ -60,47 +64,93 @@ type sonarGridAsset struct {
 }
 
 var (
-	sonarGridsOnce sync.Once
-	sonarGrids     map[string]sonarGrid
-	sonarGridsErr  error
-	sonarSeedSeq   atomic.Uint64
+	sonarGridsOnce       sync.Once
+	sonarGrids           map[string]sonarGrid
+	sonarGridsErr        error
+	archipelagoGridsOnce sync.Once
+	archipelagoGrids     map[string]sonarGrid
+	archipelagoGridsErr  error
+	allSonarGridsOnce    sync.Once
+	allSonarGrids        map[string]sonarGrid
+	allSonarGridsErr     error
+	sonarSeedSeq         atomic.Uint64
 )
 
+func parseSonarGridAsset(raw []byte, label string) (map[string]sonarGrid, error) {
+	var asset sonarGridAsset
+	if err := json.Unmarshal(raw, &asset); err != nil {
+		return nil, fmt.Errorf("解析%s: %w", label, err)
+	}
+	if asset.MapID == "" {
+		return nil, fmt.Errorf("%s缺少 map_id", label)
+	}
+	grids := make(map[string]sonarGrid, len(asset.Grids))
+	for systemID, values := range asset.Grids {
+		if systemID == "" || len(values) != 5 {
+			continue
+		}
+		candidate := sonarGrid{
+			topLeftX: values[0],
+			topLeftZ: values[1],
+			width:    values[2],
+			length:   values[3],
+			cellSize: values[4],
+		}
+		if !finiteSonarNumber(candidate.topLeftX) || !finiteSonarNumber(candidate.topLeftZ) ||
+			!finiteSonarNumber(candidate.width) || !finiteSonarNumber(candidate.length) ||
+			!finiteSonarNumber(candidate.cellSize) || candidate.width <= 0 ||
+			candidate.length <= 0 || candidate.cellSize <= 0 {
+			continue
+		}
+		candidate.level = asset.MapID
+		grids[systemID] = candidate
+	}
+	if len(grids) == 0 {
+		return nil, fmt.Errorf("%s没有有效水域", label)
+	}
+	return grids, nil
+}
+
+// loadSonarGrids 只加载北海海图网格。sonarChartLevel/sonarZoneForPoint
+// 依赖这个范围：拉多加群岛虽有声呐网格，但不是海图，不能参与区号判定。
 func loadSonarGrids() (map[string]sonarGrid, error) {
 	sonarGridsOnce.Do(func() {
-		var asset sonarGridAsset
-		if err := json.Unmarshal(sonarGridsJSON, &asset); err != nil {
-			sonarGridsErr = fmt.Errorf("解析声呐网格资产: %w", err)
-			return
-		}
-		grids := make(map[string]sonarGrid, len(asset.Grids))
-		for systemID, raw := range asset.Grids {
-			if systemID == "" || len(raw) != 5 {
-				continue
-			}
-			candidate := sonarGrid{
-				topLeftX: raw[0],
-				topLeftZ: raw[1],
-				width:    raw[2],
-				length:   raw[3],
-				cellSize: raw[4],
-			}
-			if !finiteSonarNumber(candidate.topLeftX) || !finiteSonarNumber(candidate.topLeftZ) ||
-				!finiteSonarNumber(candidate.width) || !finiteSonarNumber(candidate.length) ||
-				!finiteSonarNumber(candidate.cellSize) || candidate.width <= 0 ||
-				candidate.length <= 0 || candidate.cellSize <= 0 {
-				continue
-			}
-			candidate.level = asset.MapID
-			grids[systemID] = candidate
-		}
-		if len(grids) == 0 {
-			sonarGridsErr = fmt.Errorf("声呐网格资产没有有效水域")
-			return
-		}
-		sonarGrids = grids
+		sonarGrids, sonarGridsErr = parseSonarGridAsset(sonarGridsJSON, "声呐网格资产")
 	})
 	return sonarGrids, sonarGridsErr
+}
+
+func loadArchipelagoSonarGrids() (map[string]sonarGrid, error) {
+	archipelagoGridsOnce.Do(func() {
+		archipelagoGrids, archipelagoGridsErr = parseSonarGridAsset(
+			archipelagoSonarGridsJSON, "拉多加群岛声呐网格资产")
+	})
+	return archipelagoGrids, archipelagoGridsErr
+}
+
+// loadAllSonarGrids 合并海图与拉多加群岛网格，只给 1/10 回波生成用。
+func loadAllSonarGrids() (map[string]sonarGrid, error) {
+	allSonarGridsOnce.Do(func() {
+		sea, err := loadSonarGrids()
+		if err != nil {
+			allSonarGridsErr = err
+			return
+		}
+		archipelago, err := loadArchipelagoSonarGrids()
+		if err != nil {
+			allSonarGridsErr = err
+			return
+		}
+		merged := make(map[string]sonarGrid, len(sea)+len(archipelago))
+		for systemID, grid := range sea {
+			merged[systemID] = grid
+		}
+		for systemID, grid := range archipelago {
+			merged[systemID] = grid
+		}
+		allSonarGrids = merged
+	})
+	return allSonarGrids, allSonarGridsErr
 }
 
 func finiteSonarNumber(v float64) bool {
@@ -297,7 +347,7 @@ func randomSonarSchools(cols, rows int, profile *sonarProfile, rng *rand.Rand) [
 // synthesizeSonarSchools 把鱼群渲染成客户端要的连续椭圆回声带。
 func synthesizeSonarSchools(systemID string, profile *sonarProfile, schools []sonarSchool,
 	rng *rand.Rand) (*proto.Value, error) {
-	grids, err := loadSonarGrids()
+	grids, err := loadAllSonarGrids()
 	if err != nil {
 		return nil, err
 	}
@@ -372,7 +422,7 @@ func synthesizeSonar(systemID string, profile *sonarProfile, rng *rand.Rand) (*p
 	if rng == nil {
 		rng = newSonarRand()
 	}
-	grids, err := loadSonarGrids()
+	grids, err := loadAllSonarGrids()
 	if err != nil {
 		return nil, err
 	}
@@ -606,9 +656,16 @@ func (s *Server) rosterSonarSchools(ctx context.Context, systemID string, grid s
 	if statLoc == "" {
 		return nil
 	}
-	zone, zoneOK := sonarZoneNumber(systemID)
+	chart := sonarChartLevel(grid.level)
+	var zone int
+	var zoneOK bool
+	if chart {
+		zone, zoneOK = sonarZoneNumber(systemID)
+	}
+	// 群岛有声呐网格但不是海图：保留 sonarSystemID 用于回波深浅，
+	// 不把 loc11_NN 当成海图区号参与海图狩猎。
 	c.runtime = &fishRollRuntime{
-		levelChecked: true, chartKnown: true, zone: zone, zoneKnown: zoneOK,
+		levelChecked: true, chartKnown: chart, zone: zone, zoneKnown: zoneOK,
 		sonarSystemID: systemID,
 	}
 	// 回波属于请求的水域，只有饵落在这片水域时才使用该点的渔获观测。
@@ -802,7 +859,7 @@ func (s *Server) sonarResponse(ctx context.Context, systemID string, c fishRollC
 	}
 	profile := s.sonarProfileFor(ctx, systemID)
 	rng := newSonarRand()
-	grids, err := loadSonarGrids()
+	grids, err := loadAllSonarGrids()
 	if err != nil {
 		return nil, err
 	}

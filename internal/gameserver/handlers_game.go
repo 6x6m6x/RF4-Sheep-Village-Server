@@ -2,10 +2,12 @@ package gameserver
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -438,47 +440,6 @@ func hRigSyncRig(ctx *Ctx) ([]byte, bool) {
 }
 
 // ---- 3/37 金币买断地图 ----
-
-// hPlaceBuyout 处理 3/37 地图买断。
-// 请求参数为 [place, packetId, price]，响应为 307 玩家档案。
-//
-// 价格必须等于静态买断价才扣金币，防止客户端改价。成功后写入 place_access
-// 和交易流水；档案 307 的字段 22 用于向客户端表示已买断。
-func hPlaceBuyout(ctx *Ctx) ([]byte, bool) {
-	srv := ctx.Sess.Srv
-	if !srv.requireDB(ctx) {
-		return nil, false
-	}
-	place, packet, price := parsePlaceBuyoutArgs(ctx.Tree)
-	cctx := ctx.Sess.pushCtx()
-	uid := ctx.Sess.Userid
-	if tier := placeBuyoutPrice(place, packet); tier > 0 && price == tier {
-		// 金币买断（百分位）：扣款 → 授予 → 流水
-		if p, err := srv.DB.EnsureProfile(cctx, uid); err == nil && p != nil {
-			_ = srv.DB.UpdateBalance(cctx, uid, p.Silver, p.Gold-tier, p.Bank)
-		}
-		if err := srv.DB.PlaceAccessInsert(cctx, uid, place, "buyout"); err != nil {
-			ctx.Log.Warn("3/37 授予地点失败", "place", place, "err", err)
-		}
-		_ = srv.DB.AddTxn(cctx, uid, "buy", place, "", 0, -tier, "place_buyout")
-		ctx.Log.Info("3/37 金币买断地图", "place", place, "tier", packet,
-			"gold", -tier, "gold_yuan", float64(tier)/100.0)
-	} else {
-		tiers, _ := placeBuyoutTiers[place]
-		ctx.Log.Info("3/37 价格与静态表不符，不扣款", "place", place,
-			"packet", packet, "price", price, "tiers", tiers)
-	}
-	p, err := srv.BuildProfile307W(cctx, uid, worldTotalGameMin(time.Now()))
-	if err != nil {
-		ctx.Log.Warn("3/37 档案构造失败", "err", err)
-		return nil, false
-	}
-	body, err := proto.EncodeValue(p, ctx.Sess.Table())
-	if err != nil {
-		return nil, false
-	}
-	return body, true
-}
 
 // parsePlaceBuyoutArgs 顶层 args 位置取参：[0]=place 字符串、[1]=packetId、
 // [2]=price（long）。缺参按零值处理（调用方走"价格不符"分支）。
@@ -1071,15 +1032,30 @@ func hCast(ctx *Ctx) ([]byte, bool) {
 	bait := srv.currentBait(ctx.Sess.pushCtx(), gear)
 	// 实际落点距离供后续咬钩快照给资格判定；不能用 castProf.DistanceM
 	//（钓具理论最大距离），否则 5m 短抛也会满足「抛投 ≥30m」。
-	// 客户端功率条满格红区可把 requested 推到上限的 ~1.25 倍（2026-11-13
-	// 实测 51m / 上限 40.85m），官服拉满就是上限本身；带轮装配按满竿
-	// 收口，红区白赚距离消失。无轮手竿走旧协议基线（不是真实上限），
-	// 继续采信 requested（手竿距离对齐见 PR #457）。
+	//
+	// 取客户端 14/2 上报值：它是客户端按竿/轮/线/载荷/技能/力度算出的真实落点，
+	// 是这条数据的唯一真源；服务端的 158.f1（castDistanceForRig）只是同一个物理
+	// 量的估计模型。拿估计值去 clamp 真值，估计偏低时误差就变成玩家侧的真实损失：
+	//
+	//   - 2026-12-05 实机：Monster Match 440（60g Test）+ 30000 型杯在岸边满力连抛，
+	//     客户端上报 30.31~31.38m，模型上限 22.5m → 每次都被截成 22.5m，
+	//     「30m 距离」类资格（5402）与成就阶梯因此物理上不可达。
+	//   - 同一成因在成就系统早有记录（achievements_rules.go:maxAchievementCastM）：
+	//     「不拿 actionMaxM 做上限：模型与客户端实测仍有偏差（requested_m=38.81 /
+	//     max_m=20.75），用它 clamp 会把已验证的成就误杀」。
+	//
+	// 因此这里只做合法性校验，不按模型值收口：
+	//   - NaN / Inf / 负值 → 视为未上报（归零）；
+	//   - 超过 maxCastDistanceM 的伪造值 → 压到物理上限。
+	// 模型值（actionMaxM）仍写进上面的日志供对拍，但不参与判定。
 	castM := requestedM
-	if profile.ReelGUID != "" && actionMaxM > 0 && requestedM > actionMaxM {
-		ctx.Log.Info("抛投请求超满竿上限，按上限收口",
-			"requested_m", math.Round(requestedM*100)/100, "capped_m", math.Round(actionMaxM*100)/100)
-		castM = actionMaxM
+	if math.IsNaN(castM) || math.IsInf(castM, 0) || castM < 0 {
+		castM = 0
+	}
+	if castM > maxCastDistanceM {
+		ctx.Log.Info("抛投距离超出物理上限，按上限收口",
+			"requested_m", math.Round(castM*100)/100, "cap_m", maxCastDistanceM)
+		castM = maxCastDistanceM
 	}
 	if profile.ClipLimitM > 0 && castM > profile.ClipLimitM {
 		// 轮管卡是机械止线：客户端按竿树 153.f5 自行截停，落点坐标不会
@@ -1135,8 +1111,7 @@ func hCast(ctx *Ctx) ([]byte, bool) {
 		return nil, false
 	}
 	// 抛投事件交给成就规则判断一次；2/8 弹窗排在 800 应答之后。
-	// 距离用收口后的 castM：红区超出满竿上限的部分不算，否则成就阶梯还能被
-	// 1.25 倍虚增刷掉，同一杆的资格判定（用 st.CastM）与成就会两套口径。
+	// 距离用 castM：与资格判定（st.CastM）同一个值，避免成就与资格两套口径。
 	srv.evaluateAchievements(ctx, achievementEvent{Kind: evCast, DistanceM: castM})
 	return body, true
 }
@@ -1428,7 +1403,7 @@ func hFishingPull(ctx *Ctx) ([]byte, bool) {
 		srv.paceLureActionRearm(ctx.Sess, st)
 	}
 	if needsConfirmation && nibble {
-		finishNibbleHook(ctx, st, pending, gear, castActive, resolved)
+		finishNibbleHook(ctx, st, pending, gear)
 		ctx.Log.Info("14/9 海钓嘬饵未中钩，重新排鱼", "rod", shortGUID(gear),
 			"fish", shortGUID(pending.FishGUID), "species", pending.Species)
 		return nil, true
@@ -1533,7 +1508,7 @@ func hFishingHooked(ctx *Ctx) ([]byte, bool) {
 	}
 	ctx.Log.Info("14/11 中鱼", "rod", shortGUID(gear), "fish", shortGUID(fishGUID), "species", species, "was_hooked", wasHooked)
 	if nibble {
-		finishNibbleHook(ctx, st, pending, gear, castActive, resolved)
+		finishNibbleHook(ctx, st, pending, gear)
 		ctx.Log.Info("14/11 嘬饵未中钩，重新排鱼", "fish", shortGUID(fishGUID), "species", species)
 		return nil, true
 	}
@@ -1584,7 +1559,7 @@ func hFishingHooked(ctx *Ctx) ([]byte, bool) {
 
 // finishNibbleHook 统一普通与海钓的嘬饵失败收尾：轻耗一份饵，
 // 清掉本轮鱼实体并重新跑一次咬口调度。
-func finishNibbleHook(ctx *Ctx, st *FishState, pending *RolledFish, gear string, castActive, resolved bool) {
+func finishNibbleHook(ctx *Ctx, st *FishState, pending *RolledFish, gear string) {
 	srv := ctx.Sess.Srv
 	if pending != nil {
 		pending.HookConfirmed = false
@@ -1601,7 +1576,9 @@ func finishNibbleHook(ctx *Ctx, st *FishState, pending *RolledFish, gear string,
 		}
 	}
 	st.mu.Lock()
-	if st.Pending == pending {
+	// 抢跑的 14/12 可能已清 Pending；PushSent/pushing 残留会挡住排竿守卫，一并清掉。
+	// Pending==nil 时也清（迟到 14/12 f0=6 残留的自愈，PR#683）。
+	if st.Pending == pending || st.Pending == nil {
 		st.Pending = nil
 		st.PushSent = false
 		st.Hooked = false
@@ -1612,11 +1589,18 @@ func finishNibbleHook(ctx *Ctx, st *FishState, pending *RolledFish, gear string,
 	if st.pushing == pending && pending != nil {
 		st.pushing = nil
 	}
+	// 判据取锁内实时状态并与排竿守卫对齐，避免状态清了却没排上 timer 的半死态。
+	// Pending==nil 已经蕴含 completedCatchPending(st)==false（该函数要求 Pending!=nil），
+	// 所以这里不再重复判断；PushSent 同理不再是独立轴——上面的清状态块已把
+	// Pending==nil 时的 PushSent 清回 false，残留的 PushSent 必须交给重排自愈。
+	needReschedule := st.CastActive && st.Pending == nil && st.pushing == nil
 	st.mu.Unlock()
-	if castActive && !resolved {
-		srv.scheduleBiteState(ctx.Sess, st, false, false)
+	if needReschedule && !srv.scheduleBiteState(ctx.Sess, st, false, false) {
+		ctx.Log.Warn("嘬饵否决后补排咬钩被拒，尝试自愈 arm", "rod", shortGUID(gear))
+		if !srv.rescueRejectedBiteSchedule(ctx.Sess, st) {
+			ctx.Log.Warn("嘬饵否决自愈 arm 也被守卫挡下，交巡检兜底", "rod", shortGUID(gear))
+		}
 	}
-
 }
 
 func hFishingLeft(ctx *Ctx) ([]byte, bool) {
@@ -1706,6 +1690,15 @@ func hFishingLeft(ctx *Ctx) ([]byte, bool) {
 		return nil, true
 	}
 	if f0 == 6 {
+		// 与 f0=3/5、f0=1/2/8 同构：Pending 已空说明这是离场之后的迟到回执
+		// （典型：14/15 推鱼离场后客户端补报实体状态）。此时绝不能置 PushSent——
+		// Pending=nil + PushSent=true 是判鱼、排竿、巡检三处守卫都不接受的非法组合，
+		// 整竿会永久静默。
+		if st.Pending == nil {
+			st.mu.Unlock()
+			ctx.Log.Info("14/12 无在途鱼，按离场回执忽略", "f0", f0, "reported", shortGUID(reported))
+			return nil, true
+		}
 		st.cancelPendingTimerLocked()
 		st.PushSent = true
 		st.mu.Unlock()
@@ -1755,6 +1748,13 @@ func hFishingLeft(ctx *Ctx) ([]byte, bool) {
 		// 危险累计掷骰失败 → f0=2（真脱钩）；f0=8 试探窗口。
 		// 是否真脱钩 = 服务端 14/11 中鱼确认（st.Hooked）且 f0≠1。
 		// 注意 f0=7 是「无钓组」终态（docs/analysis-fishing-chain-2026-11-07.md），不在此分支。
+		// 与 f0=3/5 分支一致：Pending 已空说明这是 14/15 的迟到离场回执，
+		// 不得取消 finishNibbleHook 刚 arm 的 timer，否则整竿停摆。
+		if st.Pending == nil {
+			st.mu.Unlock()
+			ctx.Log.Info("14/12 无在途鱼，按离场回执忽略", "f0", f0, "reported", shortGUID(reported))
+			return nil, true
+		}
 		st.cancelBiteTimerLocked()
 		pending := st.Pending
 		alreadyResolved := st.Resolved
@@ -1808,8 +1808,11 @@ func hFishingLeft(ctx *Ctx) ([]byte, bool) {
 			srv.repushPromotedAfterTakeover(ctx.Sess, st)
 			return nil, true
 		}
-		if castActive && inWater {
-			srv.scheduleBiteState(ctx.Sess, st, false, false)
+		if castActive && inWater && !srv.scheduleBiteState(ctx.Sess, st, false, false) {
+			ctx.Log.Warn("14/12 离场后补排咬钩被拒，尝试自愈 arm", "rod", shortGUID(rodGUID))
+			if !srv.rescueRejectedBiteSchedule(ctx.Sess, st) {
+				ctx.Log.Warn("14/12 离场自愈 arm 也被守卫挡下，交巡检兜底", "rod", shortGUID(rodGUID))
+			}
 		}
 		return nil, true
 	}
@@ -1922,7 +1925,6 @@ func registerSessionHandlers(d *Dispatch) {
 	d.Register(3, 13, hKitchenEat)    // 3/13 player/kitchen_eat：野外厨房进食，恢复饱食度
 	d.Register(3, 30, hRigSyncBackpack)
 	d.Register(3, 31, hRigSyncRig)
-	d.Register(3, 37, hPlaceBuyout)
 	d.Register(1, 12, hPlace)
 	d.Register(1, 13, hEnterMap)
 	d.Register(1, 14, hTravel)
@@ -2060,7 +2062,9 @@ type premiumBundleDef struct {
 // bundleDefsKVKey 保存捆绑包配置的 kv 键；改这个 JSON 即可更新配置，不必重启进程。
 const bundleDefsKVKey = "bundle_defs"
 
-// defaultPremiumBundleDefs 内置兜底配置：北海三档。
+// defaultPremiumBundleDefs 内置兜底配置：北海三档与铜湖两档。
+// 铜湖 22.90 档只卖无限访问、页面也标"无装备"，因此不登记捆绑包，
+// 避免把纯授权档记成"已购礼包"而挡住玩家之后补买含道具的档。
 var defaultPremiumBundleDefs = []premiumBundleDef{
 	{
 		Place: "level_012_north_sea",
@@ -2080,12 +2084,24 @@ var defaultPremiumBundleDefs = []premiumBundleDef{
 		Name:  "北海-基本捆绑包",
 		Items: northSeaBundleItems,
 	},
+	{
+		Place: "level_018_moskitnoe",
+		Price: 8990,
+		Name:  "铜湖-全捆绑包",
+		Items: copperLakeBundleItems,
+	},
+	{
+		Place: "level_018_moskitnoe",
+		Price: 6990,
+		Name:  "铜湖-扩展捆绑包",
+		Items: copperLakeExtendedItems,
+	},
 }
 
 // northSeaBundleItems 北海捆绑包附赠物品。
 //
-// 海鱼饵按 box_sea_baits 的盒内清单逐件发放：该套盒物品在 4.0.25034 客户端里加载不出来，
-// 整盒发放会让背包显示"正在下载"。
+// 海鱼饵按 box_sea_baits 的盒内清单逐件发放（12 种）：该套盒物品在 4.0.25034
+// 客户端里加载不出来，整盒发放会让背包显示"正在下载"。
 var northSeaBundleItems = []premiumBundleItem{
 	{ItemID: "pilkr_10208_fu88_sbtn", Qty: 1},
 	{ItemID: "spin_5140_sbtn", Qty: 1},
@@ -2098,10 +2114,58 @@ var northSeaBundleItems = []premiumBundleItem{
 	{ItemID: "fb_bf_seld", Qty: 1},
 	{ItemID: "fb_shrimp", Qty: 1},
 	{ItemID: "fb_nereis", Qty: 1},
+	{ItemID: "fb_lugworm", Qty: 1},
+	{ItemID: "fb_squid", Qty: 1},
+	{ItemID: "fb_mussel", Qty: 1},
+	{ItemID: "fb_scallop", Qty: 1},
 	{ItemID: "ticket_boat_norw_sea_a_120", Qty: 10},
 }
 
-// bundleDefs 读当前生效的捆绑包表：优先 kv.bundle_defs，缺失或解析失败时用内置兜底。
+// copperLakeExtendedItems 铜湖扩展捆绑包（69.90）附赠：一把 Sage Copper Picker
+// M98M 派克竿与一只 Evia 6000 Copper Lake 纺车轮。
+var copperLakeExtendedItems = []premiumBundleItem{
+	{ItemID: "picker_10250_cm98ml", Qty: 1},
+	{ItemID: "spin_6018", Qty: 1},
+}
+
+// copperLakeBundleItems 铜湖全捆绑包（89.90）附赠：扩展包的竿与轮，外加
+// 水底技能书、一套鱼饵（box_baits_01，4.0.25034 客户端可直接打开的礼盒）
+// 与「铜湖2024」收藏雕像。
+var copperLakeBundleItems = []premiumBundleItem{
+	{ItemID: "picker_10250_cm98ml", Qty: 1},
+	{ItemID: "spin_6018", Qty: 1},
+	{ItemID: "feeder_book", Qty: 1},
+	{ItemID: "box_baits_01", Qty: 1},
+	{ItemID: "statuette_mednoe", Qty: 1},
+}
+
+// premiumBundleKey 捆绑包配置的唯一键：同一（地点 + 价位）只保留一条。
+type premiumBundleKey struct {
+	Place string
+	Price int64
+}
+
+// mergePremiumBundleDefs 把 kv 配置叠加在内置清单上：同（地点 + 价位）以 kv 为准，
+// 未配置的档位保留内置项。kv 条目排在前面，保证 premiumBundleFor 先命中覆盖项。
+// 不能整表替换：存量部署的 kv 往往只配过北海，整表替换会让新内置的铜湖档消失。
+func mergePremiumBundleDefs(base, override []premiumBundleDef) []premiumBundleDef {
+	out := make([]premiumBundleDef, 0, len(base)+len(override))
+	seen := make(map[premiumBundleKey]bool, len(override))
+	for _, def := range override {
+		seen[premiumBundleKey{Place: def.Place, Price: def.Price}] = true
+		out = append(out, def)
+	}
+	for _, def := range base {
+		if seen[premiumBundleKey{Place: def.Place, Price: def.Price}] {
+			continue
+		}
+		out = append(out, def)
+	}
+	return out
+}
+
+// bundleDefs 读当前生效的捆绑包表：kv.bundle_defs 按（地点 + 价位）覆盖内置清单，
+// 未覆盖的档位继续使用内置项；kv 缺失或解析失败时只用内置清单。
 func (s *Server) bundleDefs(ctx context.Context) []premiumBundleDef {
 	if s.DB != nil {
 		var raw string
@@ -2109,17 +2173,15 @@ func (s *Server) bundleDefs(ctx context.Context) []premiumBundleDef {
 			`SELECT v FROM kv WHERE k=?`, bundleDefsKVKey).Scan(&raw); err == nil && raw != "" {
 			var defs []premiumBundleDef
 			if json.Unmarshal([]byte(raw), &defs) == nil && len(defs) > 0 {
-				return defs
+				return mergePremiumBundleDefs(defaultPremiumBundleDefs, defs)
 			}
 		}
 	}
 	return defaultPremiumBundleDefs
 }
 
-// grantPremiumBundle 在 3/37 买断成功后，按（地图 + 价位）发放捆绑包附赠物品。
-// 物品是直接落库的，客户端不会自动刷新，因此逐件通过 4/22 推送。
-func (s *Server) grantPremiumBundle(ctx context.Context, c *Ctx, uid int64, place string, price int64) {
-	var hit *premiumBundleDef
+// premiumBundleFor 按（地点 + 价位）取当前生效的捆绑包档位；无匹配返回 nil。
+func (s *Server) premiumBundleFor(ctx context.Context, place string, price int64) *premiumBundleDef {
 	for _, def := range s.bundleDefs(ctx) {
 		if def.Price != price {
 			continue
@@ -2128,45 +2190,142 @@ func (s *Server) grantPremiumBundle(ctx context.Context, c *Ctx, uid int64, plac
 			continue
 		}
 		d := def
-		hit = &d
-		break
+		return &d
 	}
-	if hit == nil {
-		c.Log.Info("捆绑包未配置，跳过发放", "place", place, "price", price)
-		return
+	return nil
+}
+
+// preparePremiumBundleItems 在开启买断事务前只读构造附赠物品：可堆叠条目按
+// 「定义单位量 × 条目数量」合成一行，其余条目按条目数量逐件建实例
+// （船票 10 张不再退化成 1 张）。任一条目定义缺失、数量非法、构造失败或实例数
+// 超上限都返回错误，由调用方在扣款前整单拒绝，避免「付了钱、道具不全」。
+func (s *Server) preparePremiumBundleItems(ctx context.Context, uid int64, def *premiumBundleDef) ([]*store.Item, error) {
+	items := make([]*store.Item, 0, len(def.Items))
+	for _, entry := range def.Items {
+		if entry.Qty <= 0 {
+			return nil, fmt.Errorf("捆绑包条目数量非法: %s: %d", entry.ItemID, entry.Qty)
+		}
+		child, err := s.DB.GetItemDefByItemID(ctx, entry.ItemID)
+		if err != nil || child == nil {
+			return nil, fmt.Errorf("捆绑包内含物定义不存在: %s: %w", entry.ItemID, err)
+		}
+		count, units := entry.Qty, entry.Qty
+		if countableCategories[child.Category] {
+			count = 1
+		} else {
+			// 不可堆叠条目逐件建实例，数量由行数表达。
+			units = 1
+		}
+		if int64(len(items))+count > maxBundlePreparedItems {
+			return nil, fmt.Errorf("捆绑包内含物实例数超过上限 %d: %s", maxBundlePreparedItems, def.Name)
+		}
+		for i := int64(0); i < count; i++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			it, err := s.prepareNewItem(ctx, uid, entry.ItemID, "backpack", units, "")
+			if err != nil {
+				return nil, fmt.Errorf("捆绑包内含物构造失败: %s: %w", entry.ItemID, err)
+			}
+			items = append(items, it)
+		}
 	}
-	name := hit.Name
-	if name == "" {
-		name = place
+	return items, nil
+}
+
+// grantPremiumBundleTx 在买断同一事务内插入已构造的附赠物品：每件按自身实际
+// 容器取空槽（卡片类构造时已改到 native:18），互不重复；可堆叠物品并入同类堆。
+// 任一件插入失败返回错误，由调用方整单回滚。
+func (s *Server) grantPremiumBundleTx(ctx context.Context, tx *sql.Tx, uid int64, items []*store.Item) ([]*store.Item, error) {
+	if len(items) == 0 {
+		return nil, nil
 	}
-	slot, err := s.DB.NextFreeSlot(ctx, uid, "backpack")
+	rows := make([]*store.Item, 0, len(items))
+	for _, it := range items {
+		slot, err := nextFreeSlotTx(ctx, tx, uid, it.Container)
+		if err != nil {
+			return nil, err
+		}
+		it.Slot = slot
+		row, _, err := grantPreparedItemTx(ctx, tx, it, true)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+// bundlePurchaseKey 记录某玩家在某地图已购买过捆绑包（含附赠物品）。
+// 请求级幂等仍由全局请求回执负责；这个键只阻止同一地图重复扣款/重复发奖。
+// 值记录已购档的价格，用于区分「同档重试」与「清单不同的跨档补买」。
+// 末尾固定 done 后缀，避免删档清理的 `%:<uid>` 把地图键尾误认成他人 uid。
+func bundlePurchaseKey(uid int64, place string) string {
+	return fmt.Sprintf("place-bundle:%d:%s:done", uid, place)
+}
+
+// parseBundlePurchasedPrice 解析购买标记里的已购档价；旧代码写入的 "1"
+// 解析为 0，按「未知档位」处理，保持旧标记的幂等成功语义。
+func parseBundlePurchasedPrice(v string) int64 {
+	if price, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+		return price
+	}
+	return 0
+}
+
+// samePremiumBundleItems 判断两档附赠清单是否完全相同。北海三档共用同一份
+// 清单，跨档重试仍应幂等成功；铜湖两档清单不同，跨档补买必须明确拒绝。
+func samePremiumBundleItems(a, b []premiumBundleItem) bool {
+	counts := make(map[string]int64, len(a))
+	for _, it := range a {
+		counts[it.ItemID] += it.Qty
+	}
+	for _, it := range b {
+		counts[it.ItemID] -= it.Qty
+	}
+	for _, n := range counts {
+		if n != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// bundlePurchasedPrice 在事务外预读购买标记：返回已购档价与是否存在。
+// 已购玩家重试时跳过附赠物品构造，配置漂移不应把幂等返回变成业务错误。
+func (s *Server) bundlePurchasedPrice(ctx context.Context, uid int64, place string) (int64, bool, error) {
+	var v string
+	err := s.DB.SQL.QueryRowContext(ctx, `SELECT v FROM kv WHERE k=?`,
+		bundlePurchaseKey(uid, place)).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
 	if err != nil {
-		c.Log.Warn("捆绑包发放取空槽失败", "bundle", name, "err", err)
-		return
+		return 0, false, err
 	}
-	granted := 0
-	for _, it := range hit.Items {
-		rows, gerr := s.grantItemUnits(ctx, uid, it.ItemID, "backpack", it.Qty)
-		if gerr != nil {
-			c.Log.Warn("捆绑包物品发放失败", "bundle", name, "item", it.ItemID, "err", gerr)
-			continue
-		}
-		for _, row := range rows {
-			if row == nil {
-				continue
-			}
-			if serr := s.DB.SetItemSlot(ctx, row.GUID, slot); serr != nil {
-				c.Log.Warn("捆绑包物品槽位设置失败", "item", it.ItemID, "slot", slot, "err", serr)
-			}
-			slot++
-			granted++
-			if c.Sess != nil {
-				s.pushItemUpdate(c.Sess.Userid, row)
-			}
-		}
+	return parseBundlePurchasedPrice(v), true, nil
+}
+
+// bundlePurchasedPriceTx 在买断事务内复核该地图已购档价。
+func bundlePurchasedPriceTx(ctx context.Context, tx *sql.Tx, uid int64, place string) (int64, bool, error) {
+	var v string
+	err := tx.QueryRowContext(ctx, `SELECT v FROM kv WHERE k=?`,
+		bundlePurchaseKey(uid, place)).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
 	}
-	c.Log.Info("捆绑包附赠物品已发放", "bundle", name, "place", place, "price", price,
-		"granted", granted, "total", len(hit.Items))
+	if err != nil {
+		return 0, false, err
+	}
+	return parseBundlePurchasedPrice(v), true, nil
+}
+
+// markBundlePurchasedTx 在买断事务内记录该地图已购买捆绑包及档价，和扣款/发奖一起提交。
+func markBundlePurchasedTx(ctx context.Context, tx *sql.Tx, uid int64, place string, price int64) error {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
+		bundlePurchaseKey(uid, place), strconv.FormatInt(price, 10))
+	return err
 }
 
 var _ = context.Background

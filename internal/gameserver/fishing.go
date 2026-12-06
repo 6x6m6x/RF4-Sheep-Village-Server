@@ -142,6 +142,10 @@ type FishState struct {
 	PaceRearmAt time.Time
 
 	hookedChatFishGUID string // 仅进程内：同一尾鱼的确认与拒收重推共用播报标记。
+	// 仅进程内：停摆巡检让出的最近一次记录（原因 + 时刻），只用于日志节流：
+	// 轮损 / 钩上无饵的竿会一直在水里躺着，不节流就会每 2 秒刷一行 WARN。
+	watchdogSkipAt     time.Time
+	watchdogSkipReason string
 	// 仅进程内：耐力播报的节流时间与鱼标识，不进持久化快照。
 	lastStaminaReportAt time.Time
 	lastStaminaFishGUID string
@@ -3202,9 +3206,13 @@ func (s *Server) scheduleBiteState(sess *Session, st *FishState, preserveHooked,
 		return false
 	}
 	// 14/7 的“补排咬钩”只用于 14/14 尚未到达的场景。若当前鱼已经
-	// Pending、已推送或正在推送，绝不能再清空状态重排，否则会把第一条鱼
+	// Pending、或推送正在途，绝不能再清空状态重排，否则会把第一条鱼
 	// 覆盖成新鱼，几秒后客户端收到第二条 14/14。
-	if !resetCast && (st.Pending != nil || st.PushSent || st.pushing != nil) {
+	//
+	// PushSent 不作为独立轴：它只在存在当前鱼（Pending != nil）时才有意义。
+	// Pending=nil 而 PushSent=true 是迟到 14/12 f0=6 留下的非法残留，
+	// 正是要靠本次重排（下面会把它清成 false）自愈的场景。
+	if !resetCast && (st.Pending != nil || st.pushing != nil) {
 		st.mu.Unlock()
 		return false
 	}
@@ -3291,7 +3299,9 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 		st.mu.Unlock()
 		return
 	}
-	if !st.CastActive || st.Resolved || st.PushSent || st.pushing != nil {
+	// 已推过的鱼只在它仍在 Pending 里时才算在途；Pending 空的 PushSent 是非法残留，
+	// 不能拿它挡住判鱼（否则那根竿永远等不到下一尾）。
+	if !st.CastActive || st.Resolved || st.pushing != nil || (st.Pending != nil && st.PushSent) {
 		st.mu.Unlock()
 		return
 	}
@@ -3369,10 +3379,11 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 		return
 	}
 	if !s.canFishWithBait(s.dbCtx(), uid, st.GearGuid) {
-		// 空竿
+		rodGUID := st.GearGuid
 		st.Pending = nil
 		st.Resolved = true
 		st.mu.Unlock()
+		s.log.Info("咬钩到点但竿上无饵，按空竿处理", "rod", shortGUID(rodGUID))
 		return
 	}
 	groundX, groundZ, hasGroundPos := st.CastPosX, st.CastPosZ, st.HasCastPos

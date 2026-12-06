@@ -112,6 +112,11 @@ type SeaZoneRect struct {
 // 运行时解析与 SeaZoneGrids 同一份数据。
 func SonarGridsJSON() []byte { return seaGridsJSON }
 
+// ArchipelagoSonarGridsJSON 返回拉多加湖群岛的声呐网格资产原文。
+// 与北海资产分开保存：两者 map_id 不同，且群岛不是海图，不能参与
+// sonarChartLevel/sonarZoneForPoint 的海图区号判定。
+func ArchipelagoSonarGridsJSON() []byte { return archipelagoGridsJSON }
+
 // SeaZoneGrids 解析内嵌声呐网格资产，返回按区号升序的海图区矩形；
 // 管理后台用它把海图区号渲染成可点选的世界坐标网格。
 func SeaZoneGrids() ([]SeaZoneRect, error) {
@@ -139,3 +144,6 @@ func SeaZoneGrids() ([]SeaZoneRect, error) {
 
 //go:embed assets/sonar_grids_4_0_24799.json
 var seaGridsJSON []byte
+
+//go:embed assets/sonar_grids_ladoga_4_0_25034.json
+var archipelagoGridsJSON []byte

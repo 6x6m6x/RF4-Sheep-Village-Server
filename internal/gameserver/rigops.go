@@ -70,6 +70,10 @@ const (
 	rigNameLure = "rig_Lure"
 )
 
+// rigTypeSimpleJig 是 SimpleJig 钓组（rig_SimpleJig）。任务文案里的「Jig Rig」
+// 与 5007.Idx9 只给 {6} 的规则都指它，区别于泛称的「one of the Jigging Rigs」。
+const rigTypeSimpleJig = int64(6)
+
 // categorySlotField 标记使用专用字段而不是 f5 组件的品类。
 var categorySlotField = map[int64]string{
 	catLine: csLine,

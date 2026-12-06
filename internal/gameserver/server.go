@@ -201,10 +201,16 @@ func (s *Server) Serve(ln net.Listener) error {
 	// 请求回执自动清理：保留 1 天、每小时一次，与饮酒回执共用停止信号。
 	receiptCleanupDone := make(chan struct{})
 	go s.runRequestReceiptCleanup(cleanupStop, receiptCleanupDone)
+	// 咬钩链停摆巡检（PR#683）：清理迟到回执造成的静默竿。
+	biteWatchdogStop := make(chan struct{})
+	biteWatchdogDone := make(chan struct{})
+	go s.runBiteWatchdog(biteWatchdogStop, biteWatchdogDone)
 	defer func() {
 		close(cleanupStop)
 		<-cleanupDone
 		<-receiptCleanupDone
+		close(biteWatchdogStop)
+		<-biteWatchdogDone
 	}()
 	for {
 		nc, err := ln.Accept()
