@@ -262,9 +262,24 @@ func buildCompetitionObjectWithState(c *store.Competition, displayState uint32) 
 	// 四组规则限制：f15/f16 渔具种类、f17/f18 鱼竿、f19/f20 渔竿强力、
 	// f29/f30 钓组（开关+值）。实包里 OPT/BYTE 均单字节，MustMakeObj 按
 	// ClassOps 把 U32 值转成正确 op，0 表示未限制。
-	// f10 门票：官服为 U64（银币），0 时仍按 U64(0) 回显，与实包一致。
+	// f10 门票：官服为 U64，0 时仍按 U64(0) 回显，与实包一致。
 	entryFeeVal := proto.U64(uint64(cond.EntryFee))
-	// f24 奖池：官服实包为 U64（协议单位，1 银币=100），= 门票×人数扣 15% 手续费。
+	// f11 费种：0/null=银币，1=金币（官服 [事实]）。
+	feeCurrency := uint32(0)
+	if cond.FeeCurrency == 1 {
+		feeCurrency = 1
+	}
+	// f25 佣金率：银币 0.15（15%），金币 0（无佣金）。
+	commission := float32(0.15)
+	if cond.FeeCurrency == 1 {
+		commission = 0
+	}
+	// f26 区域码：金币赛用区域码（CN 等），全球赛 GL 不能金币报名；银币赛保持 GL。
+	regionCode := "GL"
+	if cond.FeeCurrency == 1 && cond.RegionCode != "" {
+		regionCode = cond.RegionCode
+	}
+	// f24 奖池：银币=门票×人数×0.85，金币=门票×人数×1.0。
 	// 与结果对象冠军 f2 同一个来源，避免赛事对象显示 0 而结果页给奖。
 	prizePoolVal := proto.U64(uint64(competitionPrizePool(c)))
 	// f22 限定鱼种：官服为 VAL=array(bytes...)，无限制时回 null。
@@ -286,7 +301,7 @@ func buildCompetitionObjectWithState(c *store.Competition, displayState uint32) 
 		8:  proto.StrVal(c.MapKey),
 		9:  proto.U32(0),
 		10: entryFeeVal,
-		11: proto.U32(0),
+		11: proto.U32(feeCurrency),
 		12: proto.U32(1),
 		13: proto.U32(1),
 		14: proto.U32(80),
@@ -300,8 +315,8 @@ func buildCompetitionObjectWithState(c *store.Competition, displayState uint32) 
 		22: fishKeysVal,
 		23: proto.Args(proto.S("5"), members...),
 		24: prizePoolVal,
-		25: proto.F32(0),
-		26: proto.StrVal("GL"),
+		25: proto.F32(commission),
+		26: proto.StrVal(regionCode),
 		27: proto.U32(0),
 		28: proto.U32(0),
 		29: proto.U32(uint32(cond.RigOn)),
@@ -314,10 +329,12 @@ func buildCompetitionObjectWithState(c *store.Competition, displayState uint32) 
 // 这三项都来自客户端 6/4 创建 / 6/5 编辑的赛事对象，必须原样回显，否则
 // 客户端按 f10 显示门票、按 f22 显示限定鱼种时会读到本地的零值。
 type competitionCond struct {
-	WinCond   int64    `json:"win_cond"`
-	EntryFee  int64    `json:"entry_fee,omitempty"`
-	FishKeys  []string `json:"fish_keys,omitempty"`
-	PrizePool int64    `json:"prize_pool,omitempty"` // 冠军奖励手工覆盖（协议单位）；为 0 时按门票×人数自动算
+	WinCond     int64    `json:"win_cond"`
+	EntryFee    int64    `json:"entry_fee,omitempty"`
+	FeeCurrency int64    `json:"fee_currency,omitempty"` // 0/null=银币（受每日限额），1=金币（免限额、无佣金）
+	RegionCode  string   `json:"region_code,omitempty"`  // 区域码（f26）：金币赛仅限区域赛（CN 等），全球赛 GL 不能金币报名
+	FishKeys    []string `json:"fish_keys,omitempty"`
+	PrizePool   int64    `json:"prize_pool,omitempty"` // 冠军奖励手工覆盖（协议单位）；为 0 时按门票×人数自动算
 
 	// 四组规则限制，每组 OPT 开关 + BYTE 值。官服 6/16 实包字段位：
 	//   f15/f16 渔具种类、f17/f18 鱼竿、f19/f20 渔竿强力、f29/f30 钓组。
@@ -341,9 +358,11 @@ func competitionCondOf(c *store.Competition) competitionCond {
 }
 
 // competitionPrizePool 按官服口径算冠军奖金（协议单位，1 银币 = 100）：
-// 奖池 = 门票 × 参赛人数，抽 15% 手续费后全部发给冠军。
-// 2026-11-27 win5 实包互证：门票 f10=1500（15 银币）、4 人参赛 → 奖池 6000，
-// 扣手续费 900 → 冠军 f2 = 赛事对象 f24 = 5100（51 银币），与用户口述一致。
+// 银币赛：奖池 = 门票 × 参赛人数，抽 15% 佣金（f25=0.15）→ ×0.85。
+//
+//	2026-11-27 win5 实包互证：门票 f10=1500、4 人 → 6000，扣 900 → 5100。
+//
+// 金币赛：无佣金（f25=0），奖池 = 门票 × 参赛人数 × 1.0。
 // CondJSON.prize_pool 非 0 时作为手工覆盖（例如特殊赛事的固定奖金）。
 func competitionPrizePool(c *store.Competition) int64 {
 	if c == nil {
@@ -356,7 +375,11 @@ func competitionPrizePool(c *store.Competition) int64 {
 	if cond.EntryFee <= 0 || len(c.Members) == 0 {
 		return 0
 	}
-	return cond.EntryFee * int64(len(c.Members)) * 85 / 100
+	gross := cond.EntryFee * int64(len(c.Members))
+	if cond.FeeCurrency == 1 {
+		return gross // 金币无佣金
+	}
+	return gross * 85 / 100
 }
 
 func competitionWinCond(c *store.Competition) int64 {
@@ -492,6 +515,22 @@ func competitionObjStr(obj *proto.Value, idx int) string {
 	return *obj.Fields[idx].Str
 }
 
+// competitionObjFeeCurrency 取赛事对象 f11 费种：0/null=银币，1=金币。
+// OPT 字段解码后 Num 为 0/1 或 nil（null），异常一律当银币（0）。
+func competitionObjFeeCurrency(obj *proto.Value) int64 {
+	if obj == nil || len(obj.Fields) <= 11 {
+		return 0
+	}
+	f := obj.Fields[11]
+	if f.Num == nil {
+		return 0
+	}
+	if *f.Num == 1 {
+		return 1
+	}
+	return 0
+}
+
 // competitionCreateParams 从请求对象按官服字段位取参数：f2=名称 f7=人数上限
 // f8=水域 f21=胜负判定。旧实现用 deepInts()[0] 当人数，实际取到的是 f1（组织者
 // UID），导致测试服里 max_members=1000003 显示在面板"玩家最大数量"一栏。
@@ -560,6 +599,8 @@ func createCompetition(ctx *Ctx, name, mapKey string, maxMembers, winCond int64)
 	cond := competitionCond{WinCond: winCond}
 	if obj := competitionRequestObject(ctx.Tree); obj != nil {
 		cond.EntryFee = competitionObjNum(obj, 10)
+		cond.FeeCurrency = competitionObjFeeCurrency(obj)
+		cond.RegionCode = competitionObjStr(obj, 26)
 		cond.FishKeys = competitionObjFishKeys(obj)
 		competitionObjRestrictions(obj, &cond)
 	}
@@ -588,6 +629,10 @@ func hCompetitionCreate(ctx *Ctx) ([]byte, bool) {
 	}
 	// 官服实包：6/4 回包后连推 2 条 6/16（更新后的赛事对象），客户端据此刷新面板。
 	ctx.AfterResponse(func() { pushCompetitionUpdate(ctx, c, 2) })
+	// 手册 §6.1：扣报名费后推 2/1 刷新余额，否则客户端显示滞后。
+	if competitionCondOf(c).EntryFee > 0 {
+		ctx.AfterResponse(func() { ctx.Sess.Push2_1() })
+	}
 	return encodeCompetitionValue(ctx, buildCompetitionObject(c))
 }
 
@@ -669,6 +714,10 @@ func hCompetitionJoin(ctx *Ctx) ([]byte, bool) {
 	}
 	// 官服 6/7 加入后同样连推 2 条 6/16（r3 seq856 call42/43）。
 	ctx.AfterResponse(func() { pushCompetitionUpdate(ctx, c, 2) })
+	// 手册 §6.1：扣报名费后推 2/1 刷新余额。
+	if competitionCondOf(c).EntryFee > 0 {
+		ctx.AfterResponse(func() { ctx.Sess.Push2_1() })
+	}
 	return encodeCompetitionValue(ctx, buildCompetitionObject(c))
 }
 
@@ -676,20 +725,57 @@ func hCompetitionLeave(ctx *Ctx) ([]byte, bool) {
 	db := competitionDB(ctx)
 	if db != nil {
 		// 官服 6/8 请求是空 args，不带比赛 ID，必须按 uid 反查。
-		if compID, err := competitionIDFromRequest(ctx, db); err == nil && compID != "" {
+		compID, _ := competitionIDFromRequest(ctx, db)
+		// 6/8 空请求：ActiveCompetitionForUser 只查报名/进行中，已结束赛事拿不到。
+		// 确认成绩（手册 §7）必须能定位到刚结束的比赛，回退到 CompetitionForUser。
+		if compID == "" {
+			if c, err := db.CompetitionForUser(ctx.Sess.Srv.dbCtx(), ctx.Sess.Userid); err == nil && c != nil {
+				compID = c.ID
+			}
+		}
+		if compID != "" {
 			before, _ := db.GetCompetition(ctx.Sess.Srv.dbCtx(), compID) // 退出前快照：最后一个成员退出会删行
+			// 手册 §7：已结束/进行中的比赛，6/8 是"确认成绩"而非退出——
+			// 只标记 competition_member.confirmed=1，绝不删成员行、不广播 6/16
+			// （否则成绩单参与者缺失、玩家反复弹确认框）。
+			if before != nil && (before.State == store.CompetitionFinished || before.State == store.CompetitionRunning) {
+				if err := db.ConfirmCompetitionMember(ctx.Sess.Srv.dbCtx(), compID, ctx.Sess.Userid); err != nil {
+					ctx.Log.Info("6/8 确认成绩失败", "comp", compID, "uid", ctx.Sess.Userid, "err", err)
+				}
+				return competitionNull(ctx) // 官服 6/8 响应为 null，无推送
+			}
 			after, err := db.LeaveCompetition(ctx.Sess.Srv.dbCtx(), compID, ctx.Sess.Userid)
 			if err != nil {
 				ctx.Log.Info("6/8 退出竞赛未成功", "comp", compID, "uid", ctx.Sess.Userid, "err", err)
-			} else if after != nil {
-				// 还有成员留在赛事里（典型：参与玩家退出、主人仍在）。
-				// 官服参与玩家实包 6/8 回 null 后没有 6/17 推送——6/17 会让
-				// 主人客户端把整场赛事移除、连带退出。这里改推 6/16 更新对象，
-				// 让剩余成员重绘参赛者列表，赛事本身保持存在。
-				ctx.AfterResponse(func() { pushCompetitionUpdate(ctx, after, 1) })
-			} else if before != nil {
-				// 最后一个成员离开、赛事行已删除：此时才推 6/17 空 args 通知移除。
-				ctx.AfterResponse(func() { pushCompetitionRemoved(ctx, before) })
+			} else {
+				// 报名阶段退出有退款，推 2/1 刷新余额（手册 §6.1/§6.4）。
+				// 房主解散时给全体在线成员推（他们也被退款了）。
+				if before != nil && competitionCondOf(before).EntryFee > 0 {
+					refundUIDs := []int64{ctx.Sess.Userid}
+					if before.Owner == ctx.Sess.Userid {
+						refundUIDs = refundUIDs[:0]
+						for _, m := range before.Members {
+							refundUIDs = append(refundUIDs, m.UID)
+						}
+					}
+					ctx.AfterResponse(func() {
+						for _, uid := range refundUIDs {
+							if sess := ctx.Sess.Srv.liveSessionByUID(uid); sess != nil && !sess.Closed() {
+								sess.Push2_1()
+							}
+						}
+					})
+				}
+				if after != nil {
+					// 还有成员留在赛事里（典型：参与玩家退出、主人仍在）。
+					// 官服参与玩家实包 6/8 回 null 后没有 6/17 推送——6/17 会让
+					// 主人客户端把整场赛事移除、连带退出。这里改推 6/16 更新对象，
+					// 让剩余成员重绘参赛者列表，赛事本身保持存在。
+					ctx.AfterResponse(func() { pushCompetitionUpdate(ctx, after, 1) })
+				} else if before != nil {
+					// 最后一个成员离开、赛事行已删除：此时才推 6/17 空 args 通知移除。
+					ctx.AfterResponse(func() { pushCompetitionRemoved(ctx, before) })
+				}
 			}
 		}
 	}
@@ -856,6 +942,8 @@ func hCompetitionChange(ctx *Ctx) ([]byte, bool) {
 	// 因此这里按对象全量重算 CondJSON，而不是只覆盖 win_cond。
 	var newWinCond int64 = -1
 	var newEntryFee int64
+	var newFeeCurrency int64
+	var newRegionCode string
 	var newFishKeys []string
 	var newRestrictions competitionCond
 	condFromObject := false
@@ -885,6 +973,8 @@ func hCompetitionChange(ctx *Ctx) ([]byte, bool) {
 			newWinCond = w
 		}
 		newEntryFee = competitionObjNum(obj, 10)
+		newFeeCurrency = competitionObjFeeCurrency(obj)
+		newRegionCode = competitionObjStr(obj, 26)
 		newFishKeys = competitionObjFishKeys(obj)
 		competitionObjRestrictions(obj, &newRestrictions)
 		condFromObject = true
@@ -941,6 +1031,8 @@ func hCompetitionChange(ctx *Ctx) ([]byte, bool) {
 			base.WinCond = newWinCond
 		}
 		base.EntryFee = newEntryFee
+		base.FeeCurrency = newFeeCurrency
+		base.RegionCode = newRegionCode
 		base.FishKeys = newFishKeys
 		base.GearOn, base.Gear = newRestrictions.GearOn, newRestrictions.Gear
 		base.RodOn, base.Rod = newRestrictions.RodOn, newRestrictions.Rod
@@ -1235,9 +1327,41 @@ func rankCompetition(cond int64, standings []competitionStanding) {
 	})
 }
 
+// catchMatchesFilter 按比赛创建/编辑时设定的条件严格过滤渔获（手册 §4.2）。
+// 真官服结算只统计"同时满足全部条件"的渔获；每一项开关关闭/值 0 表示不限。
+// 注意：cond.fish_keys 限定鱼种对所有获胜条件生效（不只 cond=1/7），
+// 地图用 Competition.MapKey 与渔获 loc_level 精确匹配。
+func catchMatchesFilter(r *store.CatchRecord, cond competitionCond, mapKey string, fishAllowed map[string]bool) bool {
+	if len(fishAllowed) > 0 && !fishAllowed[r.FishKey] {
+		return false
+	}
+	// 地图精确匹配；渔获 loc_level 为空（0=未知，老数据/测试服渔获）时不排除。
+	if mapKey != "" && r.LocLevel != "" && r.LocLevel != mapKey {
+		return false
+	}
+	if cond.GearOn != 0 && cond.Gear != 0 && r.TackleCat != cond.Gear {
+		return false
+	}
+	if cond.RodOn != 0 && cond.Rod != 0 && r.RodType != cond.Rod {
+		return false
+	}
+	if cond.RodPowerOn != 0 && cond.RodPower != 0 && r.RodPower != cond.RodPower {
+		return false
+	}
+	if cond.RigOn != 0 && cond.Rig != 0 && r.RigType != cond.Rig {
+		return false
+	}
+	return true
+}
+
 func (s *Server) buildCompetitionStandings(ctx context.Context, c *store.Competition) ([]competitionStanding, error) {
 	cond := competitionWinCond(c)
-	fishKeys := competitionCondOf(c).FishKeys
+	matchCond := competitionCondOf(c)
+	fishKeys := matchCond.FishKeys
+	fishAllowed := make(map[string]bool, len(fishKeys))
+	for _, k := range fishKeys {
+		fishAllowed[k] = true
+	}
 	since := c.StartedTS
 	if since <= 0 {
 		since = c.CreatedTS
@@ -1256,6 +1380,9 @@ func (s *Server) buildCompetitionStandings(ctx context.Context, c *store.Competi
 		st := competitionStanding{UID: member.UID, Team: member.Team, BestGrade: 1}
 		for _, r := range rows {
 			if r.TS < since || r.TS > until {
+				continue
+			}
+			if !catchMatchesFilter(&r, matchCond, c.MapKey, fishAllowed) {
 				continue
 			}
 			catches = append(catches, competitionCatch{
@@ -1412,6 +1539,34 @@ func saveCompetitionStandings(s *Server, ctx context.Context, c *store.Competiti
 // 官服实包（official_match seq905）证明 6/18 是服务端在比赛结束时主动推的，
 // 早于客户端用 6/3 拉取同一份结果；本地无比赛定时器，故在 6/3 查询与 14/4
 // 钓鱼结算两个自然时点检查，FinishCompetitionIfDue 保证只翻转一次、不重复推。
+// awardCompetitionPrizeIfNeeded 结算后把奖金发给积分第一（standings[0]）。
+// 平局全 0 分不发（官服无名次）；KV comp_prize_awarded_<compID> 保证整场只发一次。
+// 费种决定加 silver 还是 gold，与报名扣费币种一致；发奖后给冠军在线会话推 2/1 刷余额。
+func (s *Server) awardCompetitionPrizeIfNeeded(ctx *Ctx, c *store.Competition, standings []competitionStanding) {
+	if c == nil || len(standings) == 0 || standings[0].Score <= 0 {
+		return
+	}
+	prize := competitionPrizePool(c)
+	if prize <= 0 {
+		return
+	}
+	cond := competitionCondOf(c)
+	winner := standings[0].UID
+	awarded, err := s.DB.AwardCompetitionPrize(s.dbCtx(), c.ID, winner, prize, cond.FeeCurrency == 1)
+	if err != nil {
+		s.log.Warn("比赛发奖失败", "comp", c.ID, "uid", winner, "err", err)
+		return
+	}
+	if !awarded {
+		return // 已发过，幂等
+	}
+	if ctx != nil {
+		if sess := s.liveSessionByUID(winner); sess != nil && !sess.Closed() {
+			sess.Push2_1()
+		}
+	}
+}
+
 func (s *Server) finishCompetitionAndPush(ctx *Ctx, c *store.Competition) (*store.Competition, bool) {
 	if c == nil || c.State != store.CompetitionRunning {
 		return c, false
@@ -1431,6 +1586,8 @@ func (s *Server) finishCompetitionAndPush(ctx *Ctx, c *store.Competition) (*stor
 		standings = nil
 	}
 	saveCompetitionStandings(s, ctxDB, finished, standings)
+	// 结算发奖给冠军（KV 防重复；平局全 0 分不发）。
+	s.awardCompetitionPrizeIfNeeded(ctx, finished, standings)
 	resultObj := buildCompetitionResultsObject(competitionWinCond(finished), finished.State, standings, 0, competitionPrizePool(finished))
 	final := finished
 	ctx.AfterResponse(func() {
@@ -1464,6 +1621,9 @@ func hCompetitionResults(ctx *Ctx) ([]byte, bool) {
 	}
 	if c.State == store.CompetitionFinished {
 		saveCompetitionStandings(ctx.Sess.Srv, ctxDB, c, standings)
+		// 补发兜底：若结算时未走到发奖（如服务端重启后状态已是 Finished），
+		// 这里按 KV 幂等补发一次；已发过则静默跳过。
+		ctx.Sess.Srv.awardCompetitionPrizeIfNeeded(ctx, c, standings)
 	}
 	return encodeCompetitionValue(ctx, buildCompetitionResultsObject(competitionWinCond(c), c.State, standings, ctx.Sess.Userid, competitionPrizePool(c)))
 }

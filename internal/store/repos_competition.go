@@ -27,9 +27,26 @@ var (
 	ErrCompetitionOwnerCannotGo = errors.New("competition owner cannot kick self")
 	// ErrCompetitionInsufficientFunds 报名时银币不足，报名与扣款在同一事务内回滚。
 	ErrCompetitionInsufficientFunds = errors.New("insufficient silver for competition entry fee")
+	// ErrCompetitionInsufficientGold 金币报名时 gold 不足，语义与银币版一致。
+	ErrCompetitionInsufficientGold = errors.New("insufficient gold for competition entry fee")
 )
 
-// competitionEntryFeeOf 从 CondJSON 取报名门票（协议单位，与 profile.silver 同单位）。
+// competitionFeeCurrency 费种：0/null=银币（受每日限额），1=金币（不受每日限额）。
+// 与 gameserver.competitionCond.FeeCurrency 同一个字段，对应赛事对象 f11。
+func competitionFeeCurrency(condJSON string) int64 {
+	var cond struct {
+		FeeCurrency int64 `json:"fee_currency,omitempty"`
+	}
+	if json.Unmarshal([]byte(condJSON), &cond) != nil {
+		return 0
+	}
+	if cond.FeeCurrency == 1 {
+		return 1
+	}
+	return 0
+}
+
+// competitionEntryFeeOf 从 CondJSON 取报名门票（协议单位，与 profile.silver/gold 同单位）。
 // 与 gameserver.competitionCond.EntryFee 是同一个字段，玩家看到的 f10=1500 表示 15 银币。
 func competitionEntryFeeOf(condJSON string) int64 {
 	var cond struct {
@@ -42,21 +59,40 @@ func competitionEntryFeeOf(condJSON string) int64 {
 }
 
 // debitCompetitionEntryFeeTx 事务内扣报名门票并记流水。fee<=0（免门票）直接跳过。
-// 用 WHERE silver>=? + RowsAffected 判断余额，不足时返回 ErrCompetitionInsufficientFunds
-// 让调用方回滚整个报名事务，绝不允许"报名成功但没扣钱"或"扣了钱没报上名"。
-func debitCompetitionEntryFeeTx(ctx context.Context, tx *sql.Tx, uid int64, fee int64, compID string) error {
+// 银币（费种 0/null）：从 silver 扣，同时扣 307.f19 每日预算，不足返回 ErrCompetitionInsufficientFunds。
+// 金币（费种 1）：从 gold 扣，不受每日预算约束，不足返回 ErrCompetitionInsufficientGold。
+// 用 WHERE 余额>=? + RowsAffected 判断，让调用方回滚整个报名事务，
+// 绝不允许"报名成功但没扣钱"或"扣了钱没报上名"。
+func debitCompetitionEntryFeeTx(ctx context.Context, tx *sql.Tx, uid int64, fee int64, compID string, condJSON string) error {
 	if fee <= 0 {
 		return nil
-	}
-	// 同时扣玩家档案 307.f19 的每日报名预算（官服实包该字段随报名按门票递减）。
-	if _, err := debitCompetitionBudgetTx(ctx, tx, uid, fee, time.Now()); err != nil {
-		return err
 	}
 	now := float64(time.Now().Unix())
 	// 报名玩家可能还没有 profile 行（全新账号），先补建再扣，避免 UPDATE 影响 0 行被误判为余额不足。
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO profile(uid, name, created_ts, updated_ts)
 		VALUES(?, 'player', ?, ?) ON CONFLICT (uid) DO NOTHING`, uid, now, now); err != nil {
+		return err
+	}
+	if competitionFeeCurrency(condJSON) == 1 {
+		// 金币报名：不扣每日预算，直接扣 gold。
+		res, err := tx.ExecContext(ctx, `
+			UPDATE profile SET gold=gold-?, updated_ts=?
+			WHERE uid=? AND gold>=?`, fee, now, uid, fee)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrCompetitionInsufficientGold
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO txn(uid, ts, kind, item_id, guid, silver_delta, gold_delta, note)
+			VALUES(?, ?, 'competition_entry', NULL, ?, 0, ?, ?)`,
+			uid, now, compID, -fee, fmt.Sprintf("competition %s entry fee (gold)", compID))
+		return err
+	}
+	// 银币报名：先扣每日预算（官服 f19 随报名按门票递减）。
+	if _, err := debitCompetitionBudgetTx(ctx, tx, uid, fee, time.Now()); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `
@@ -73,6 +109,122 @@ func debitCompetitionEntryFeeTx(ctx context.Context, tx *sql.Tx, uid int64, fee 
 		VALUES(?, ?, 'competition_entry', NULL, ?, ?, 0, ?)`,
 		uid, now, compID, -fee, fmt.Sprintf("competition %s entry fee", compID))
 	return err
+}
+
+// refundCompetitionBudgetTx 报名退款时返还每日预算（f19 = 上限 - 今日已花，退款即 remaining 回升）。
+// 返还后不超过当日上限，避免反复退/扣刷高额度；跨日先重置。
+func refundCompetitionBudgetTx(ctx context.Context, tx *sql.Tx, uid int64, fee int64, now time.Time) error {
+	day := competitionBudgetDay(now)
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO competition_budget(uid,local_day,remaining) VALUES(?,?,?)
+		ON CONFLICT(uid) DO UPDATE SET local_day=excluded.local_day, remaining=excluded.remaining
+		WHERE competition_budget.local_day<>excluded.local_day`,
+		uid, day, CompetitionBudgetDefault); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE competition_budget SET remaining=MIN(?, remaining+?) WHERE uid=?`,
+		CompetitionBudgetDefault, fee, uid)
+	return err
+}
+
+// refundCompetitionEntryFeeTx 事务内退还报名门票：银币退 silver 且返还每日预算，金币退 gold。
+// 用 kv(comp_entry_refunded_<compID>_<uid>) 防重复退款，重复调用直接跳过。
+func refundCompetitionEntryFeeTx(ctx context.Context, tx *sql.Tx, uid int64, fee int64, compID, condJSON string) error {
+	if fee <= 0 {
+		return nil
+	}
+	key := fmt.Sprintf("comp_entry_refunded_%s_%d", compID, uid)
+	var seen string
+	err := tx.QueryRowContext(ctx, `SELECT v FROM kv WHERE k=?`, key).Scan(&seen)
+	if err == nil {
+		return nil // 已退过，幂等
+	}
+	if err != sql.ErrNoRows {
+		return err
+	}
+	now := float64(time.Now().Unix())
+	isGold := competitionFeeCurrency(condJSON) == 1
+	if isGold {
+		_, err = tx.ExecContext(ctx, `UPDATE profile SET gold=gold+?, updated_ts=? WHERE uid=?`, fee, now, uid)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO txn(uid, ts, kind, item_id, guid, silver_delta, gold_delta, note)
+			VALUES(?, ?, 'competition_refund', NULL, ?, 0, ?, ?)`,
+			uid, now, compID, fee, fmt.Sprintf("competition %s entry refund (gold)", compID))
+	} else {
+		if err := refundCompetitionBudgetTx(ctx, tx, uid, fee, time.Now()); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE profile SET silver=silver+?, updated_ts=? WHERE uid=?`, fee, now, uid)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO txn(uid, ts, kind, item_id, guid, silver_delta, gold_delta, note)
+			VALUES(?, ?, 'competition_refund', NULL, ?, ?, 0, ?)`,
+			uid, now, compID, fee, fmt.Sprintf("competition %s entry refund", compID))
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES(?, '1')`, key)
+	return err
+}
+
+// AwardCompetitionPrize 结算后把奖金池发给冠军，整场只发一次
+// （kv comp_prize_awarded_<compID> 存获奖 uid，重复调用返回 false 不重复发）。
+// amount<=0 时不发。费种决定加 silver 还是 gold，与报名扣费币种一致。
+func (d *DB) AwardCompetitionPrize(ctx context.Context, compID string, uid int64, amount int64, isGold bool) (bool, error) {
+	if amount <= 0 || uid <= 0 {
+		return false, nil
+	}
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	key := "comp_prize_awarded_" + compID
+	var seen string
+	err = tx.QueryRowContext(ctx, `SELECT v FROM kv WHERE k=?`, key).Scan(&seen)
+	if err == nil {
+		return false, nil // 已发过，幂等
+	}
+	if err != sql.ErrNoRows {
+		return false, err
+	}
+	now := float64(time.Now().Unix())
+	if isGold {
+		_, err = tx.ExecContext(ctx, `UPDATE profile SET gold=gold+?, updated_ts=? WHERE uid=?`, amount, now, uid)
+		if err != nil {
+			return false, err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO txn(uid, ts, kind, item_id, guid, silver_delta, gold_delta, note)
+			VALUES(?, ?, 'competition_prize', NULL, ?, 0, ?, ?)`,
+			uid, now, compID, amount, fmt.Sprintf("competition %s prize (gold)", compID))
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE profile SET silver=silver+?, updated_ts=? WHERE uid=?`, amount, now, uid)
+		if err != nil {
+			return false, err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO txn(uid, ts, kind, item_id, guid, silver_delta, gold_delta, note)
+			VALUES(?, ?, 'competition_prize', NULL, ?, ?, 0, ?)`,
+			uid, now, compID, amount, fmt.Sprintf("competition %s prize", compID))
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES(?, ?)`, key, fmt.Sprint(uid)); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 type Competition struct {
@@ -301,7 +453,7 @@ func (d *DB) CreateCompetition(ctx context.Context, c *Competition, autoJoin boo
 	}
 	if autoJoin {
 		// 创建者即首位参赛者：报名与扣门票同一事务，余额不足则比赛也不创建。
-		if err := debitCompetitionEntryFeeTx(ctx, tx, c.Owner, competitionEntryFeeOf(c.CondJSON), c.ID); err != nil {
+		if err := debitCompetitionEntryFeeTx(ctx, tx, c.Owner, competitionEntryFeeOf(c.CondJSON), c.ID, c.CondJSON); err != nil {
 			return err
 		}
 		// 官服 6/16 实包：房主在创建后成员状态恒为 f2=2（已准备），
@@ -380,7 +532,7 @@ func (d *DB) JoinCompetition(ctx context.Context, compID string, uid, team int64
 	}
 	// 扣门票与报名同一事务：幂等检查已在上面完成，重复报名不会再走到这里，
 	// 余额不足直接回滚，不会出现"报名成功但没扣钱"。
-	if err := debitCompetitionEntryFeeTx(ctx, tx, uid, competitionEntryFeeOf(c.CondJSON), compID); err != nil {
+	if err := debitCompetitionEntryFeeTx(ctx, tx, uid, competitionEntryFeeOf(c.CondJSON), compID, c.CondJSON); err != nil {
 		return nil, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -486,6 +638,8 @@ func (d *DB) SetCompetitionTeam(ctx context.Context, compID string, uid, team in
 }
 
 // LeaveCompetition 允许报名阶段退出；队长退出时事务内确定性地转移给最小 uid 成员。
+// 报名阶段退出原路退款（银币+返还每日预算 / 金币），用 kv 防重复；比赛中/已结束不退。
+// 房主退出时整场解散（官服行为），全员各自退款；普通成员退出只退自己。
 func (d *DB) LeaveCompetition(ctx context.Context, compID string, uid int64) (*Competition, error) {
 	tx, err := d.SQL.BeginTx(ctx, nil)
 	if err != nil {
@@ -510,11 +664,21 @@ func (d *DB) LeaveCompetition(ctx context.Context, compID string, uid int64) (*C
 		}
 		return d.GetCompetition(ctx, compID)
 	}
-	var count int64
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM competition_member WHERE comp_id=?`, compID).Scan(&count); err != nil {
-		return nil, err
-	}
-	if count <= 1 {
+	fee := competitionEntryFeeOf(c.CondJSON)
+	condJSON := c.CondJSON
+	isOwner := c.Owner == uid
+
+	// 房主报名阶段点取消 → 整场解散，全员退款（官服 §6.4）。
+	if isOwner {
+		members, err := competitionMembersTx(ctx, tx, compID)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range members {
+			if err := refundCompetitionEntryFeeTx(ctx, tx, m.UID, fee, compID, condJSON); err != nil {
+				return nil, err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM competition_result WHERE comp_id=?`, compID); err != nil {
 			return nil, err
 		}
@@ -526,16 +690,10 @@ func (d *DB) LeaveCompetition(ctx context.Context, compID string, uid int64) (*C
 		}
 		return nil, tx.Commit()
 	}
-	if c.Owner == uid {
-		var next int64
-		if err := tx.QueryRowContext(ctx, `
-			SELECT uid FROM competition_member WHERE comp_id=? AND uid<>? ORDER BY uid LIMIT 1`,
-			compID, uid).Scan(&next); err != nil {
-			return nil, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE competition SET owner=? WHERE id=?`, next, compID); err != nil {
-			return nil, err
-		}
+
+	// 普通成员退出：只退自己。
+	if err := refundCompetitionEntryFeeTx(ctx, tx, uid, fee, compID, condJSON); err != nil {
+		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM competition_member WHERE comp_id=? AND uid=?`,
 		compID, uid); err != nil {
@@ -545,6 +703,24 @@ func (d *DB) LeaveCompetition(ctx context.Context, compID string, uid int64) (*C
 		return nil, err
 	}
 	return d.GetCompetition(ctx, compID)
+}
+
+// competitionMembersTx 事务内读赛事全部成员 uid。
+func competitionMembersTx(ctx context.Context, tx *sql.Tx, compID string) ([]CompetitionMember, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT uid, team, ready FROM competition_member WHERE comp_id=? ORDER BY uid`, compID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]CompetitionMember, 0)
+	for rows.Next() {
+		var m CompetitionMember
+		if err := rows.Scan(&m.UID, &m.Team, &m.Ready); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 // UpdateCompetition 只允许队长在报名阶段修改。
@@ -706,6 +882,25 @@ func (d *DB) SaveCompetitionResults(ctx context.Context, compID string, rows []C
 		}
 	}
 	return tx.Commit()
+}
+
+// ConfirmCompetitionMember 把成员标记为"已确认成绩"（competition_member.confirmed=1）。
+// 手册 §7：已结束比赛的 6/8 是确认成绩，只打标记，绝不删成员行，否则成绩单缺人。
+// 幂等：重复确认不报错。成员不存在时返回 ErrCompetitionNotMember。
+func (d *DB) ConfirmCompetitionMember(ctx context.Context, compID string, uid int64) error {
+	res, err := d.SQL.ExecContext(ctx, `
+		UPDATE competition_member SET confirmed=1 WHERE comp_id=? AND uid=?`, compID, uid)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrCompetitionNotMember
+	}
+	return nil
 }
 
 func (d *DB) ListCompetitionResults(ctx context.Context, compID string) ([]CompetitionResult, error) {

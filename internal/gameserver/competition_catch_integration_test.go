@@ -44,7 +44,8 @@ func TestCompetitionCatchPushedByFishingSettle(t *testing.T) {
 	sess := &Session{ID: 2, Userid: player, Srv: s, log: logging.Discard()}
 	s.sessions[sess.ID] = sess
 	t.Cleanup(func() { delete(s.sessions, sess.ID) })
-	fish := &RolledFish{FishGUID: strings.Repeat("c", 32), Species: "sea_kambala", Grade: 2, WeightG: 806}
+	// LocLevel 与比赛 MapKey 对齐：严格过滤（手册 §4.2）按水域精确匹配渔获。
+	fish := &RolledFish{FishGUID: strings.Repeat("c", 32), Species: "sea_kambala", Grade: 2, WeightG: 806, LocLevel: "level_a"}
 	st := s.stateFor(player)
 	st.mu.Lock()
 	st.Pending = fish

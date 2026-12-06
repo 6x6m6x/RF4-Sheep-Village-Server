@@ -64,7 +64,9 @@ func TestCompetitionLifecycleAndPermissions(t *testing.T) {
 	}
 }
 
-func TestCompetitionLeaveTransfersOwnerAndResultsPersist(t *testing.T) {
+// 手册 §6.4：房主报名阶段取消 = 整场解散（不再是"转移所有权"），全员退款。
+// 本测试保留其"竞赛结果可落库并读回"的核心验证意图，改由房主直接开赛。
+func TestCompetitionOwnerCancelAndResultsPersist(t *testing.T) {
 	db := openSocialTestDB(t)
 	ctx := context.Background()
 	comp := &Competition{
@@ -77,11 +79,7 @@ func TestCompetitionLeaveTransfersOwnerAndResultsPersist(t *testing.T) {
 	if _, _, err := db.JoinCompetition(ctx, comp.ID, 20, 0); err != nil {
 		t.Fatal(err)
 	}
-	afterLeave, err := db.LeaveCompetition(ctx, comp.ID, 10)
-	if err != nil || afterLeave.Owner != 20 || len(afterLeave.Members) != 1 {
-		t.Fatalf("after leave=%+v err=%v", afterLeave, err)
-	}
-	if _, err := db.StartCompetition(ctx, comp.ID, 20); err != nil {
+	if _, err := db.StartCompetition(ctx, comp.ID, 10); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.FinishCompetition(ctx, comp.ID); err != nil {

@@ -143,6 +143,12 @@ type CatchRecord struct {
 	// 与渔护/溜鱼必须由同一尾鱼推导（见 fishModelVariantForFish），缺了它就退化
 	// 成鱼种默认族——也就是玩家在渔夫稀有鱼面板里看到的那个淘汰老模型。
 	GUID string
+	// 比赛严格过滤用的装备快照（tackle_cat 为 00055 原生列，其余为 00101 迁移）：
+	// 0=未知/未限制。
+	TackleCat int64 // 钓法大类 f16：1=浮钓 2=路亚 3=底钓 11=海钓
+	RodType   int64 // 竿型 f20：item_def.attrs_json.fopbhlmkcpe
+	RodPower  int64 // 竿强 f30：item_def.attrs_json.ndpfblpkagj
+	RigType   int64 // 钓组 f18：fishing_state.rig_type
 }
 
 // PlayerCatchRecords 按记录顺序返回玩家的全部个人钓获。
@@ -152,7 +158,8 @@ func (d *DB) PlayerCatchRecords(ctx context.Context, uid int64) ([]CatchRecord, 
 		       COALESCE(fish_key,''), COALESCE(name_zh,''), COALESCE(weight_g,0),
 		       COALESCE(length_m,0), COALESCE(source,''), COALESCE(bait,''),
 		       COALESCE(grade,0), COALESCE(xp,0), COALESCE(silver,0), COALESCE(loc_level,''),
-		       COALESCE(catch_guid,'')
+		       COALESCE(catch_guid,''), COALESCE(tackle_cat,0),
+		       COALESCE(rod_type,0), COALESCE(rod_power,0), COALESCE(rig_type,0)
 		FROM catch_log WHERE uid=? ORDER BY id`, uid)
 	if err != nil {
 		return nil, err
@@ -163,7 +170,7 @@ func (d *DB) PlayerCatchRecords(ctx context.Context, uid int64) ([]CatchRecord, 
 		var r CatchRecord
 		if err := rows.Scan(&r.ID, &r.TS, &r.Loc, &r.Spot, &r.FishKey, &r.NameZh,
 			&r.WeightG, &r.LengthM, &r.Source, &r.Bait, &r.Grade, &r.XP, &r.Silver,
-			&r.LocLevel, &r.GUID); err != nil {
+			&r.LocLevel, &r.GUID, &r.TackleCat, &r.RodType, &r.RodPower, &r.RigType); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

@@ -263,7 +263,7 @@ func (s *Server) settleCatchOnceWithQualification(ctx context.Context, uid int64
 	// 14/6 放生保持 'catch'：钓到过就是钓到过，图鉴、307.f16 星号、3/17 面板与
 	// 321 统计因此都不再区分放生与入护。
 	if err := s.insertCatchLogSettleTx(ctx, tx, uid, f, locLevel, catchLoc, catchSpot, bait,
-		tackleCatForRig(rigType), xp, silver, now); err != nil {
+		tackleCatForRig(rigType), xp, silver, now, rigType); err != nil {
 		return nil, err
 	}
 	// 稀有鱼 / 超级稀有鱼的鱼种数按「钓到过」记（catch_seen），同样在本事务内落库：
@@ -370,9 +370,27 @@ func catchBaitItem(f *RolledFish, fallback string) string {
 // 保持 'catch'。唯一索引 uq_catch_log_fish_identity(uid, source, catch_guid)
 // 保证重放不会重复记账；结算本身还有 catch-settlement 回执兜底。
 func (s *Server) insertCatchLogSettleTx(ctx context.Context, tx *sql.Tx, uid int64, f *RolledFish,
-	locLevel, loc string, spot int64, bait string, tackleCat, xp, silver int64, ts float64) error {
+	locLevel, loc string, spot int64, bait string, tackleCat, xp, silver int64, ts float64, rigType int64) error {
 	if tx == nil || f == nil || f.FishGUID == "" || f.Species == "" {
 		return nil
+	}
+	// 比赛严格过滤（手册 §4.2）：按发鱼原竿快照竿型/竿强，钓组类型取本杆 rigType。
+	// 事务内必须用 tx 查 item_def（走 s.DB 连接池会死锁）。查不到留 0=未知。
+	rodType, rodPower := int64(0), int64(0)
+	if f.GearGUID != "" {
+		var attrsJSON string
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(d.attrs_json,'')
+			FROM item i JOIN item_def d ON d.item_id=i.item_id
+			WHERE i.guid=?`, f.GearGUID).Scan(&attrsJSON); err == nil && attrsJSON != "" {
+			var attrs struct {
+				RodType  int64 `json:"fopbhlmkcpe"`
+				RodPower int64 `json:"ndpfblpkagj"`
+			}
+			if json.Unmarshal([]byte(attrsJSON), &attrs) == nil {
+				rodType, rodPower = attrs.RodType, attrs.RodPower
+			}
+		}
 	}
 	// hook 只是统计维度：钩子行不存在（sql.ErrNoRows）属于合法情况，留空串；
 	// 其它错误记 warn 后继续，不为一个统计字段回滚整笔结算。
@@ -386,10 +404,11 @@ func (s *Server) insertCatchLogSettleTx(ctx context.Context, tx *sql.Tx, uid int
 		}
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO catch_log(
-		ts,loc,spot,fish_key,name_zh,weight_g,length_m,source,bait,grade,xp,silver,loc_level,uid,catch_guid,tackle_cat,hook)
-		VALUES(?,?,?,?,?,?,?,'catch',?,?,?,?,?,?,?,?,?)
+		ts,loc,spot,fish_key,name_zh,weight_g,length_m,source,bait,grade,xp,silver,loc_level,uid,catch_guid,tackle_cat,hook,
+		rod_type,rod_power,rig_type)
+		VALUES(?,?,?,?,?,?,?,'catch',?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(uid,source,catch_guid) WHERE catch_guid IS NOT NULL DO NOTHING`,
 		ts, loc, spot, f.Species, f.Name, f.WeightG, f.LengthM, bait, f.Grade, xp, silver,
-		locLevel, uid, f.FishGUID, tackleCat, hookItem)
+		locLevel, uid, f.FishGUID, tackleCat, hookItem, rodType, rodPower, rigType)
 	return err
 }
