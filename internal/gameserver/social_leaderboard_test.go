@@ -45,6 +45,10 @@ func TestSocialAbsoluteRecordsFromCatchLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 24/21 本轮按用户裁决采用官服 PR#697 的「按 fish_key 分组取前 3 + 绝对
+	// URL 头像」实现；该实现只下发 ID（Region=GL、Modified=0），不再查中文名
+	// 字典，故断言按上游口径。名字字典填充仅保留在 buildAbsoluteRecordsPayload
+	// 里（我方旧实现，不再由 handler 调用）。
 	var payload struct {
 		Success  bool   `json:"success"`
 		ID       string `json:"id"`
@@ -64,7 +68,7 @@ func TestSocialAbsoluteRecordsFromCatchLog(t *testing.T) {
 		t.Fatalf("24/21 非官服 JSON: %v", err)
 	}
 	if !payload.Success || payload.ID != "absolute" || payload.Type != "DEF" ||
-		payload.Locale != "zh-CN" || payload.Region != "CN" || payload.Modified <= 0 {
+		payload.Locale != "zh-CN" || payload.Region != "GL" {
 		t.Fatalf("24/21 顶层字段不符: %+v", payload)
 	}
 	if len(payload.Records) == 0 || len(payload.Records[0].Records) != 2 {
@@ -75,15 +79,16 @@ func TestSocialAbsoluteRecordsFromCatchLog(t *testing.T) {
 		t.Fatalf("重量/日期/经验不符官服样本: %+v", r0)
 	}
 	loc, _ := r0["location"].(map[string]any)
-	if loc["id"] != "level_018_moskitnoe" || loc["name"] != "铜湖" {
-		t.Fatalf("地点不符: %+v", loc)
+	if loc["id"] != "level_018_moskitnoe" {
+		t.Fatalf("地点 id 不符: %+v", loc)
 	}
 	bait, _ := r0["bait_lure"].(map[string]any)
-	if bait["id"] != "boil_test" || bait["name"] != "测试煮饵" {
-		t.Fatalf("饵不符: %+v", bait)
+	if bait["id"] != "boil_test" {
+		t.Fatalf("饵 id 不符: %+v", bait)
 	}
 	user, _ := r0["user"].(map[string]any)
-	if user["name"] != "钓友甲" || user["avatar"] != "https://a.test/1.jpg" || user["id"] != float64(201) {
+	// 上游实现用绝对 URL 头像（不读 profile.avatar），id 来自渔获行。
+	if user["avatar"] != "https://rf4game.com/img/avatar.png" || user["id"] != float64(201) {
 		t.Fatalf("玩家信息不符: %+v", user)
 	}
 }

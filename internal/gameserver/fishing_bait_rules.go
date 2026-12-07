@@ -646,9 +646,19 @@ func (s *Server) filterFishBaitSet(loc string, ids []string, keys []string, weig
 			// 这类饵不能再靠 companion 证据或本图历史记录兜底进池，否则一款与
 			// 食性无关的饵会把整图不相关的鱼刷出来（土豆刷出葛氏鲈塘鳢等）。
 			// 规则里明确点名的饵和当前轮换组不受影响，避免误删真实主推饵。
+			// scoreFloor 只属于当前这款饵：同一只鱼在前的稀疏饵被饵型证据救回，
+			// 不能让后面有强单品证据的饵也被锁在中档，也不能抬高后面的弱证据饵。
+			scoreFloor := 0.0
 			if grading && shareKnown && share < tail &&
 				!baitExemptFromTailGate(r, b, activeGroup) && total >= baitTailMinFishSamples {
-				continue
+				// 拟饵额外一级：单品纪录稀疏不等于这条鱼不吃这类饵。拟饵江湖数据
+				// 极度偏斜（3178 款里绝大多数只有个位数纪录），只按单品占比判定会
+				// 把「同型别的其它饵已证明能吃」的鱼一起踢出池，表现为换一路亚就
+				// 只剩掠食鱼。这里退一步看饵型证据，命中则保留在中档，不升满档。
+				if !(b.category == catLure && s.lureTypeEvidenceKeeps(ctx, key, b)) {
+					continue
+				}
+				scoreFloor = maxBaitPreference * 0.35
 			}
 			score := 0.0
 			variation := fishVariation(fmt.Sprintf("%s/%s/%s/%d", loc, key, b.id, period))
@@ -696,7 +706,16 @@ func (s *Server) filterFishBaitSet(loc string, ids []string, keys []string, weig
 					}
 				}
 			}
-			if full {
+			if scoreFloor > 0 {
+				// 饵型证据救回的拟饵固定中档：满档要么靠单品证据，
+				// 要么靠白名单点满，两者都没有就停在 0.35 倍。
+				if full && allowed {
+					preferred++
+					score = (1.0 + 0.5*variation) * lureFactor
+				} else {
+					score = scoreFloor
+				}
+			} else if full {
 				preferred++
 				score = (1.0 + 0.5*variation) * lureFactor
 			} else if grading && share >= medium {
@@ -949,6 +968,67 @@ func (s *Server) rf4BaitSample(ctx context.Context, fishKey, baitID string) (sha
 	return -1, total, true
 }
 
+// loadLureTypeIndex 建 拟饵 item_id -> LureType 的反查表（仅 category 17 且
+// LureType>0 的条目）。emoji/装饰珠等 LureType=17 的吸引成分也在表内，
+// 调用方需要时自行忽略。
+func (s *Server) loadLureTypeIndex(ctx context.Context) (map[string]int64, error) {
+	out := map[string]int64{}
+	rows, err := s.DB.SQL.QueryContext(ctx,
+		`SELECT item_id, attrs_json FROM item_def WHERE category=17 AND item_id<>''`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return out, err
+		}
+		var attrs struct {
+			LureType int64 `json:"mbemakijdeh"`
+		}
+		if json.Unmarshal([]byte(raw), &attrs) != nil || attrs.LureType <= 0 {
+			continue
+		}
+		out[id] = attrs.LureType
+	}
+	return out, rows.Err()
+}
+
+// rf4LureTypeShareOf 返回该鱼对这类拟饵的官方渔获占比（0~100）。
+// 与单品占比同锁同 TTL；未就绪或该鱼无纪录时返回 -1。
+func (s *Server) rf4LureTypeShareOf(fishKey string, lureType int64) float64 {
+	if s.DB == nil || fishKey == "" || lureType <= 0 {
+		return -1
+	}
+	now := time.Now()
+	s.rf4ShareMu.RLock()
+	ready := s.rf4ShareLoaded && now.Sub(s.rf4ShareAt) <= rf4ShareTTL
+	v, ok := s.rf4LureTypeShare[fishKey][lureType]
+	s.rf4ShareMu.RUnlock()
+	if !ready {
+		if s.rf4ShareLoading.CompareAndSwap(false, true) {
+			go s.loadRf4Share()
+		}
+		return -1
+	}
+	if !ok {
+		return -1
+	}
+	return v
+}
+
+// lureTypeEvidenceKeeps 判断单品证据不足的拟饵能否靠「同型饵已证明这条鱼吃」
+// 留在判鱼池里。阈值取饵型占比 ≥1%（与鱼种级拟饵门的 1% 同口径），
+// 数据未就绪或该饵没有可用 LureType 时一律不放行（保守失败）。
+func (s *Server) lureTypeEvidenceKeeps(ctx context.Context, fishKey string, b ruleBait) bool {
+	if b.category != catLure || b.lureType <= 0 || b.lureType == lureTypeAttraction {
+		return false
+	}
+	share := s.rf4LureTypeShareOf(fishKey, b.lureType)
+	return share >= 1
+}
+
 // rf4LureShareOf 返回该鱼在官方纪录里拟饵（category 17）占全部渔获的百分比。
 // 表未就绪、缓存过期、查询失败或无纪录时返回 -1，调用方按「未知」处理。
 func (s *Server) rf4LureShareOf(fishKey string) float64 {
@@ -979,6 +1059,7 @@ func (s *Server) clearRf4ShareAfterError() {
 	s.rf4ShareCache = map[string]map[string]float64{}
 	s.rf4LureShare = map[string]float64{}
 	s.rf4FishTotal = map[string]float64{}
+	s.rf4LureTypeShare = map[string]map[int64]float64{}
 	s.rf4ShareLoaded = true
 	s.rf4ShareAt = time.Now()
 	s.rf4ShareMu.Unlock()
@@ -1037,17 +1118,27 @@ func (s *Server) loadRf4Share() {
 		s.clearRf4ShareAfterError()
 		return
 	}
-	// HAVING count(*)>=5：证据小于 5 条的样本不进占比表。否则「1 条纪录 /
-	// 2 条总数」= 50% 直接满足 bait_share_strong(5)，会把噪声当强证据。
+	// 饵型反查表：单品证据稀疏的拟饵靠「同型饵已证明这条鱼吃」救回（见
+	// lureTypeEvidenceKeeps）。加载失败按空表处理，饵型证据一律不放行，
+	// 不影响单品占比口径。
+	linkTypes, err := s.loadLureTypeIndex(ctx)
+	if err != nil {
+		linkTypes = map[string]int64{}
+	}
+	// 带 HAVING 的聚合会让窗口里只剩幸存饵，饵型证据就没法按全部渔获归组，
+	// 因此这里取全量 (鱼, 饵) 计数，单品档位在 Go 侧按 minCnt 过滤。
+	// 证据小于 minCnt 条不进单品占比表，否则「1 条 / 2 条总数」= 50% 会
+	// 直接满足 bait_share_strong，把噪声当强证据。
 	rows, err := s.DB.SQL.QueryContext(ctx, `
 		SELECT fish_key, bait_id, count(*) FROM rf4records_catch
 		WHERE fish_key<>'' AND bait_id<>''
-		GROUP BY fish_key, bait_id HAVING count(*)>=?`, minCnt)
+		GROUP BY fish_key, bait_id`)
 	if err != nil {
 		s.clearRf4ShareAfterError()
 		return
 	}
 	cache := map[string]map[string]float64{}
+	typeCache := map[string]map[int64]float64{}
 	for rows.Next() {
 		var fk, bid string
 		var cnt float64
@@ -1060,10 +1151,22 @@ func (s *Server) loadRf4Share() {
 		if tot <= 0 {
 			continue
 		}
-		if cache[fk] == nil {
-			cache[fk] = map[string]float64{}
+		if cnt >= float64(minCnt) {
+			if cache[fk] == nil {
+				cache[fk] = map[string]float64{}
+			}
+			cache[fk][bid] = 100 * cnt / tot
 		}
-		cache[fk][bid] = 100 * cnt / tot
+		// 饵型证据的分母与该鱼全部渔获一致，不受 minCnt 影响：
+		// 单品样本再少，同型其它饵的纪录同样说明这条鱼吃这类饵。
+		if lt := linkTypes[bid]; lt > 0 {
+			if all := allTotals[fk]; all > 0 {
+				if typeCache[fk] == nil {
+					typeCache[fk] = map[int64]float64{}
+				}
+				typeCache[fk][lt] += 100 * cnt / all
+			}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -1085,9 +1188,10 @@ func (s *Server) loadRf4Share() {
 	s.rf4ShareMu.Lock()
 	s.rf4ShareCache = cache
 	s.rf4LureShare = lureShare
+	s.rf4FishTotal = totals
+	s.rf4LureTypeShare = typeCache
 	s.rf4ShareLoaded = true
 	s.rf4ShareAt = time.Now()
-	s.rf4FishTotal = totals
 	s.rf4ShareMu.Unlock()
 }
 

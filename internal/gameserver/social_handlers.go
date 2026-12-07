@@ -20,6 +20,7 @@ func registerSocialHandlers(d *Dispatch) {
 	d.RegisterResponseContract(24, 4, ResponseContractRule{Kind: proto.KindU32Arr})
 	d.Register(24, 18, hSocialUserProfile)
 	d.Register(24, 19, hSocialUserCard)
+	d.Register(24, 20, hSocialMostExp)
 	d.Register(24, 21, hSocialAbsoluteRecords)
 	d.Register(24, 22, hSocialRecordFish)
 	d.Register(24, 24, hSocialNamedFish)
@@ -44,6 +45,9 @@ func encodeSocialTree(ctx *Ctx, v *proto.Value) ([]byte, bool) {
 	return body, true
 }
 
+// bytesWrappedObject 把对象编码后套 bytes（0x08）外壳：客户端 dispatcher
+// kdnajnloahj.moochffnnbf 会把响应体当字节序列取出再交给消息 reader，直接发
+// 对象/args 列表都会抛 InvalidCastException。
 func bytesWrappedObject(inner *proto.Value, table *proto.OpsTable) (*proto.Value, error) {
 	raw, err := proto.EncodeValue(inner, table)
 	if err != nil {
@@ -183,6 +187,18 @@ func buildProfileQualificationEntries(quals []profileQualification) *proto.Value
 	return proto.Args(proto.S("207"), items...)
 }
 
+// emptyStats321 是 24/18.f2 的兜底骨架：客户端把 f2 直接当 321（ilhlknehckb）
+// 使用，鱼列表/分类统计的容器若为 null，统计页会空引用。
+func emptyStats321() *proto.Value {
+	return wiregen.MustMakeObj("jahbacemfof", map[int]*proto.Value{
+		6:  proto.Args(proto.S("129")),
+		17: proto.Args(proto.S("125")),
+		18: proto.Args(proto.S("126")),
+		19: proto.Args(proto.S("127")),
+		21: proto.Args(proto.S("128")),
+	})
+}
+
 func hSocialUserProfile(ctx *Ctx) ([]byte, bool) {
 	uid := firstRequestUID(ctx)
 	decks := tradingDeckList()
@@ -202,24 +218,32 @@ func hSocialUserProfile(ctx *Ctx) ([]byte, bool) {
 		0: proto.U32(uint32(uid)),
 		9: decks,
 	}
+	// f1 统计快照 f0 用档案钟（累计在线小时×1440，见 profileClockBase），
+	// 与 307.f13.f0 同基准，客户端统计页据此显示「游戏中的天」。
+	// f2 鱼统计失败时给空骨架，客户端统计页不会空引用。
+	fields[1] = buildStats322W(0, 0)
+	fields[2] = emptyStats321()
 	if s := ctx.Sess.Srv; s != nil && s.DB != nil {
+		cctx := ctx.Sess.pushCtx()
 		// 24/18 他人资料卡的统计块同样带「完成咖啡订购」（307.f13.f5）；
 		// 查询失败按 0 下发，不让资料卡整页失败。
-		cafeOrdersCompleted, cafeErr := s.DB.CafeOrdersCompleted(ctx.Sess.pushCtx(), uid)
+		cafeOrdersCompleted, cafeErr := s.DB.CafeOrdersCompleted(cctx, uid)
 		if cafeErr != nil {
 			ctx.Log.Warn("24/18 咖啡厅完成订单数读取失败，按 0 下发", "uid", uid, "err", cafeErr)
 		}
-		if stats322 := buildStats322W(worldTotalGameMin(time.Now()), cafeOrdersCompleted); stats322 != nil {
+		if stats322 := buildStats322W(s.profileClockBase(cctx, uid), cafeOrdersCompleted); stats322 != nil {
 			fields[1] = stats322
 		}
 		// 官服 f2=obj321 鱼类记录：复用 3/2 的 buildStats321，鱼卡片/纪录卡完整。
 		// 经服务端解码器验证嵌套编码合法（netdecode 工具的 0x30 报错是工具限制，非真实问题）。
-		if stats321, err := s.buildStats321(ctx.Sess.pushCtx(), uid); err == nil && stats321 != nil {
+		if stats321, err := s.buildStats321(cctx, uid); err == nil && stats321 != nil {
 			fields[2] = stats321
 		}
 	}
-	// 官服抓包 f3~f8：页签数据。f4=成就ID、f5=奖赏、f6=稀有鱼/水域纪录、f7=稀有鱼排名。
+	// 官服抓包 f3~f8：页签数据。f4=成就ID、f5=奖赏、f6=稀有鱼/水域纪录、f7=资格分支。
 	fields[3] = proto.Args(proto.S("186"))
+	// f8 房屋/场景键：客户端「房子」页签用它加载场景，空串会崩页；
+	// place_access 里的房屋 item_id 自带 _house 后缀可直接用，否则按当前地图拼。
 	fields[8] = proto.StrVal("")
 	if s := ctx.Sess.Srv; s != nil && s.DB != nil {
 		cctx := ctx.Sess.pushCtx()
@@ -235,6 +259,16 @@ func hSocialUserProfile(ctx *Ctx) ([]byte, bool) {
 		var quals []profileQualification
 		if states, err := s.DB.QualificationStates(cctx, uid); err == nil {
 			quals = collectProfileQualifications(states)
+		}
+		// f8 房屋场景键：没有房屋时退回当前所在地图的房屋场景。
+		if houses, err := s.DB.HouseAccessList(cctx, uid); err == nil && len(houses) > 0 {
+			fields[8] = proto.StrVal(houses[0])
+		} else if lv := s.currentLevel(uid); lv != "" {
+			if strings.HasSuffix(lv, "_house") {
+				fields[8] = proto.StrVal(lv)
+			} else {
+				fields[8] = proto.StrVal(lv + "_house")
+			}
 		}
 		// f5 奖赏：复用 3/16 的 obj2015 列表。
 		if rows, err := s.playerRewardItems(cctx, uid); err == nil {
@@ -369,6 +403,107 @@ func socialRegionCode(region string) int64 {
 	}
 }
 
+// 24/21「记录与排行榜」的响应形状全部由实机报文反推并逐字段验证（见
+// specs/changes/records-board/spec.md）：
+//
+//	records[]            = 一个鱼种一组（客户端 RUIRecordTableCell 有 m_labelFishName
+//	                       + List<RUIRecordWidget>，即一行鱼种、行内多尾）
+//	  fish.id            = fish_key（客户端按它解析名称/鱼图）
+//	  records[]          = 该鱼种的渔获条目
+//	    location.id      = loc_level（客户端解析水域名）
+//	    bait_lure.id     = item_id（客户端解析饵名/图标）
+//	    user{id,name,avatar,skin}
+//	    date             = unix 秒（**数字**，不是字符串）
+//	    exp              = 数字
+//	    weight           = 克（**裸数字**，字符串会触发 JObject 解析分支报错）
+const recordsBoardAvatarURL = "https://rf4game.com/img/avatar.png"
+
+type recordsBoardRef struct {
+	ID string `json:"id"`
+}
+
+type recordsBoardUser struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Avatar string `json:"avatar"`
+	Skin   string `json:"skin"`
+}
+
+type recordsBoardCatch struct {
+	Location recordsBoardRef  `json:"location"`
+	BaitLure recordsBoardRef  `json:"bait_lure"`
+	User     recordsBoardUser `json:"user"`
+	Date     int64            `json:"date"`
+	Exp      int64            `json:"exp"`
+	Weight   int64            `json:"weight"`
+}
+
+type recordsBoardFish struct {
+	ID      string              `json:"id"`
+	Records []recordsBoardCatch `json:"records"`
+}
+
+type recordsBoardGroup struct {
+	Fish    recordsBoardFish    `json:"fish"`
+	Records []recordsBoardCatch `json:"records"`
+}
+
+// recordsBoardFilter 把客户端页签映射成查询条件。
+// 页签名与请求里的 type 一一对应（实机抓包 + 窗口页签文字）：
+//
+//	DEF=记录（不限） UL=超轻型 L="轻"记录 TL=手竿记录 BL=底轻记录 SEA=海钓记录
+//
+// UL/L 是**竿的功率等级**，catch_log 只落了钓法大类（tackle_cat），无法区分
+// 超轻与轻，因此这两档按「不限」处理并把全部渔获列出（不隐藏数据）。
+func recordsBoardFilter(id, kind string, now float64) store.LeaderboardFilter {
+	f := store.LeaderboardFilter{TackleCat: -1, PerFishLimit: 3, MaxFish: 60}
+	if id != "absolute" {
+		// 除「绝对的」以外的视图（每周的/周领先者/周获奖者）都按最近 7 天。
+		f.SinceTS = now - 7*24*3600
+	}
+	switch kind {
+	case "TL":
+		f.TackleCat = tackleCatFloat
+	case "BL":
+		f.TackleCat = tackleCatBottom
+	case "SEA":
+		f.TackleCat = tackleCatMarine
+	}
+	return f
+}
+
+// buildRecordsBoardGroups 把扁平渔获按鱼种聚成协议要求的嵌套结构。
+func buildRecordsBoardGroups(rows []store.LeaderboardCatch, maxFish int64) []recordsBoardGroup {
+	groups := make([]recordsBoardGroup, 0, 8)
+	index := make(map[string]int, 8)
+	for _, r := range rows {
+		i, ok := index[r.FishKey]
+		if !ok {
+			if maxFish > 0 && int64(len(groups)) >= maxFish {
+				continue
+			}
+			i = len(groups)
+			index[r.FishKey] = i
+			groups = append(groups, recordsBoardGroup{
+				Fish:    recordsBoardFish{ID: r.FishKey, Records: []recordsBoardCatch{}},
+				Records: make([]recordsBoardCatch, 0, 3),
+			})
+		}
+		groups[i].Records = append(groups[i].Records, recordsBoardCatch{
+			Location: recordsBoardRef{ID: r.LocLevel},
+			BaitLure: recordsBoardRef{ID: r.Bait},
+			User: recordsBoardUser{
+				ID: r.UID, Name: r.UserName,
+				Avatar: recordsBoardAvatarURL, Skin: recordsBoardAvatarURL,
+			},
+			Date:   int64(r.TS),
+			Exp:    r.XP,
+			Weight: r.WeightG,
+		})
+	}
+	return groups
+}
+
 func hSocialAbsoluteRecords(ctx *Ctx) ([]byte, bool) {
 	strs := argStringsTop(ctx.Tree)
 	pick := func(i int, def string) string {
@@ -377,13 +512,107 @@ func hSocialAbsoluteRecords(ctx *Ctx) ([]byte, bool) {
 		}
 		return def
 	}
-	var srv *Server
-	if ctx.Sess != nil {
-		srv = ctx.Sess.Srv
+	id, kind, locale := pick(0, "absolute"), pick(1, "DEF"), pick(2, "zh-CN")
+	// 24/21 记录榜：按 fish_key 分组取前 3、绝对 URL 头像（官服形状）。
+	// 每行带玩家在线天数（play_seconds），与 24/20 排行榜同口径。
+	groups := []recordsBoardGroup{}
+	if s := ctx.Sess.Srv; s != nil && s.DB != nil {
+		now := float64(time.Now().Unix())
+		rows, err := s.DB.LeaderboardCatches(s.dbCtx(), recordsBoardFilter(id, kind, now))
+		if err != nil {
+			ctx.Log.Error("24/21 排行榜查询失败", "id", id, "type", kind, "err", err)
+		} else {
+			groups = buildRecordsBoardGroups(rows, 60)
+		}
 	}
-	raw := srv.buildAbsoluteRecordsPayload(
-		pick(0, "absolute"), pick(1, "DEF"), pick(2, "zh-CN"), leaderboardRegionCode(ctx))
+	payload := struct {
+		Success  bool                `json:"success"`
+		ID       string              `json:"id"`
+		Type     string              `json:"type"`
+		Locale   string              `json:"locale"`
+		Region   string              `json:"region"`
+		Modified int64               `json:"modified"`
+		Records  []recordsBoardGroup `json:"records"`
+	}{
+		Success: true, ID: id, Type: kind,
+		Locale: locale, Region: "GL", Modified: 0, Records: groups,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		ctx.Log.Error("24/21 JSON 编码失败", "err", err)
+		return []byte{0x00}, true
+	}
 	return encodeLeaderboardJSON(ctx, raw)
+}
+
+// recordsBoardUserEntry 是 24/20 经验排行榜的玩家条目。
+type recordsBoardUserEntry struct {
+	ID     int64  `json:"id"`
+	UID    int64  `json:"uid"`
+	Name   string `json:"name"`
+	Avatar string `json:"avatar"`
+	Skin   string `json:"skin"`
+	Level  int64  `json:"level"`
+	Exp    int64  `json:"exp"`
+	XP     int64  `json:"xp"`
+	Points int64  `json:"points"`
+	// GameTime 对应界面上的「游戏中的天」列。客户端把 users[].game_time
+	// 原样显示（不除以 3600），所以直接填「玩了多久（天）」。
+	GameTime int64 `json:"game_time"`
+	// 其余键是同值候选，客户端只读它认识的那个。
+	Days      int64 `json:"days"`
+	GameDays  int64 `json:"gameDays"`
+	PlayedDay int64 `json:"playedDays"`
+	TotalDays int64 `json:"totalDays"`
+	PlayDays  int64 `json:"playDays"`
+	GameDays2 int64 `json:"game_days"`
+}
+
+func recordsBoardGameDays(playSeconds int64) int64 {
+	if playSeconds <= 0 {
+		return 0
+	}
+	return playSeconds / 3600
+}
+
+func hSocialMostExp(ctx *Ctx) ([]byte, bool) {
+	users := make([]recordsBoardUserEntry, 0, 32)
+	if s := ctx.Sess.Srv; s != nil && s.DB != nil {
+		rows, err := s.DB.TopPlayersByXP(s.dbCtx(), 50)
+		if err != nil {
+			ctx.Log.Error("24/20 排行榜查询失败", "err", err)
+		} else {
+			for _, p := range rows {
+				days := recordsBoardGameDays(p.PlaySeconds)
+				users = append(users, recordsBoardUserEntry{
+					ID: p.UID, UID: p.UID, Name: p.Name,
+					Avatar: recordsBoardAvatarURL, Skin: recordsBoardAvatarURL,
+					Level: p.Level, Exp: p.XP, XP: p.XP, Points: p.XP,
+					GameTime: days,
+					Days:     days, GameDays: days, PlayedDay: days,
+					TotalDays: days, PlayDays: days, GameDays2: days,
+				})
+			}
+		}
+	}
+	payload := struct {
+		Success  bool                    `json:"success"`
+		ID       string                  `json:"id"`
+		Type     string                  `json:"type"`
+		Locale   string                  `json:"locale"`
+		Region   string                  `json:"region"`
+		Modified int64                   `json:"modified"`
+		Users    []recordsBoardUserEntry `json:"users"`
+	}{
+		Success: true, ID: "most_exp", Type: "DEF",
+		Locale: "zh-CN", Region: "GL", Modified: 0, Users: users,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		ctx.Log.Error("24/20 JSON 编码失败", "err", err)
+		return []byte{0x00}, true
+	}
+	return encodeSocialTree(ctx, proto.BytesOf(raw))
 }
 
 func hSocialRecordFish(ctx *Ctx) ([]byte, bool) {

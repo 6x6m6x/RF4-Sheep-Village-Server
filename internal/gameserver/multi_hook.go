@@ -199,6 +199,11 @@ func extraFishCapKg(cfg multiHookConfig, budget, usedKg, outKg float64, idx int)
 //
 // 返回的鱼已绑定各自钩位与饵快照，除重量/种类外沿用主鱼的咬口条件。
 func (s *Server) rollExtraFishForRig(ctx context.Context, uid int64, gearGUID, loc, bait string, bonus fishingSkillBonus, c fishRollContext, primary *RolledFish, cfg multiHookConfig) []*RolledFish {
+	if c.lurePromised {
+		// lure_cast_hit_percent 承诺的是“一杆一条”。即使全局多钩开关打开，
+		// 已承诺的淡水路亚杆也不能再从其它钩位补额外鱼。
+		return nil
+	}
 	if primary == nil || !cfg.Enabled || cfg.MaxTotal <= 1 || gearGUID == "" {
 		return nil
 	}

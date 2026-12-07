@@ -25,13 +25,14 @@ func TestTripCaptureSimulation(t *testing.T) {
 	sess.closed.Store(true)
 	sess.startedAt = time.Now().Add(-10 * time.Minute) // 模拟已在线 10 现实分钟
 
-	// 登录 capture：f13.f0 基址。
-	p0, err := srv.BuildProfile307W(ctx0, uid, worldTotalGameMin(time.Now()))
+	// 登录 capture：f13.f0 走生产口径的档案时钟（在线小时×1440），
+	// 远小于世界纪元分钟——客户端世界钟不吃它，见 TestTripAnchorStaysOnWorldClock。
+	p0, err := srv.BuildProfile307W(ctx0, uid, srv.profileClockBase(ctx0, uid))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wBase := u64Of(p0.Fields[13].Val.Fields[0].Num) // f13.f0 日内分钟
-	t.Logf("登录: f13.f0基址=%d sessionGameMin=%d", wBase, worldTotalGameMin(time.Now()))
+	wBase := u64Of(p0.Fields[13].Val.Fields[0].Num)
+	t.Logf("登录: f13.f0档案钟=%d 世界钟=%d", wBase, worldTotalGameMin(time.Now()))
 
 	// 购票即启表。
 	if err := srv.DB.KVSet(ctx0, tripDurationKVKey, "120"); err != nil {
@@ -49,7 +50,7 @@ func TestTripCaptureSimulation(t *testing.T) {
 	}
 	_ = sess.consumeTripTimes(time.Now()) // 消 10 秒 → 剩余 110s
 
-	p1, err := srv.BuildProfile307W(ctx0, uid, worldTotalGameMin(time.Now()))
+	p1, err := srv.BuildProfile307W(ctx0, uid, srv.profileClockBase(ctx0, uid))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestTripCaptureSimulation(t *testing.T) {
 	started := u64Of(f23[0].Fields[3].Num)
 	start := int32(uint32(u64Of(f23[0].Fields[4].Num)))
 	dur := u64Of(f23[0].Fields[2].Num)
-	t.Logf("进图: f13.f0=%d f23{dur=%d started=%d start=%d} 服务端W=%d",
+	t.Logf("进图: f13.f0=%d f23{dur=%d started=%d start=%d} 世界钟=%d",
 		g13, dur, started, start, worldTotalGameMin(time.Now()))
 
 	// 客户端视角（反编译 pioghgjeelp）：剩余 = start(到期锚点) − W。

@@ -10,6 +10,9 @@ certs/
 /bin/
 /dist/
 *.exe
+/website/node_modules/
+/website/.vitepress/cache/
+/website/.vitepress/dist/
 
 # 本地数据库、日志和测试产物
 /data/

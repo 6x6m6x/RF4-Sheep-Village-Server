@@ -32,3 +32,14 @@ func qualificationTarget(ruleID uint64) uint32 {
 	}
 	return 1
 }
+
+// qualificationRuleIDs 返回静态目标表里收录的全部规则 id（用于推算资格分支
+// 的阶段数与阶段完成情况；客户端「当前等级 N/7」就是按阶段算的）。
+func qualificationRuleIDs() []uint64 {
+	qualificationTarget(0) // 确保表已加载
+	out := make([]uint64, 0, len(qualificationTargetsMap))
+	for id := range qualificationTargetsMap {
+		out = append(out, id)
+	}
+	return out
+}

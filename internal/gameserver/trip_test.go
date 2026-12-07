@@ -475,3 +475,44 @@ func TestTripPlaceDobMarked(t *testing.T) {
 		t.Fatalf("未购票凭证图 dob.f1 应为 0: %d", got)
 	}
 }
+
+// TestTripAnchorStaysOnWorldClock 固定「档案时钟」与「钓鱼游锚点」分离：
+// f13.f0 走 profileClockBase（统计页「游戏中 N 天」读它），但客户端世界钟 W
+// 由 2/2 的真实 UTC 校准，所以 f23.f4 必须始终是世界纪元分钟。
+// 实机依据（2026-12-06）：f13.f0≈700 时，802 篝火到期用世界分钟 1.43 亿仍能
+// 正常点火并倒计时——证明客户端世界钟不读 f13.f0。
+func TestTripAnchorStaysOnWorldClock(t *testing.T) {
+	srv, _ := newEconomyTxTestServer(t)
+	ctx0 := context.Background()
+	uid := int64(3912)
+	place := "level_018_moskitnoe"
+	if _, err := srv.DB.EnsureProfile(ctx0, uid); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.DB.UpsertTripState(ctx0, store.TripState{UID: uid, Place: place, RemainingSec: 7200,
+		LastConsumeTS: float64(time.Now().Unix()), Purchases: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// wNow 模拟档案时钟（在线小时×1440），远小于世界纪元分钟。
+	const profileNow = int64(1000)
+	p, err := srv.BuildProfile307W(ctx0, uid, profileNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := int64(u64Of(p.Fields[13].Val.Fields[0].Num)); got != profileNow {
+		t.Fatalf("f13.f0 应透传档案时钟: %d", got)
+	}
+	vouchers := p.Fields[23].Val.Items
+	if len(vouchers) != 1 {
+		t.Fatalf("f23 应有 1 条: %d", len(vouchers))
+	}
+	wWorld := worldTotalGameMin(time.Now())
+	f4 := int64(u64Of(vouchers[0].Fields[4].Num))
+	if d := f4 - (wWorld + 3); d < -2 || d > 2 {
+		t.Fatalf("f23.f4 必须贴世界时钟: %d (期望 %d)", f4, wWorld+3)
+	}
+	f2 := int64(u64Of(vouchers[0].Fields[2].Num))
+	if shown := f2 + min(f4, wWorld+3) - wWorld - 3; shown <= 0 {
+		t.Fatalf("客户端公式剩余为负: %d", shown)
+	}
+}

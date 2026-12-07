@@ -751,6 +751,13 @@ func (s *Server) fishLureWeight(profile fishEcologyProfile, c fishRollContext, w
 		if colorWeight <= 0 {
 			colorWeight = 1
 		}
+	} else if fallback := lureTypeDefaultColor(lure.Type); fallback != "" {
+		// 官方饵名只有 5.6% 带颜色词（Spiker #2 018、Brilliance Colorado
+		// 002 这类都没有），按名字识别颜色对绝大多数饵失效。此时用饵型的
+		// 典型色系兜底，比一律按中性 1.0 更能区分「这款鱼认不认这种饵」。
+		if w := fishEcologyJSONMap(profile.ColorJSON)[fallback]; w > 0 {
+			colorWeight = .75 + .25*w
+		}
 	}
 	reflect := 1 + (lure.Reflectivity-.5)*(water.Light-.45)*.45
 	if water.Clarity < .5 && lure.Color == "dark" {
@@ -763,6 +770,26 @@ func (s *Server) fishLureWeight(profile fishEcologyProfile, c fishRollContext, w
 	size := 1 + math.Log1p(math.Max(1, lure.WeightG))*(profile.Aggression-1)*.035
 	size *= 1 + (sizeClass-2.5)*.025
 	return clampFloat(actionBonus*depthMatch*colorWeight*reflect*glow*vibration*sound*size, .28, 1.75)
+}
+
+// lureTypeDefaultColor 返回该型拟饵最常见的色系，用于饵名里没有颜色词时兜底。
+// 依据是各型饵的官方产品构成：spinner/spoon 以金银色金属片为主，软饵与
+// 虫型以自然色为主，表层饵（popper/surface）靠高对比度，深水铁板靠反光。
+func lureTypeDefaultColor(typeName string) string {
+	switch typeName {
+	case "spinner", "spoon", "spinnerbait", "pilker":
+		return "silver"
+	case "foam", "tube", "soft_eel", "octopus", "shrimp", "worm", "jig_head":
+		return "natural"
+	case "crank", "jerkbait", "stickbait", "monojig", "jig":
+		return "gold"
+	case "popper", "surface":
+		return "bright"
+	case "fly":
+		return "dark"
+	default:
+		return ""
+	}
 }
 
 func lureActionTypeWeight(typeName, action string) float64 {

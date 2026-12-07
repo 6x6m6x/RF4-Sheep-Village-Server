@@ -38,6 +38,9 @@
 | 存储与迁移 | `../store/store.go`、`migrations/*.sql` | `store.Open` / `OpenWithStatic`、`(*DB).Migrate` | `../store/migration_stale_branch_test.go`、`data_integrity_test.go` |
 | 静态库只读 | `../store/staticdb.go` | `OpenWithStatic` + `staticConnector`（每连接 ATTACH + 写保护） | `../store/staticdb_test.go`、`../seed/static_runtime_test.go` |
 | 档案构建 | `profilebuild.go` | `BuildProfile307`、`BuildSkillTree311` | `statsbuild_test.go` |
+| 记录与排行榜 | `social_handlers.go`、`../store/repos_social.go` | `hSocialAbsoluteRecords`（24/21，按鱼种分组、组内取最重 3 尾）、`hSocialMostExp`（24/20，按经验降序）、`LeaderboardCatches` / `TopPlayersByXP` | `records_board_test.go`、`records_board_mostexp_test.go` |
+| 玩家简介（24/18） | `social_handlers.go` | `hSocialUserProfile`：载荷是 bytes 包装的 2003 对象，f1=322 档案时钟、f2=321 鱼统计（渔获页复用）、f4=已解锁成就 id（裸 u32 数组）、f5=奖赏 185、f6=稀有鱼分组 132、f7=资格分支 207（分支号=rule_id/1000）、f8=房屋场景键、f9=卡牌册 364；**任一字段为 null 会让整窗报内部错误** | `profile_stats_2418_test.go` |
+| 在线时长与档案时钟 | `session.go`、`profilebuild.go`、`../store/repos2.go` | `Session.flushPlaytime`（kv `play_seconds:<uid>`）、`profileClockBase`（307.f13.f0 = 在线小时×1440）；篝火/船票/钓鱼游锚点仍走 `worldTotalGameMin` | `playtime_test.go`、`trip_test.go` |
 | 等级与经验 | `progress.go`、`progress_ops.go` | 纯函数 `levelForXp` / `baseXp`；写入 `grantXpMonotonic` | `progress_test.go`、`progress_notifications_test.go` |
 | 状态条（精力/饱食/健康） | `player_condition.go`、`player_condition_energy.go` | 纯函数 `advancePlayerCondition` + `currentPlayerCondition`；持久化 `UpsertPlayerCondition` | `player_condition_energy_test.go`、`player_condition_health_test.go` |
 | 欢乐时光 | `happy_hour.go`、`../store/repos_happy_hour.go` | `AdvanceHappyHour` / `GetHappyHourStatus`（开关走 `tunables.happy_hour_enabled`） | `happy_hour_test.go` |

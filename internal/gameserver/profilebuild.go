@@ -124,15 +124,32 @@ func buildStats322W(wNow, cafeOrdersCompleted int64) *proto.Value {
 	})
 }
 
+// profileClockBase 返回 307 档案状态块 f13.f0（以及欢乐时光 f1）共用的游戏分钟基准。
+//
+// 只放「累计在线小时 × 1440」，**不能**再叠加当前游戏日内分钟：
+// 客户端统计页把 f0 / 1440 **四舍五入**取整显示天数（2026-12-06 实机判定：
+// f0=724 → 0.503 → 显示 1 天；分支实测 f0≈700 → 0.486 → 显示 0 天，
+// 两点合起来排除 floor 与 ceil，只剩四舍五入）。叠加日内分钟后，
+// 日内分钟 ≥720 的整整半程都会被进位成下一天，数字每小时在 N/N+1 之间跳。
+//
+// 昼夜相位与世界钟都由 2/2 的真实 UTC FILETIME 维护（篝火/船票/钓鱼游同理），
+// 不读 f13.f0，所以这里丢掉日内分钟不会影响任何玩法。
+func (s *Server) profileClockBase(ctx context.Context, uid int64) int64 {
+	hours := int64(0)
+	if s != nil && s.DB != nil {
+		hours = s.DB.PlaySeconds(ctx, uid) / 3600
+	}
+	return hours * 1440
+}
+
 // build745 构造通行证/欢乐时光状态块。
-// f0=状态枚举、f1=欢乐时光结束的世界游戏分钟坐标、f2=结束墙钟（FILETIME）。
+// f0=状态枚举、f1=欢乐时光结束的档案时钟坐标（与 f13.f0 同基准）、f2=结束墙钟（FILETIME）。
 // 客户端主页倒计时（RUIHappyHourWidget.kanomlofomo）按
 //
 //	f1 − (f13.f0 + 档案到达后的真实分钟)
 //
-// 计算，f13.f0 是 BuildStats322W 下发的连续世界游戏分钟 W（客户端
-// hncnmlgnhjm.nfegbblgion 转交 nnfmkefpbdi.mmpnhgcccop），因此 f1 必须写成
-// W + 期望剩余真实分钟；f2 只被状态 2「下一场」使用。
+// 计算，f13.f0 是 BuildStats322W 下发的档案时钟（profileClockBase，见该函数）。
+// 只要 f1 与 f13.f0 用同一基准就不会错，因此 f1 写成「档案时钟 + 期望剩余真实分钟」。
 func build745(hhState int, hhMinutes int64, hhEnd uint64) *proto.Value {
 	return wiregen.MustMakeObj("dnijhkbdfan", map[int]*proto.Value{
 		0: proto.U32(uint32(hhState)),
@@ -173,15 +190,16 @@ func build5012(stages []uint32, end uint64) *proto.Value {
 }
 
 // BuildProfile307 全量本人档案（801.f7、807 等会话内嵌 profile 也共用）。
-// wNow 是构档案时刻的客户端会话游戏分钟（sessionGameMin），用于校准钓鱼游
-// 启表基准；登录时刻的调用传 0。 See BuildProfile307W。
+// 登录时刻的调用传 0；会话内下发走 BuildProfile307W。 See BuildProfile307W。
 func (s *Server) BuildProfile307(ctx context.Context, uid int64) (*proto.Value, error) {
 	return s.BuildProfile307W(ctx, uid, 0)
 }
 
-// BuildProfile307W 同上，wNow 为会话游戏时钟（登录时为 0，会话中递增）。
-// 会话内下发（1/14 响应、2/1 推送、3/38 响应等）必须带当前 W，否则客户端
-// 会把已启表钓鱼游的剩余算成负数（立刻显示"已过期"）。
+// BuildProfile307W 同上，wNow 为构档案时刻的档案时钟（profileClockBase：
+// 在线小时×1440），只喂 f13.f0 与欢乐时光 f1，不参与世界坐标。
+// 会话内下发（1/14 响应、2/1 推送、3/38 响应等）必须带当前值，否则客户端
+// 会把已启表钓鱼游的剩余算成负数（立刻显示"已过期"）——钓鱼游锚点本身
+// 已改成世界时钟（见下方 f23 注释），不受 wNow 影响。
 func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*proto.Value, error) {
 	p, err := s.DB.EnsureProfile(ctx, uid)
 	if err != nil {
@@ -268,7 +286,10 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 		var start int64
 		if st.RemainingSec > 0 && st.LastConsumeTS > 0 {
 			started = 1
-			start = wNow + 3
+			// 锚点必须站世界时钟：客户端 W 由 2/2 真实 UTC 校准，而 wNow
+			// 现在是档案时钟（在线小时×1440，只喂统计页天数与欢乐时光）。
+			// 用 wNow 做锚点会让客户端算出差 1.4 亿的负剩余、立即判过期。
+			start = worldTotalGameMin(time.Now()) + 3
 		}
 		vouchers = append(vouchers, wiregen.MustMakeObj("hajlpdpmnfe", map[int]*proto.Value{
 			0: proto.StrVal(st.Place),
@@ -503,7 +524,8 @@ func (s *Server) BuildShortcutList(ctx context.Context, uid int64) *proto.Value 
 
 // Push2_1 推送当前档案，用于刷新货币与等级。
 func (s *Session) Push2_1() {
-	p, err := s.Srv.BuildProfile307W(s.pushCtx(), s.Userid, worldTotalGameMin(time.Now()))
+	p, err := s.Srv.BuildProfile307W(s.pushCtx(), s.Userid,
+		s.Srv.profileClockBase(s.pushCtx(), s.Userid))
 	if err != nil {
 		s.log.Warn("2/1 构造失败", "err", err)
 		return

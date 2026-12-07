@@ -95,6 +95,13 @@ func (s *Server) emptyWeatherBiteLocked(sess *Session, st *FishState, now time.T
 	st.PushSent = false
 	st.Pending = nil
 	st.Resolved = true
+	// 路亚"一杆一口"：这一口没接上就整杆作废，不再原地重排——否则钓组留在
+	// 水里会一直重掷骰，抛下去不动也持续出鱼。只有真的收线重抛（14/7
+	// newCast）才会清掉 LureVoid 重新开始。
+	if s.lureOneCastMode(st.RigType) {
+		st.LureVoid = true
+		return
+	}
 	// An empty roll consumes one bite opportunity, not the cast. A lure that
 	// remains in the water must keep checking independently of the held rod.
 	if st.Hooked || !st.CastActive || !st.InWater || !s.canFishWithBait(s.dbCtx(), sess.Userid, st.GearGuid) || s.weatherRigBroken(s.dbCtx(), sess.Userid, st.GearGuid) {

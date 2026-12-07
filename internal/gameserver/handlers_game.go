@@ -33,7 +33,7 @@ func hProfile(ctx *Ctx) ([]byte, bool) {
 	// 稀有鱼 / 超级稀有鱼鱼种数里程碑：覆盖离线期间跨档与历史存档，幂等。
 	pushRarityMilestoneItems(ctx.Sess, ctx.Sess.Srv.ensureRarityMilestones(ctx.Sess.pushCtx(), ctx.Sess.Userid))
 	p, err := ctx.Sess.Srv.BuildProfile307W(ctx.Sess.pushCtx(), ctx.Sess.Userid,
-		worldTotalGameMin(time.Now()))
+		ctx.Sess.Srv.profileClockBase(ctx.Sess.pushCtx(), ctx.Sess.Userid))
 	if err != nil {
 		ctx.Log.Warn("3/1 构造失败", "err", err)
 		return nil, false
@@ -1255,8 +1255,10 @@ func hFishingStep(ctx *Ctx) ([]byte, bool) {
 			st.LastAnim = anim
 			previousMask := st.LureMotionMask
 			st.LureMotionMask = anim
+			st.LureTickAt = time.Now()
 			isLure := rigTypeLureFamily[st.RigType]
 			now := time.Now()
+			workStarted := false
 			if marineRigType(st.RigType) {
 				ctx.Sess.Srv.updateMarineLayerLocked(st, anim, now)
 			}
@@ -1266,6 +1268,17 @@ func hFishingStep(ctx *Ctx) ([]byte, bool) {
 					st.LureLayerAt = now
 				}
 				st.updateLureActionLocked(now, previousMask, anim)
+				// 路亚"操竿才给口"：抛投时玩家还没收线就不排咬钩 timer，
+				// 这里等第一次出现 0x400 收线位（官方抓包：静置六秒不派鱼，
+				// 收线后才 14/14），把等待时间的起点记成收线那一刻，再排 timer。
+				// 见 lureWorking / lureOneCastMode。
+				if srv := ctx.Sess.Srv; srv.lureOneCastMode(st.RigType) &&
+					!lureWorkingMask(previousMask) && lureWorkingMask(anim) {
+					if st.LureWorkAt.IsZero() {
+						st.LureWorkAt = now
+					}
+					workStarted = true
+				}
 			}
 			// 入水证据见 rigAnimInWater：基础位族之外，浮钓接受顺流 0x40 与
 			// 下沉 0x80000；岸上抛竿不会出现这些位。
@@ -1292,6 +1305,11 @@ func hFishingStep(ctx *Ctx) ([]byte, bool) {
 			}
 			if needBite {
 				ctx.Log.Info("钓组在水中，补排咬钩", "rod", shortGUID(st.GearGuid), "f5", fmt.Sprintf("0x%X", anim))
+				ctx.Sess.Srv.scheduleBiteForHooked(ctx.Sess, st)
+			} else if workStarted && st.CastActive && !st.Resolved && !st.LureVoid {
+				// 玩家刚开始收线：按官方口径从这一刻起算等待时间，排上第一口。
+				ctx.Log.Info("路亚开始收线，排第一口", "rod", shortGUID(st.GearGuid),
+					"rig_type", st.RigType, "f5", fmt.Sprintf("0x%X", anim))
 				ctx.Sess.Srv.scheduleBiteForHooked(ctx.Sess, st)
 			} else if enterWater {
 				ctx.Log.Info("钓组在水中", "rod", shortGUID(st.GearGuid), "f5", fmt.Sprintf("0x%X", anim))

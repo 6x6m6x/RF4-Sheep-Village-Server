@@ -358,7 +358,7 @@ func (s *Server) buildTravelBodyParts(sess *Session, key string, nowUnix int64) 
 // encodeTravelBody 用给定 parts + 当前档案组装 1/14 响应。
 func (s *Server) encodeTravelBody(sess *Session, parts *travelBodyParts) ([]byte, error) {
 	ctx := sess.pushCtx()
-	prof, err := s.BuildProfile307W(ctx, sess.Userid, worldTotalGameMin(time.Now()))
+	prof, err := s.BuildProfile307W(ctx, sess.Userid, s.profileClockBase(ctx, sess.Userid))
 	if err != nil {
 		return nil, fmt.Errorf("profile 307: %w", err)
 	}

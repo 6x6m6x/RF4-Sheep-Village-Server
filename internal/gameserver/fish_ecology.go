@@ -376,7 +376,6 @@ func (s *Server) fishBiteEnvironmentWeight(ctx context.Context, key string, c fi
 	)
 	factors = append(factors,
 		weightedFactor{1 + c.skill.RareFish*float64(p.Rarity)*.12, 0},
-		weightedFactor{s.fishLureWeight(p, c, water), c.skill.LureTolerance},
 		weightedFactor{fishSkillEnvironmentWeight(key, c), 0},
 	)
 	factor := 1.0
@@ -393,6 +392,15 @@ func (s *Server) fishBiteEnvironmentWeight(ctx context.Context, key string, c fi
 			floor, exponent = .05, .60
 		}
 		factor *= math.Pow(clampFloat(value, floor, 2.0), exponent)
+	}
+	// 拟饵属性链单独成一层，指数 1.0：它回答的是「这款饵对这条鱼有多大
+	// 吸引力」，混进上面的 .35 指数后 1.27 倍的饵差只剩 1.09 倍，等于换饵
+	// 不换饵。这条链只在装配了拟饵时生效（无拟饵返回 1），不影响手竿。
+	if lure := s.fishLureWeight(p, c, water); lure > 0 && !math.IsNaN(lure) {
+		if lure < 1 && c.skill.LureTolerance > 0 {
+			lure += (1 - lure) * clampFloat(c.skill.LureTolerance, 0, .45)
+		}
+		factor *= clampFloat(lure, .28, 1.75)
 	}
 	return clampFloat(factor, .08, 2.5)
 }

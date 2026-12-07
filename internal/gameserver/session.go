@@ -24,10 +24,14 @@ type Session struct {
 	// startedAt 本会话登录时刻。客户端世界时钟从登录起按 24 倍速推进，
 	// 船票倒计时的"起始游戏时间"就是按它算的。
 	startedAt time.Time
-	ID        uint64 // 网关分配的会话号
-	Token     string
-	Userid    int64
-	Srv       *Server
+	// playFlushedAt 上次把在线时长落库的时刻；Zero 表示本次会话还没落过。
+	// 由 playMu 保护：保活循环与 Close 可能并发调用 flushPlaytime。
+	playMu        sync.Mutex
+	playFlushedAt time.Time
+	ID            uint64 // 网关分配的会话号
+	Token         string
+	Userid        int64
+	Srv           *Server
 
 	tunnel *tunnel.Conn
 	sendMu sync.Mutex
@@ -267,6 +271,8 @@ func (s *Session) startKeepalive() {
 				// 注意：只做"到期移除"，不反复重建物品，避免客户端 UI 卡死。
 				s.keepaliveTicks++
 				if s.keepaliveTicks%6 == 0 {
+					// 在线时长每约 30 秒落一次库，崩溃时最多丢半分钟。
+					s.flushPlaytime(time.Now())
 					s.expireRentalTickets()
 					// 酒兴播报刷新：每 6 拍（约 30 秒）推一次逐瓶剩余时间，
 					// 让聊天框里的剩余分秒随时间递减。开关默认关，无酒兴不推。
@@ -283,12 +289,45 @@ func (s *Session) startKeepalive() {
 	}()
 }
 
+// flushPlaytime 把「上次落库到现在」的在线秒数累加进 kv 的 play_seconds。
+// 每约 30 秒调一次、会话关闭时再调一次，进程被杀最多丢半分钟。
+//
+// 这个累计值只服务档案侧展示（统计页「游戏中 N 天」与 24/20 排行榜），
+// 不参与任何玩法门槛；离线期间不增长。
+func (s *Session) flushPlaytime(now time.Time) {
+	if s == nil || s.Srv == nil || s.Srv.DB == nil || s.Userid == 0 {
+		return
+	}
+	s.playMu.Lock()
+	defer s.playMu.Unlock()
+	if s.playFlushedAt.IsZero() {
+		s.playFlushedAt = s.startedAt
+		if s.playFlushedAt.IsZero() {
+			s.playFlushedAt = now
+		}
+	}
+	secs := int64(now.Sub(s.playFlushedAt) / time.Second)
+	if secs < 1 {
+		return
+	}
+	next := s.playFlushedAt.Add(time.Duration(secs) * time.Second)
+	if err := s.Srv.DB.AddPlaySecondsKV(s.Srv.dbCtx(), s.Userid, secs); err != nil && s.log != nil {
+		s.log.Warn("在线时长累计失败", "err", err)
+		return
+	}
+	// 写成功后才推进水位。数据库短暂失败时保留这段时长，下一次 flush 会把
+	// 它和后续区间一起补写，不能因为一次写入失败把玩家在线时间永久吞掉。
+	s.playFlushedAt = next
+}
+
 // Close 关闭会话（幂等）。
 //
 // 手工构造的 Session（例如测试里的探针会话）可能没有 Srv / log / stopCh，
 // 这里逐项判空：任何一项缺失都不该让关闭流程 panic。
 func (s *Session) Close(reason string) {
 	if s.closed.CompareAndSwap(false, true) {
+		// 先把最后的在线时长落库，再走别的收尾（重连接管也走这里）。
+		s.flushPlaytime(time.Now())
 		s.updateHappyHour(time.Now(), true)
 		s.updateDrinkBonuses(time.Now())
 		// 钓鱼游停表：离线暂停计时，把关闭时刻前的在线时长消费完。

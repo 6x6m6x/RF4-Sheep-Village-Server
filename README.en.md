@@ -6,7 +6,7 @@
 
 Play a fishing life on your own computer, from rigging, bait selection, casting, and fighting fish to progression, crafting, quests, and collecting. The project is intended for local play, learning, research, and community collaboration, and can also run on a trusted LAN.
 
-[Download stable release](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest) · [Try a preview release](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases) · [Quick start](#quick-start) · [Community](#community) · [Documentation](docs/README.md)
+[Download stable release](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest) · [Try a preview release](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases) · [Quick start](#quick-start) · [Community](#community) · [Documentation site](https://openfishercommunity.github.io/rf4_server_simulator/en/) · [Documentation](docs/README.md)
 
 > **Free, open source, and under active development.** The maintainers do not charge for the project, sell the server, bundles, or installation services, or accept payments, donations, or sponsorships. Be careful of anyone charging under the project name.
 >

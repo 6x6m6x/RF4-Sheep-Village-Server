@@ -97,6 +97,10 @@ type Server struct {
 	// rf4FishTotal 保存每条鱼在 rf4records_catch 里的有效纪录总数，
 	// 与 rf4ShareCache 同锁同 TTL，用于判断证据量是否足够做判鱼筛选。
 	rf4FishTotal map[string]float64
+	// rf4LureTypeShare 保存每条鱼对每类拟饵（LureType）的官方渔获占比，
+	// 0~100。单品饵证据不足时用它回答「这类饵这条鱼吃不吃」，
+	// 与 rf4ShareCache 同锁同 TTL。
+	rf4LureTypeShare map[string]map[int64]float64
 
 	// 区域固定鱼种名册缓存（后台可写，TTL 30 秒对齐 tunables 热更节奏）
 	fishZoneMu    sync.RWMutex

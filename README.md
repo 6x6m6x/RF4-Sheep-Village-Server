@@ -6,7 +6,7 @@
 
 在自己的电脑上，体验从配竿、选饵、抛投和搏鱼，到成长、制作、任务与收藏的钓鱼生活。项目面向本地游玩、学习研究与社区协作，也支持在可信局域网中部署。
 
-[下载正式版](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest) · [体验预览版](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases) · [快速开始](#快速开始) · [交流社区](#交流社区) · [文档中心](docs/README.md)
+[下载正式版](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest) · [体验预览版](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases) · [快速开始](#快速开始) · [交流社区](#交流社区) · [在线文档](https://openfishercommunity.github.io/rf4_server_simulator/) · [文档中心](docs/README.md)
 
 > **项目免费、开源，持续开发中。** 维护者未收取任何费用，不售卖服务端、整合包或安装服务，也不会开放充值、捐款或赞助。请勿相信冒用项目名义的收费行为。
 >

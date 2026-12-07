@@ -72,6 +72,18 @@ func decodeWrappedBytes(t *testing.T, v *proto.Value) *proto.Value {
 	return inner
 }
 
+// singleListItem 断言响应是 args(code) 的单元素列表，并返回该元素。
+func singleListItem(t *testing.T, v *proto.Value, code string) *proto.Value {
+	t.Helper()
+	if v.Kind != proto.KindArgs || v.Code == nil || *v.Code != code {
+		t.Fatalf("expected args(%q), got kind=%s code=%v", code, v.Kind, v.Code)
+	}
+	if len(v.Items) != 1 {
+		t.Fatalf("expected single item, got %d", len(v.Items))
+	}
+	return v.Items[0]
+}
+
 func TestAchievementsAndFishTrophiesAreDynamic(t *testing.T) {
 	t.Parallel()
 	env := newDLineTestEnv(t, 42)
@@ -163,7 +175,8 @@ func TestSocialHandlersUseRequestedUIDAndWater(t *testing.T) {
 
 	v := env.invoke(t, 24, 18, proto.Args524(proto.U32(200)))
 	card := decodeWrappedBytes(t, v)
-	if card.Class != "feaidppnpch" || card.Fields[0].Num == nil || *card.Fields[0].Num != 200 {
+	if card.Class != "feaidppnpch" ||
+		card.Fields[0].Num == nil || *card.Fields[0].Num != 200 {
 		t.Fatalf("24/18 card=%+v", card)
 	}
 	v = env.invoke(t, 24, 19, proto.Args524(proto.U32(200)))

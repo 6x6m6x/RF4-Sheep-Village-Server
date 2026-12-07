@@ -207,3 +207,113 @@ func (d *DB) BestCatchByWater(ctx context.Context, uid int64, water string) (*Ca
 	}
 	return &r, nil
 }
+
+// LeaderboardFilter 是 24/21「记录与排行榜」的筛选条件。
+type LeaderboardFilter struct {
+	SinceTS      float64 // >0 时只看该时间戳之后的渔获（周榜）；0 表示全部时间
+	TackleCat    int64   // >=0 时只看该钓法大类（1 浮钓 / 2 路亚 / 3 底钓 / 11 海钓）；<0 不限
+	PerFishLimit int64   // 每个鱼种最多几条纪录
+	MaxFish      int64   // 最多取几个鱼种
+}
+
+// LeaderboardCatch 是排行榜上的一条渔获（不含钓法是给协议用的最小集）。
+type LeaderboardCatch struct {
+	FishKey  string
+	LocLevel string
+	Bait     string
+	WeightG  int64
+	XP       int64
+	TS       float64
+	UID      int64
+	UserName string
+}
+
+// LeaderboardCatches 返回排行榜渔获：按鱼种分组、每组按重量降序取前 PerFishLimit 条。
+// 排序口径与 BestCatchByWater 一致（weight_g DESC, ts ASC），保证同一尾鱼在各处口径相同。
+func (d *DB) LeaderboardCatches(ctx context.Context, f LeaderboardFilter) ([]LeaderboardCatch, error) {
+	perFish := f.PerFishLimit
+	if perFish <= 0 {
+		perFish = 3
+	}
+	rows, err := d.SQL.QueryContext(ctx, `
+		SELECT fish_key, loc_level, bait, weight_g, xp, ts, uid, user_name FROM (
+			SELECT c.fish_key AS fish_key,
+			       COALESCE(c.loc_level,'') AS loc_level,
+			       COALESCE(c.bait,'') AS bait,
+			       COALESCE(c.weight_g,0) AS weight_g,
+			       COALESCE(c.xp,0) AS xp,
+			       COALESCE(c.ts,0) AS ts,
+			       c.uid AS uid,
+			       COALESCE(p.name,'') AS user_name,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY c.fish_key
+			           ORDER BY COALESCE(c.weight_g,0) DESC, COALESCE(c.ts,0) ASC, c.id ASC
+			       ) AS rn
+			FROM catch_log c
+			LEFT JOIN profile p ON p.uid = c.uid
+			WHERE COALESCE(c.fish_key,'') <> ''
+			  AND (? = 0 OR COALESCE(c.ts,0) >= ?)
+			  AND (? < 0 OR COALESCE(c.tackle_cat,0) = ?)
+		)
+		WHERE rn <= ?
+		ORDER BY fish_key, rn`,
+		f.SinceTS, f.SinceTS, f.TackleCat, f.TackleCat, perFish)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]LeaderboardCatch, 0)
+	for rows.Next() {
+		var c LeaderboardCatch
+		if err := rows.Scan(&c.FishKey, &c.LocLevel, &c.Bait, &c.WeightG,
+			&c.XP, &c.TS, &c.UID, &c.UserName); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// TopPlayer 是 24/20「排行榜（最有经验的）」上的一行玩家。
+type TopPlayer struct {
+	UID       int64
+	Name      string
+	Level     int64
+	XP        int64
+	CreatedTS float64
+	// PlaySeconds 累计在线秒数（kv 的 play_seconds:<uid>）；没有记录为 0。
+	// 「游戏中的天」列与「玩家信息 → 统计」面板同口径：1 游戏日 = 1 真实小时。
+	PlaySeconds int64
+}
+
+// TopPlayersByXP 返回按经验降序的玩家，用于 24/20。
+// 只取有角色名且未被封禁的档案；排序 (xp DESC, uid ASC) 保证结果稳定可复现。
+// 在线时长用 LEFT JOIN 一次取回（kv.k 是主键，按前缀拼键可走索引），
+// 避免每行再查一次库。
+func (d *DB) TopPlayersByXP(ctx context.Context, limit int64) ([]TopPlayer, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := d.SQL.QueryContext(ctx, `
+		SELECT p.uid, COALESCE(p.name,''), COALESCE(p.level,1), COALESCE(p.xp,0),
+		       COALESCE(p.created_ts,0), COALESCE(CAST(k.v AS INTEGER),0)
+		FROM profile p
+		LEFT JOIN kv k ON k.k = ? || p.uid
+		WHERE COALESCE(p.name,'') <> '' AND COALESCE(p.banned,0) = 0
+		ORDER BY COALESCE(p.xp,0) DESC, p.uid ASC
+		LIMIT ?`, playSecondsKeyPrefix, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TopPlayer, 0, limit)
+	for rows.Next() {
+		var p TopPlayer
+		if err := rows.Scan(&p.UID, &p.Name, &p.Level, &p.XP, &p.CreatedTS,
+			&p.PlaySeconds); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
