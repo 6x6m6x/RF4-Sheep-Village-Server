@@ -164,8 +164,8 @@ func TestDeletePlayerProfileClearsPlayerTables(t *testing.T) {
 	mustExec(t, db, `INSERT INTO competition_result(comp_id,uid,rank,updated_ts) VALUES(?,?,?,?)`, "comp-a", peer, 2, 1.0)
 	mustExec(t, db, `INSERT INTO competition_result(comp_id,uid,rank,updated_ts) VALUES(?,?,?,?)`, "comp-b", uid, 1, 1.0)
 
-	mustExec(t, db, `INSERT INTO named_fish(fish_id,species,name,owner,catches) VALUES(?,?,?,?,?)`, "fish-a", "perch", "Old One", "Alice", 1)
-	mustExec(t, db, `INSERT INTO named_fish(fish_id,species,name,owner,catches) VALUES(?,?,?,?,?)`, "fish-b", "perch", "Bob Fish", "Bob", 1)
+	mustExec(t, db, `INSERT INTO star_resident(fish_id,species,name,owner,catches,state) VALUES(?,?,?,?,?,1)`, "fish-a", "perch", "Old One", "Alice", 1)
+	mustExec(t, db, `INSERT INTO star_resident(fish_id,species,name,owner,catches,state) VALUES(?,?,?,?,?,1)`, "fish-b", "perch", "Bob Fish", "Bob", 1)
 
 	// 挂单：Alice 的 open 挂单必须先删，否则 keepnet_items 删除触发器会拦截；
 	// Bob 的 filled 挂单只把 Alice 的 buyer_uid 清空。
@@ -266,10 +266,10 @@ func TestDeletePlayerProfileClearsPlayerTables(t *testing.T) {
 	if n := countRows(t, db, `SELECT COUNT(*) FROM competition_member WHERE comp_id='comp-b' AND uid=?`, peer); n != 1 {
 		t.Errorf("误删对照玩家的竞赛成员行")
 	}
-	if got := countRows(t, db, `SELECT COUNT(*) FROM named_fish WHERE fish_id='fish-a' AND owner=''`); got != 1 {
+	if got := countRows(t, db, `SELECT COUNT(*) FROM star_resident WHERE fish_id='fish-a' AND owner=''`); got != 1 {
 		t.Errorf("命名鱼 owner 未清空")
 	}
-	if got := countRows(t, db, `SELECT COUNT(*) FROM named_fish WHERE fish_id='fish-b' AND owner='Bob'`); got != 1 {
+	if got := countRows(t, db, `SELECT COUNT(*) FROM star_resident WHERE fish_id='fish-b' AND owner='Bob'`); got != 1 {
 		t.Errorf("误改对照玩家的命名鱼")
 	}
 
@@ -329,11 +329,11 @@ func TestDeletePlayerProfileKeepsNamedFishWhenNameDuplicated(t *testing.T) {
 		}
 		mustExec(t, db, `UPDATE profile SET name='Same' WHERE uid=?`, uid)
 	}
-	mustExec(t, db, `INSERT INTO named_fish(fish_id,species,name,owner,catches) VALUES(?,?,?,?,?)`, "fish-same", "perch", "Same Fish", "Same", 1)
+	mustExec(t, db, `INSERT INTO star_resident(fish_id,species,name,owner,catches,state) VALUES(?,?,?,?,?,1)`, "fish-same", "perch", "Same Fish", "Same", 1)
 	if _, err := db.DeletePlayerProfile(ctx, 2001); err != nil {
 		t.Fatal(err)
 	}
-	if got := countRows(t, db, `SELECT COUNT(*) FROM named_fish WHERE fish_id='fish-same' AND owner='Same'`); got != 1 {
+	if got := countRows(t, db, `SELECT COUNT(*) FROM star_resident WHERE fish_id='fish-same' AND owner='Same'`); got != 1 {
 		t.Fatalf("同名角色的世界纪录 owner 被误清空")
 	}
 }
@@ -350,7 +350,7 @@ func TestPlayerDeleteCoversPlayerTables(t *testing.T) {
 	for _, table := range playerDeleteRetainedTables {
 		covered[table] = true
 	}
-	for _, table := range []string{"keepnet_items", "competition_member", "competition_result", "competition", "named_fish"} {
+	for _, table := range []string{"keepnet_items", "competition_member", "competition_result", "competition", "star_resident"} {
 		covered[table] = true
 	}
 	for _, table := range PlayerTables {

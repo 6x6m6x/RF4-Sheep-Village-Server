@@ -108,6 +108,8 @@ export default async function rules() {
       OTHER.map(([k, l, d, def]) => form.row({ key: k, label: l, help: d, kind: 'bool', def }, val(k, def))),
       form.row({ key: 'hook_spawn_match_strength', label: '鱼钩大小影响出鱼', help: '0 表示不影响；1 表示大钩更容易钓到大鱼、小钩更容易钓到小鱼；2 更明显。选「按比例出鱼」时不起作用。', kind: 'float', min: 0, max: 2, def: '0' }, val('hook_spawn_match_strength', '0')),
       form.row({ key: 'hook_nibble_rate', label: '嘬饵概率', help: '抬竿时鱼只嘬饵没吞钩的概率，0~1。与钩号大小无关，钩型档案的咬口倍率仍会叠加。默认 0.04。', kind: 'float', min: 0, max: 1, def: '0.04' }, val('hook_nibble_rate', '0.04')),
+      form.row({ key: 'star_resident_recatch_chance', label: '明星居民出现概率', help: '每次判鱼把基准鱼替换成在池明星居民（取过名的蓝冠公共鱼）的概率，0~1。设 0 关闭。默认 0.05。', kind: 'float', min: 0, max: 1, def: '0.05' }, val('star_resident_recatch_chance', '0.05')),
+      form.row({ key: 'star_resident_growth_per_catch', label: '明星居民放生增长', help: '明星居民每次被放生时当前体重的增长比例（如 0.12 表示长 12%），体重越大增量越大；历史里保留当时体型不回写。默认 0.12。', kind: 'float', min: 0, max: 2, def: '0.12' }, val('star_resident_growth_per_catch', '0.12')),
       h('p', { class: 'muted small', style: { margin: '18px 0 6px', fontWeight: 600 }, text: '鱼会咬断线组（与常规张力断线互不影响，默认关）' }),
       BITE_OFF.map(([k, l, d, def, kind, unit, min, max]) =>
         form.row({ key: k, label: l, help: d, kind: kind || 'bool', def, unit, min, max }, val(k, def)))) }));

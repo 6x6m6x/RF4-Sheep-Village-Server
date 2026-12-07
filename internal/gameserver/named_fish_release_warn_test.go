@@ -31,7 +31,7 @@ func TestFishingReleaseWarnsWhenNamedFishRecatchFails(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SQL.Exec(`CREATE TRIGGER fail_named_recatch BEFORE UPDATE ON named_fish
+	if _, err := db.SQL.Exec(`CREATE TRIGGER fail_named_recatch BEFORE UPDATE ON star_resident
 BEGIN
   SELECT RAISE(ABORT, '模拟命名鱼计数写失败');
 END`); err != nil {

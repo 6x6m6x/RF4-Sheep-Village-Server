@@ -315,13 +315,8 @@ func (d *DB) NamedFishIsNamed(ctx context.Context, fishID string) bool {
 	return err == nil && nf != nil
 }
 
-// NamedFishNoteRecatch 将被命名鱼的钓获次数加一。计数是展示用统计，
-// 写库失败返回错误由调用方告警，不阻断放生主流程。
+// NamedFishNoteRecatch 兼容别名：只加计数，不写历史。
+// 生产放生路径改用 StarResidentNoteCatch（写历史 + 增重 + 回池）。
 func (d *DB) NamedFishNoteRecatch(ctx context.Context, fishID string) error {
-	if fishID == "" {
-		return nil
-	}
-	_, err := d.SQL.ExecContext(ctx,
-		`UPDATE named_fish SET catches = catches + 1 WHERE fish_id=?`, fishID)
-	return err
+	return d.StarResidentNoteRecatch(ctx, fishID)
 }

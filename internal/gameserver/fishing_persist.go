@@ -178,6 +178,7 @@ func rolledFishToStore(f *RolledFish) *store.FishingFish {
 		LocLevel: f.LocLevel,
 		NamedID:  f.NamedID,
 		Name:     f.Name,
+		StarRecatch: f.StarRecatch,
 
 		QualBaitID:       f.QualBait.ID,
 		QualBaitCat:      f.QualBait.Cat,
@@ -219,6 +220,7 @@ func rolledFishFromStore(f *store.FishingFish) *RolledFish {
 		LocLevel: f.LocLevel,
 		NamedID:  f.NamedID,
 		Name:     f.Name,
+		StarRecatch: f.StarRecatch,
 
 		QualBait: qualificationBait{
 			ID:       f.QualBaitID,

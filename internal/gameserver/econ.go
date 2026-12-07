@@ -339,6 +339,22 @@ func (s *Server) fishingKeep(ctx *Ctx) ([]byte, bool) {
 			// 玩家在其他地方看不到，这里用一行汇总播报交代清楚：几尾、合计多重。
 			ctx.Sess.pushSystemChat(multiHookKeepChat(extraKept, s.chatLanguage()))
 		}
+		// 明星居民入护（14/5）：写最后一条历史并把 state 置 0，从榜单与鱼池同时移除。
+		// 已移除时 NoteKeep 是空操作；重放不重复写历史。
+		if kept.NamedID != "" && kept.StarRecatch {
+			caughtAt := float64(kept.BiteUnix)
+			if caughtAt <= 0 {
+				caughtAt = float64(time.Now().Unix())
+			}
+			if err := s.DB.StarResidentNoteKeep(cctx, kept.NamedID, store.StarResidentCatch{
+				ID: uid, CaughtAt: caughtAt, WeightG: kept.WeightG,
+				LengthM: kept.LengthM, Bait: catchBaitItem(&kept, keepBait),
+			}); err != nil {
+				ctx.Log.Warn("明星居民入护移除失败", "fish", shortGUID(kept.NamedID), "err", err)
+			} else {
+				ctx.Log.Info("明星居民被留下", "fish", shortGUID(kept.NamedID))
+			}
+		}
 		s.notifyFishKept(ctx.Sess, &kept)
 		// 稀有鱼 / 超级稀有鱼鱼种数奖座**不在这里判定**：官方结算界面（801）在
 		// 玩家选择入护或放生之前就弹出奖座礼物卡，因此口径是「钓到过的鱼种数」，
@@ -506,6 +522,8 @@ func (s *Server) fishingRelease(ctx *Ctx) ([]byte, bool) {
 	giftRows := proto.Null()
 	if pending != nil {
 		cctx := ctx.Sess.pushCtx()
+		// 首次命名同事务已把 catches 置 1（手册 §7），本次放生不能再加一次。
+		justNamed := false
 		// 只有蓝冠鱼可以命名，已命名的鱼不能改名。
 		// 命名条件不满足时按普通放生处理，并记录日志。
 		if name := releaseFishName(ctx.Tree); name != "" {
@@ -513,8 +531,12 @@ func (s *Server) fishingRelease(ctx *Ctx) ([]byte, bool) {
 			if fid == "" {
 				fid = pending.FishGUID
 			}
-			if ok, why := canNameFish(cctx, s.DB, pending.Grade, fid); ok {
+			// 二次捕捞的明星鱼已经有名字和稳定 GUID，禁止改名（手册 §6）。
+			if pending.StarRecatch {
+				ctx.Log.Warn("明星居民二次捕捞不允许改名", "fish", shortGUID(fid), "name", name)
+			} else if ok, why := canNameFish(cctx, s.DB, pending.Grade, fid); ok {
 				if ok2, why2 := s.insertNamedFish(cctx, uid, pending, fid, name, loc); ok2 {
+					justNamed = true
 					st.mu.Lock()
 					pending.Name = strings.TrimSpace(name)
 					pending.NamedID = fid
@@ -595,9 +617,30 @@ func (s *Server) fishingRelease(ctx *Ctx) ([]byte, bool) {
 		if extraLevel > result.Level {
 			ctx.Sess.Push2_6(max64(1, extraLevel-1))
 		}
-		if !replayed && pending.NamedID != "" {
-			if err := s.DB.NamedFishNoteRecatch(cctx, pending.NamedID); err != nil {
-				// 计数只用于展示，失败不阻断放生主流程。
+		if !replayed && pending.NamedID != "" && !justNamed {
+			if pending.StarRecatch {
+				// 二次捕捞放生：写本次钓获历史快照 + 当前体重按比例增长 + 回池（手册 §6.2）。
+				caughtAt := float64(pending.BiteUnix)
+				if caughtAt <= 0 {
+					caughtAt = float64(time.Now().Unix())
+				}
+				place := pending.LocLevel
+				if place == "" {
+					place = loc
+				}
+				growth := s.tunableF("star_resident_growth_per_catch", 0.12)
+				err := s.DB.StarResidentNoteCatch(cctx, pending.NamedID, place, store.StarResidentCatch{
+					ID: uid, CaughtAt: caughtAt, WeightG: pending.WeightG,
+					LengthM: pending.LengthM, Bait: catchBaitItem(pending, ""),
+				}, growth)
+				if err != nil {
+					// 计数失败只告警，不阻断已完成的放生。
+					ctx.Log.Warn("命名鱼重复钓获计数失败", "fish", shortGUID(pending.NamedID), "err", err)
+				} else {
+					ctx.Log.Info("明星居民放生回池", "fish", shortGUID(pending.NamedID), "growth", growth)
+				}
+			} else if err := s.DB.NamedFishNoteRecatch(cctx, pending.NamedID); err != nil {
+				// 兼容旧路径：只加计数，不写历史。
 				ctx.Log.Warn("命名鱼重复钓获计数失败", "fish", shortGUID(pending.NamedID), "err", err)
 			}
 		}

@@ -34,6 +34,7 @@ type FishingFish struct {
 	LocLevel       string  `json:"loc_level"`
 	NamedID        string  `json:"named_id"`
 	Name           string  `json:"name"`
+	StarRecatch    bool    `json:"star_recatch,omitempty"`
 	// 咬钩快照：天然饵在 14/11 被消耗删除，重启后也不能再按 GUID 反查。
 	QualBaitID       string  `json:"qual_bait_id,omitempty"`
 	QualBaitCat      int64   `json:"qual_bait_cat,omitempty"`

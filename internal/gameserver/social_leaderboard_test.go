@@ -99,8 +99,13 @@ func TestSocialNamedFishOfficialShape(t *testing.T) {
 	env := newDLineTestEnv(t, 100)
 	registerSocialHandlers(env.srv.dispatch)
 	ctx := context.Background()
-	if _, err := env.db.SQL.Exec(`INSERT INTO named_fish(fish_id,species,name,owner,place,weight_g,length_m,ts)
-		VALUES('nf-0001','s_freaks','大怪胎','201','level_018_moskitnoe',9000,0.72,1700000000)`); err != nil {
+	if _, err := env.db.SQL.Exec(`INSERT INTO star_resident(fish_id,species,name,owner,place,weight_g,length_m,created_ts,state)
+		VALUES('nf-0001','s_freaks','大怪胎','201','level_018_moskitnoe',9000,0.72,1700000000,1)`); err != nil {
+		t.Fatal(err)
+	}
+	// 24/24 history 现在读 star_resident_catch，不再从 catch_log 反推。
+	if _, err := env.db.SQL.Exec(`INSERT INTO star_resident_catch(fish_id,uid,caught_ts,weight_g,length_m,bait)
+		VALUES('nf-0001',201,1700000000,9000,0.72,'boil_test')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.db.SQL.Exec(`INSERT INTO catch_log(ts,loc,fish_key,name_zh,weight_g,length_m,source,bait,loc_level,uid)

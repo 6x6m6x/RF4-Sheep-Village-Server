@@ -372,8 +372,9 @@ type RolledFish struct {
 	LocLevel string
 	Stamina  float64 // obj27#05 搏鱼体力池；0=按体重和已验证兜底比例计算
 	Force    float64 // obj27#08 拉力；0=按体重和已验证比例计算
-	NamedID  string  // 被命名鱼
-	Name     string
+	NamedID    string // 明星居民稳定 GUID（首次命名时那尾鱼的 FishGUID）
+	Name       string
+	StarRecatch bool // 本次是二次捕捞：放生走 NoteCatch、入护走 NoteKeep，且禁止改名
 	// DepthCM/OnBoat 是咬钩瞬间的钓深与船只状态，只供资格判定读取；随
 	// pending_json 持久化，重启恢复后仍按咬钩时条件判定。
 	DepthCM int64
@@ -1543,7 +1544,61 @@ func (s *Server) lureFamilyBaits(ctx context.Context, c fishRollContext, ids []s
 	return s.realLureBaits(ctx, c, ids)
 }
 
+// rollFishWithRules 是所有判鱼路径的公共出口：先跑基准判鱼，再按概率把基准鱼
+// 替换成在池的明星居民（手册 §5）。放在出口保证静态库/内置池/多钩路径都不漏。
 func (s *Server) rollFishWithRules(loc, bait string, gearCapKg float64, bonus fishingSkillBonus, contexts ...fishRollContext) *RolledFish {
+	f := s.rollFishWithRulesBase(loc, bait, gearCapKg, bonus, contexts...)
+	if f == nil {
+		return nil
+	}
+	return s.maybeStarResidentBite(loc, bait, f, contexts...)
+}
+
+// maybeStarResidentBite 按 star_resident_recatch_chance 把基准鱼替换为一条在池
+// 明星居民：只换 NamedID/Name/Species/Grade/WeightG/LengthM，保留本次新 roll 的
+// FishGUID 做幂等键（复用明星鱼 GUID 会撞 catch_log 与饵消耗唯一键）。
+func (s *Server) maybeStarResidentBite(loc, bait string, f *RolledFish, contexts ...fishRollContext) *RolledFish {
+	if s == nil || s.DB == nil || f == nil {
+		return f
+	}
+	chance := s.tunableF("star_resident_recatch_chance", 0.05)
+	if chance <= 0 {
+		return f
+	}
+	if rand.Float64() >= chance {
+		return f
+	}
+	c := rollContext(contexts)
+	statLoc := s.cachedResolveStatLoc(s.dbCtx(), c, loc)
+	if statLoc == "" {
+		statLoc = loc
+	}
+	candidates, err := s.DB.StarResidentCandidates(s.dbCtx(), statLoc, f.Species)
+	if err != nil || len(candidates) == 0 {
+		return f
+	}
+	sr := candidates[rand.Intn(len(candidates))]
+	out := *f
+	out.NamedID = sr.FishID
+	out.Name = sr.Name
+	out.StarRecatch = true
+	out.Species = sr.Species
+	out.Grade = sr.Grade
+	if out.Grade < superTrophyGrade {
+		out.Grade = superTrophyGrade
+	}
+	out.WeightG = sr.WeightG
+	out.LengthM = sr.LengthM
+	out.BaitItem = bait
+	out.LuckProtected = true
+	if s.log != nil {
+		s.log.Info("明星居民二次捕捞", "fish", shortGUID(sr.FishID), "species", sr.Species,
+			"weight_g", out.WeightG, "name", sr.Name)
+	}
+	return &out
+}
+
+func (s *Server) rollFishWithRulesBase(loc, bait string, gearCapKg float64, bonus fishingSkillBonus, contexts ...fishRollContext) *RolledFish {
 	c := rollContext(contexts)
 	if c.baits == nil {
 		c.baits = []string{bait}

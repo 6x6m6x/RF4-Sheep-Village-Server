@@ -775,64 +775,20 @@ func (d *DB) ItemPriceFallbackList(ctx context.Context, limit int64) ([]*ShopPri
 	return out, rows.Err()
 }
 
-// ---- 被命名鱼 ----
+// ---- 被命名鱼（兼容别名，权威实现在 repos_star_resident.go）----
 
-// NamedFish 命名鱼行。
-type NamedFish struct {
-	FishID  string
-	Species string
-	Name    string
-	Owner   string
-	Place   string
-	WeightG int64
-	LengthM float64
-	Grade   int64
-	TS      float64
-	Catches int64
-	// CatchID/Bait 来自同一条鱼的结算记录，供 24/24 的 history 条目使用。
-	CatchID int64
-	Bait    string
-	// UID 是命名鱼的归属者（named_fish.owner 存的是玩家昵称，不是 uid）。
-	// 24/24 关联 catch_log 时必须按 uid + source 约束，否则同名鱼的记录会串。
-	UID int64
-	// CatchTS 是这条命名鱼对应钓获记录的落库时刻（Unix 秒），即官方 history
-	// 条目里的 catched；TS 则是命名时刻，两者含义不同。
-	CatchTS float64
-}
+// NamedFish 是 StarResident 的兼容别名。00113 迁移删除了 named_fish 表，
+// 数据搬到 star_resident；旧符号保留给既有调用方，新代码一律用 StarResident*。
+type NamedFish = StarResident
 
 func (d *DB) NamedFishGet(ctx context.Context, fishID string) (*NamedFish, error) {
-	row := d.SQL.QueryRowContext(ctx, `
-		SELECT fish_id, species, name, COALESCE(owner,''), COALESCE(place,''),
-		       COALESCE(weight_g,0), COALESCE(length_m,0), COALESCE(grade,0), COALESCE(ts,0), catches,
-		       COALESCE(uid,0)
-		FROM named_fish WHERE fish_id=?`, fishID)
-	nf := &NamedFish{}
-	if err := row.Scan(&nf.FishID, &nf.Species, &nf.Name, &nf.Owner, &nf.Place,
-		&nf.WeightG, &nf.LengthM, &nf.Grade, &nf.TS, &nf.Catches, &nf.UID); err != nil {
-		return nil, err
-	}
-	return nf, nil
+	return d.StarResidentGet(ctx, fishID)
 }
 
-// NamedFishInsert 首次命名。并发下只有第一个 INSERT 成功；冲突必须返回错误，
-// 不能把 ON CONFLICT DO NOTHING 的 0 行影响误报成命名成功。
+// NamedFishInsert 兼容旧调用：只写本体，不写首条 history。
+// 新代码应用 StarResidentInsert 同事务写本体 + 首条 history。
 func (d *DB) NamedFishInsert(ctx context.Context, nf *NamedFish) error {
-	res, err := d.SQL.ExecContext(ctx, `
-		INSERT INTO named_fish(fish_id, species, name, owner, place, weight_g, length_m, grade, ts, catches, uid)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT (fish_id) DO NOTHING`,
-		nf.FishID, nf.Species, nf.Name, nf.Owner, nf.Place, nf.WeightG, nf.LengthM, nf.Grade, nf.TS, nf.Catches, nf.UID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return fmt.Errorf("named fish %s already exists", nf.FishID)
-	}
-	return nil
+	return d.StarResidentInsert(ctx, nf, nil)
 }
 
 // ---- 运行参数 / KV / 队列（跨进程共享）----

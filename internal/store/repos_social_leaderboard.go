@@ -2,9 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -176,176 +173,53 @@ type NamedFishEntry struct {
 	History []NamedFishHistory
 }
 
-// GlobalNamedFish 读取某个水域的命名鱼榜。place 为空时返回全部。
+// GlobalNamedFish 读取某个水域的命名鱼榜（兼容旧入口）。place 为空返回全部。
+// 权威数据源是 star_resident + star_resident_catch（00113 迁移后）。
 func (d *DB) GlobalNamedFish(ctx context.Context, place string) ([]NamedFishEntry, error) {
 	out := make([]NamedFishEntry, 0)
-	if d == nil || d.SQL == nil {
-		return out, nil
-	}
-	q := `SELECT fish_id, species, name, COALESCE(owner,''), COALESCE(place,''),
-	             COALESCE(weight_g,0), COALESCE(length_m,0), COALESCE(ts,0) FROM named_fish`
-	args := []any{}
-	if place != "" {
-		// 旧口径把客户端场景名（loc16_31）写进 place，新口径写 level key；
-		// 两种都要能按 level key 查到，否则升级前命名鱼会从面板消失。
-		// 旧场景名形如 loc16_31：从 level_<NNN>_ 提取数字，匹配 loc<NNN>_%。
-		legacy := ""
-		if strings.HasPrefix(place, "level_") {
-			if i := strings.Index(place[6:], "_"); i > 0 {
-				if n, err := strconv.Atoi(place[6 : 6+i]); err == nil {
-					legacy = fmt.Sprintf("loc%d_%%", n)
-				}
-			}
-		}
-		q += ` WHERE place=? OR place IN (
-			SELECT alias FROM loc_alias WHERE loc=(SELECT loc FROM loc_alias WHERE alias=?)
-		)`
-		args = append(args, place, place)
-		if legacy != "" {
-			q += ` OR place LIKE ?`
-			args = append(args, legacy)
-		}
-	}
-	q += ` ORDER BY weight_g DESC`
-	rows, err := d.SQL.QueryContext(ctx, q, args...)
+	rows, err := d.StarResidentList(ctx, place)
 	if err != nil {
 		return out, err
 	}
-	type base struct {
-		weightG int64
-		lengthM float64
-		ts      float64
-	}
-	bases := map[string]base{}
-	for rows.Next() {
-		var e NamedFishEntry
-		var b base
-		if err := rows.Scan(&e.FishID, &e.Species, &e.Name, &e.Owner, &e.Place,
-			&b.weightG, &b.lengthM, &b.ts); err != nil {
-			continue
+	for _, sr := range rows {
+		e := NamedFishEntry{
+			FishID: sr.FishID, Species: sr.Species, Name: sr.Name,
+			Owner: sr.Owner, Place: sr.Place, History: []NamedFishHistory{},
 		}
-		bases[e.FishID] = b
-		e.History = []NamedFishHistory{}
-		out = append(out, e)
-	}
-	rows.Close()
-	// 历史来自该命名鱼（按 owner+species+place）的全部钓获，按时间升序。
-	for i := range out {
-		hrows, err := d.SQL.QueryContext(ctx,
-			`SELECT id, weight_g, length_m, bait, ts FROM catch_log
-			 WHERE fish_key=? AND loc_level=? ORDER BY ts, id`,
-			out[i].Species, out[i].Place)
-		if err != nil {
-			continue
+		h, herr := d.StarResidentHistoryList(ctx, sr.FishID)
+		if herr == nil {
+			e.History = namedHistoryFromStar(h)
 		}
-		for hrows.Next() {
-			var h NamedFishHistory
-			if hrows.Scan(&h.ID, &h.WeightG, &h.LengthM, &h.Bait, &h.TS) == nil {
-				out[i].History = append(out[i].History, h)
-			}
-		}
-		hrows.Close()
-		if len(out[i].History) == 0 {
-			// 没有历史时用命名鱼自身那条作为单条历史，避免榜单里有空壳。
-			b := bases[out[i].FishID]
-			out[i].History = append(out[i].History, NamedFishHistory{
-				ID: 0, WeightG: b.weightG, LengthM: b.lengthM, Bait: "", TS: b.ts,
+		if len(e.History) == 0 {
+			// 没有历史时用本体那条作为单条历史，避免榜单里有空壳。
+			e.History = append(e.History, NamedFishHistory{
+				ID: sr.UID, WeightG: sr.WeightG, LengthM: sr.LengthM,
+				TS: sr.CatchTS, CaughtAt: sr.CatchTS,
 			})
 		}
+		out = append(out, e)
 	}
 	return out, nil
 }
 
-// NamedFishList 读取某水域的命名鱼榜（place 为空返回全部）。
-// 权威 24/24 实现用它替代旧的 GlobalNamedFish：需要 uid/catch_ts/bait 等字段
-// 才能按官服形状下发 history。
+// NamedFishList 读取某水域的命名鱼榜（place 为空返回全部）。兼容别名。
+// 归一前缀由 starPlaceMatches 统一处理，level key 与旧 loc/lvl 场景名都命中。
 func (d *DB) NamedFishList(ctx context.Context, place string) ([]NamedFish, error) {
-	out := []NamedFish{}
-	if d == nil || d.SQL == nil {
-		return out, nil
-	}
-	q := `SELECT fish_id, species, name, COALESCE(owner,''), COALESCE(place,''),
-	             COALESCE(weight_g,0), COALESCE(length_m,0), COALESCE(grade,0), COALESCE(ts,0),
-	             COALESCE(catches,0), COALESCE(uid,0), COALESCE(catch_ts,0)
-	      FROM named_fish`
-	args := []any{}
-	if place != "" {
-		// 旧口径的 place 有两种前缀：loc<NN>_<spot>（如 loc16_25）与
-		// lvl<NN>_<spot>（如 lvl9_20）。两种都要匹配，否则这些水域的
-		// 明星居民查不到，客户端打开面板会一直转圈。
-		legacyLoc, legacyLvl := "", ""
-		if strings.HasPrefix(place, "level_") {
-			if k := strings.Index(place[6:], "_"); k > 0 {
-				if n, err := strconv.Atoi(place[6 : 6+k]); err == nil {
-					legacyLoc = fmt.Sprintf("loc%d_%%", n)
-					legacyLvl = fmt.Sprintf("lvl%d_%%", n)
-				}
-			}
-		}
-		q += ` WHERE place=? OR place IN (
-			SELECT alias FROM loc_alias WHERE loc=(SELECT loc FROM loc_alias WHERE alias=?)
-		)`
-		args = append(args, place, place)
-		if legacyLoc != "" {
-			q += ` OR place LIKE ? OR place LIKE ?`
-			args = append(args, legacyLoc, legacyLvl)
-		}
-	}
-	q += ` ORDER BY weight_g DESC`
-	rows, err := d.SQL.QueryContext(ctx, q, args...)
+	rows, err := d.StarResidentList(ctx, place)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var nf NamedFish
-		if err := rows.Scan(&nf.FishID, &nf.Species, &nf.Name, &nf.Owner, &nf.Place,
-			&nf.WeightG, &nf.LengthM, &nf.Grade, &nf.TS, &nf.Catches, &nf.UID, &nf.CatchTS); err != nil {
-			return out, err
-		}
-		out = append(out, nf)
-	}
-	return out, rows.Err()
+	out := make([]NamedFish, len(rows))
+	copy(out, rows)
+	return out, nil
 }
 
-// NamedFishHistoryList 读取一条命名鱼对应的钓获历史。
-// 按 catch_guid 关联（没有时退化为 species+place），只取真实钓获（source='catch'），
-// 排除后台恢复的虚拟纪录；history.id 是钓获玩家 UID，catched 是钓获时刻。
+// NamedFishHistoryList 读取一条命名鱼的钓获历史。兼容别名，权威数据源是
+// star_resident_catch（多条累积，history.id 是钓获玩家 UID）。
 func (d *DB) NamedFishHistoryList(ctx context.Context, fishID string) ([]NamedFishHistory, error) {
-	out := []NamedFishHistory{}
-	if d == nil || d.SQL == nil || fishID == "" {
-		return out, nil
-	}
-	// 先确定该命名鱼的 species / place / uid 作为关联条件。
-	var species, place string
-	var uid int64
-	if err := d.SQL.QueryRowContext(ctx,
-		`SELECT species, COALESCE(place,''), COALESCE(uid,0) FROM named_fish WHERE fish_id=?`, fishID,
-	).Scan(&species, &place, &uid); err != nil {
-		return out, err
-	}
-	q := `SELECT COALESCE(uid,0), ts, weight_g, length_m, COALESCE(bait,'')
-	      FROM catch_log WHERE fish_key=? AND source<>'admin_record_restore'`
-	args := []any{species}
-	if place != "" {
-		q += ` AND loc_level=?`
-		args = append(args, place)
-	}
-	q += ` ORDER BY ts, id`
-	rows, err := d.SQL.QueryContext(ctx, q, args...)
+	h, err := d.StarResidentHistoryList(ctx, fishID)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var h NamedFishHistory
-		if err := rows.Scan(&h.ID, &h.CaughtAt, &h.WeightG, &h.LengthM, &h.Bait); err != nil {
-			return out, err
-		}
-		if h.ID <= 0 {
-			h.ID = uid
-		}
-		out = append(out, h)
-	}
-	return out, rows.Err()
+	return namedHistoryFromStar(h), nil
 }

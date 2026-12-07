@@ -2390,16 +2390,19 @@ func (s *Server) insertNamedFish(ctx context.Context, uid int64, f *RolledFish, 
 	if p, err := s.DB.EnsureProfile(ctx, uid); err == nil {
 		owner = p.Name
 	}
-	err := s.DB.NamedFishInsert(ctx, &store.NamedFish{
-		FishID:  fishID,
-		Species: f.Species,
-		Name:    clean,
-		Owner:   owner,
-		Place:   place,
-		WeightG: f.WeightG,
-		LengthM: f.LengthM,
-		Grade:   f.Grade,
-		TS:      float64(time.Now().Unix()),
+	now := float64(time.Now().Unix())
+	caughtAt := float64(f.BiteUnix)
+	if caughtAt <= 0 {
+		caughtAt = now
+	}
+	// 首次命名：同事务写 star_resident + 第一条 history（手册 §6.1）。
+	err := s.DB.StarResidentInsert(ctx, &store.StarResident{
+		FishID: fishID, Species: f.Species, Name: clean, Owner: owner, UID: uid,
+		Place: place, WeightG: f.WeightG, LengthM: f.LengthM, Grade: f.Grade,
+		TS: now, CatchTS: caughtAt,
+	}, &store.StarResidentCatch{
+		ID: uid, CaughtAt: caughtAt, WeightG: f.WeightG,
+		LengthM: f.LengthM, Bait: catchBaitItem(f, ""),
 	})
 	if err != nil {
 		return false, fmt.Sprintf("存储失败：%v", err)

@@ -58,7 +58,7 @@ var playerDeleteDirectTables = []string{
 
 // playerDeleteRetainedTables 是 PlayerTables 中不属于单个玩家、删除档案时必须保留的表。
 // cafe_order 是当前批次的咖啡馆订单菜单，按 completion 表由各玩家分别领取。
-var playerDeleteRetainedTables = []string{"cafe_order"}
+var playerDeleteRetainedTables = []string{"cafe_order", "star_resident_catch"}
 
 // playerDeleteIndirectTables 没有 uid 列，按父表 GUID 关联删除。
 // query 里的 ? 数量由 args 指定，调用方统一填目标 uid。
@@ -145,15 +145,17 @@ func (d *DB) DeletePlayerProfile(ctx context.Context, uid int64) (int64, error) 
 		}
 	}
 
-	// 世界纪录只去名，不丢鱼。named_fish 只存角色名不存 uid：
+	// 世界纪录只去名，不丢鱼。star_resident 只存角色名不存 uid：
 	// 同名角色存在时无法判断纪录归属，贸然按名字清空会误伤别人，因此跳过。
+	// star_resident_catch 是公共钓获历史（history.id 存的是玩家 UID），按手册
+	// 列为 retained 表，不随删号清理。
 	if name != "" {
 		var sameName int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM profile WHERE name=? AND uid<>?`, name, uid).Scan(&sameName); err != nil {
 			return 0, err
 		}
 		if sameName == 0 {
-			if err := exec("named_fish", `UPDATE named_fish SET owner='' WHERE owner=?`, name); err != nil {
+			if err := exec("star_resident", `UPDATE star_resident SET owner='' WHERE owner=?`, name); err != nil {
 				return 0, err
 			}
 		}

@@ -332,17 +332,18 @@ func TestCompetitionHandlerLifecycleAndResults(t *testing.T) {
 	}
 }
 
-// insertNamedFishCatchLog 写入一条带指定 catch_guid / uid / source 的
-// 钓获记录，用于验证 24/24 的 history 字段与关联约束。
+// insertNamedFishCatchLog 写入一条明星居民钓获历史（00113 后权威数据源是
+// star_resident_catch，不再是 catch_log 反推）。guid 即明星鱼 FishID；
+// source=admin_record_restore 的后台虚拟纪录不落历史，保持"排除虚拟纪录"语义。
 func insertNamedFishCatchLog(t *testing.T, db *store.DB, uid int64, guid string, ts float64,
 	source, bait string, weightG int64, lengthM float64) {
 	t.Helper()
+	if source == "admin_record_restore" {
+		return
+	}
 	_, err := db.SQL.ExecContext(context.Background(), `
-		INSERT INTO catch_log(ts,loc,spot,fish_key,name_zh,weight_g,length_m,source,
-		                      bait,grade,xp,silver,loc_level,uid,catch_guid)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		ts, "loc16_29", 1, "chan_m", "鲶鱼", weightG, lengthM, source,
-		bait, 4, 100, 200, "level_016_yama", uid, guid)
+		INSERT INTO star_resident_catch(fish_id,uid,caught_ts,weight_g,length_m,bait)
+		VALUES(?,?,?,?,?,?)`, guid, uid, ts, weightG, lengthM, bait)
 	if err != nil {
 		t.Fatal(err)
 	}
