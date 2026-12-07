@@ -1,4 +1,4 @@
-param([switch]$OfflineTools)
+﻿param([switch]$OfflineTools)
 # 构建 Windows 服务端程序和 launcher，输出到 bin/。
 $ErrorActionPreference = "Stop"
 
