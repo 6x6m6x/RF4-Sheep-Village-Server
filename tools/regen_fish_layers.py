@@ -35,15 +35,17 @@ import json
 import math
 import re
 import sqlite3
+import struct
 import sys
 
 # 拟饵 TypeID -> 代表泳层中心。除标注 override 外与
-# internal/gameserver/fish_bite_environment.go loadLureAttributes 的 DiveDepth 一致。
+# internal/gameserver/fish_bite_environment.go lureTypeBaseline 一致。
+# 这些是**族均值**：有每型号额定潜深时会先按它换算（见 bait_depth）。
 TYPE_DEPTH = {
     1: 0.34,  # spinner 旋转饵
     2: 0.48,  # spoon 勺子亮片
     3: 0.56,  # foam 泡沫橡胶鱼
-    4: 0.62,  # crank 曲柄饵
+    4: 0.62,  # crank 曲柄饵（族均值；每型号以 DESIGN_DIVE_M 为准）
     5: 0.10,  # popper 波扒
     6: 0.76,  # pilker 海钓铁板
     7: 0.44,  # jerkbait 抽停饵
@@ -61,6 +63,12 @@ TYPE_DEPTH = {
     19: 0.72,  # jig 铅头钩组
     20: 0.72,  # spinnerbait/vib 复合亮片
 }
+
+# 拟饵定义里的额定下潜米数（item_def.attrs_json.iheafmcepej，float32 位型）。
+# 与 internal/gameserver/fish_bite_environment.go 的 lureDesignDiveAttr 一致。
+DESIGN_DIVE_ATTR = "iheafmcepej"
+# 路亚水层名义满刻度（米），与 lureLayerFullScaleM 一致。
+LAYER_FULL_SCALE_M = 5.0
 
 SURFACE_RE = re.compile(r"popper|topwater|mouse|squirrel|walker|walker|浮水|水面")
 BOTTOM_RE = re.compile(r"jig head|flip jig|pilker|monojig|color beads|jighead")
@@ -88,8 +96,36 @@ def clamp01(v):
     return max(0.0, min(1.0, v))
 
 
-def bait_depth(item_id, name_zh, type_id):
-    """拟饵的代表泳层中心。"""
+def decode_u32_f32(v):
+    """attrs_json 里的 float32 位型还原成浮点；非数字/越界返回 None。"""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    u = int(v)
+    if u < 0 or u > 0xFFFFFFFF:
+        return None
+    try:
+        return struct.unpack("<f", struct.pack("<I", u))[0]
+    except struct.error:
+        return None
+
+
+def design_dive_layer(attrs):
+    """按拟饵定义的额定下潜米数换算水层；无证据返回 None。
+
+    与 Go 侧 lureDesignDiveLayer 同口径：>0 且有限才采信，0/缺失表示空壳
+    定义（静态库里 hm_shad_* 那 54 条），回退族均值而不是当成水面饵。
+    """
+    depth_m = decode_u32_f32((attrs or {}).get(DESIGN_DIVE_ATTR))
+    if depth_m is None or not math.isfinite(depth_m) or depth_m <= 0:
+        return None
+    return clamp01(depth_m / LAYER_FULL_SCALE_M)
+
+
+def bait_depth(item_id, name_zh, type_id, attrs=None):
+    """拟饵的代表泳层中心：每型号额定潜深优先，其次名称特判与族均值。"""
+    layer = design_dive_layer(attrs)
+    if layer is not None:
+        return layer
     lower = (item_id + " " + (name_zh or "")).lower()
     if SURFACE_RE.search(lower):
         return SURFACE_CENTER
@@ -137,8 +173,8 @@ def load_rules_bottom_only(path):
 
 
 def load_lures(static):
-    """item_id -> (type_id, name_zh)，只取 category 17。"""
-    out = {}
+    """item_id -> type_id；并返回 item_id -> attrs（供每型号潜深换算）。"""
+    types, attrs_by_id = {}, {}
     for item_id, cat, raw in static.execute(
         "SELECT item_id, category, COALESCE(attrs_json,'{}') FROM item_def WHERE category=17"
     ):
@@ -147,12 +183,13 @@ def load_lures(static):
         except ValueError:
             attrs = {}
         t = attrs.get("mbemakijdeh")
-        out[item_id] = int(t) if isinstance(t, (int, float)) else 0
+        types[item_id] = int(t) if isinstance(t, (int, float)) else 0
+        attrs_by_id[item_id] = attrs
     names = {}
     for item_id, name in static.execute("SELECT item_id, name_zh FROM item_catalog"):
-        if item_id in out:
+        if item_id in types:
             names[item_id] = name
-    return out, names
+    return types, names, attrs_by_id
 
 
 def load_fish_names(static):
@@ -174,20 +211,21 @@ def load_evidence(db):
     return ev
 
 
-def load_rf4records_layer(db, lures):
+def load_rf4records_layer(db, lures, lures_attrs=None):
     """rf4records_catch 聚合每鱼的拟饵水层证据中心（第二独立证据源）。
 
     返回 fish_key -> (中心, 纪录数)。只统计已映射到拟饵 TypeID 的纪录；
     天然饵水层中性不参与。来源 tools/fetch_rf4records.py（官方周纪录纪录级，
     可溯源），与 companion（累计快照）时间窗独立，互为校验。
     """
+    lures_attrs = lures_attrs or {}
     w = collections.defaultdict(lambda: [0.0, 0])
     for fk, bait_id, n in db.execute(
         "SELECT fish_key, bait_id, count(*) FROM rf4records_catch"
         " WHERE fish_key<>'' AND bait_id<>'' GROUP BY fish_key, bait_id"
     ):
         t = lures.get(bait_id)
-        depth = bait_depth(bait_id, "", t) if t else None
+        depth = bait_depth(bait_id, "", t, lures_attrs.get(bait_id)) if t else None
         if depth is None:
             continue
         w[fk][0] += n * depth
@@ -247,10 +285,10 @@ def main():
     db = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     profiles = json.load(open(args.src, encoding="utf-8"))
     bottom_only, jig_cond = load_rules_bottom_only(args.rules)
-    lures, lure_names = load_lures(static)
+    lures, lure_names, lures_attrs = load_lures(static)
     fish_names = load_fish_names(static)
     evidence = load_evidence(db)
-    rf4_layer = load_rf4records_layer(db, lures)
+    rf4_layer = load_rf4records_layer(db, lures, lures_attrs)
 
     report = ["# 鱼种水层重生成报告（v3 -> v4）", ""]
     unchanged = renamed = contradictions = 0
@@ -280,7 +318,7 @@ def main():
             if t is None:
                 skipped_unknown += 1
                 continue
-            depth = bait_depth(bait_id, lure_names.get(bait_id, ""), t)
+            depth = bait_depth(bait_id, lure_names.get(bait_id, ""), t, lures_attrs.get(bait_id))
             if depth is None:
                 skipped_unknown += 1
                 continue
