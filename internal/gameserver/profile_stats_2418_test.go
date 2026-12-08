@@ -59,6 +59,45 @@ func TestSocialUserProfileCarriesStatsForOtherPlayer(t *testing.T) {
 	if got := f1.Fields[5].U32(); got != 2 {
 		t.Fatalf("f1.f5 应为被查看玩家的咖啡订单数 2，实得 %d", got)
 	}
+	// 生涯计数卡（f2/f3/f6/f7）必须取**被查看玩家**的计数器，不能是会话玩家
+	// 或固定 0。这里给被查看玩家 200 与会话玩家 100 写入不同值，两者互斥。
+	for _, c := range []struct {
+		who int64
+		key string
+		val int64
+	}{
+		{200, "rod_breaks", 3},
+		{200, "reel_breaks", 4},
+		{200, careerCounterCompetitions, 5},
+		{200, careerCounterWins, 6},
+		{100, "rod_breaks", 9},
+		{100, careerCounterCompetitions, 9},
+		{100, careerCounterWins, 9},
+	} {
+		if _, err := env.db.SQL.ExecContext(ctx,
+			`INSERT OR REPLACE INTO player_counters(uid,key,value) VALUES(?,?,?)`,
+			c.who, c.key, c.val); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v = env.invoke(t, 24, 18, proto.Args524(proto.U32(uint32(200))))
+	inner = decodeWrappedBytes(t, v)
+	f1 = inner.Fields[1].Val
+	for _, c := range []struct {
+		idx  int
+		name string
+		want uint32
+	}{
+		{2, "损坏的钓竿", 3},
+		{3, "损坏的渔轮", 4},
+		{6, "已参加赛事", 5},
+		{7, "已赢赛事", 6},
+	} {
+		if got := f1.Fields[c.idx].U32(); got != c.want {
+			t.Fatalf("f1.f%d %s 应为被查看玩家的 %d，实得 %d（不能取会话玩家或固定 0）",
+				c.idx, c.name, c.want, got)
+		}
+	}
 
 	// f2 = 321：鱼统计主体，鱼列表容器必须是 args("129") 而不是 null。
 	f2 := inner.Fields[2].Val

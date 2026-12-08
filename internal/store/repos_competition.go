@@ -870,6 +870,63 @@ func (d *DB) SaveCompetitionResults(ctx context.Context, compID string, rows []C
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := saveCompetitionResultsTx(ctx, tx, compID, rows); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SaveCompetitionResultsOnce 原子地保存一场竞赛结果，并只在首次结算时累加
+// winnerCounterKey 对应的冠军计数器。markerKey 已存在时仍会刷新结果行，但不会
+// 再次累计冠军；结果写入失败时标记与计数一起回滚，后续读取可以安全重试。
+func (d *DB) SaveCompetitionResultsOnce(
+	ctx context.Context,
+	compID string,
+	rows []CompetitionResult,
+	markerKey, winnerCounterKey string,
+) (bool, error) {
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	first := false
+	if markerKey != "" {
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO kv(k,v) VALUES(?,'1') ON CONFLICT(k) DO NOTHING`, markerKey)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		first = n > 0
+	}
+	if err := saveCompetitionResultsTx(ctx, tx, compID, rows); err != nil {
+		return false, err
+	}
+	if first && winnerCounterKey != "" {
+		for _, r := range rows {
+			if r.Rank != 1 {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO player_counters(uid,key,value) VALUES(?,?,1)
+				ON CONFLICT(uid,key) DO UPDATE SET value=value+1`,
+				r.UID, winnerCounterKey); err != nil {
+				return false, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return first, nil
+}
+
+func saveCompetitionResultsTx(ctx context.Context, tx *sql.Tx, compID string, rows []CompetitionResult) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM competition_result WHERE comp_id=?`, compID); err != nil {
 		return err
 	}
@@ -881,7 +938,7 @@ func (d *DB) SaveCompetitionResults(ctx context.Context, compID string, rows []C
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // ConfirmCompetitionMember 把成员标记为"已确认成绩"（competition_member.confirmed=1）。

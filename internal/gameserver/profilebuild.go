@@ -3,6 +3,7 @@ package gameserver
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -142,31 +143,91 @@ type careerStatCounts struct {
 	brokenRods, brokenReels, competitions, wins int64
 }
 
+// 生涯计数用的 player_counters 键。四张卡全部走计数器，不数业务表行：
+// 业务行会被删除（退出竞赛删 competition_member、竞赛清理删 competition_result），
+// 数行得到的是「当前还剩多少」，生涯卡必须单调不减。
+const (
+	careerCounterCompetitions = "competitions_joined"
+	careerCounterWins         = "competitions_won"
+	// careerCounterJoinDonePrefix + uid + ":" + comp_id：玩家已为该场竞赛计过参赛。
+	careerCounterJoinDonePrefix = "competition_join_counted:"
+	// careerCounterResultsDonePrefix + comp_id：该场竞赛的结果已落库并计过冠军。
+	careerCounterResultsDonePrefix = "competition_results_saved:"
+)
+
 // careerStatCards 汇总统计页「损坏的钓竿 / 损坏的渔轮 / 已参加赛事 /
 // 已赢赛事」四张卡。
 //
-// 断竿断轮只读 player_counters 的 rod_breaks / reel_breaks：这两项由真正把
-// 耐久打到 0 的断竿断轮事件累加，item_damage_log 里的 reel_overload 还会记录
-// 摩擦片磨穿（每次钓鱼都可能产生），按日志计数会把磨损当成坏轮。
-// 赛事数取 competition_member，冠军数取 competition_result 里 rank=1 的名次。
-// 任何查询失败都按 0 返回，不能让一张计数卡拖垮整个档案下发。
+// 四项都只读 player_counters，不受业务行生命周期影响：
+//   - 断竿断轮读 rod_breaks / reel_breaks。这两项由真正把耐久打到 0 的事件
+//     累加；item_damage_log 里的 reel_overload 还会记录摩擦片磨穿（每次钓鱼
+//     都可能产生），按日志计数会把磨损当成坏轮。
+//   - 参赛/获胜读 competitions_joined / competitions_won，在 6/7 报名成功与
+//     6/3 首次结算时累加。不能数 competition_member / competition_result：
+//     退出或被踢会删成员行、整场清理会删成绩行，数字会往回掉。
+//
+// 任何一项查不到都按 0 返回，不能让一张计数卡拖垮整个档案下发。
 func (s *Server) careerStatCards(ctx context.Context, uid int64) careerStatCounts {
 	var c careerStatCounts
 	if s == nil || s.DB == nil || s.DB.SQL == nil {
 		return c
 	}
-	count := func(q string) int64 {
-		var n int64
-		if err := s.DB.SQL.QueryRowContext(ctx, q, uid).Scan(&n); err != nil || n < 0 {
-			return 0
-		}
-		return n
-	}
 	c.brokenRods = s.playerCounter(ctx, uid, "rod_breaks")
 	c.brokenReels = s.playerCounter(ctx, uid, "reel_breaks")
-	c.competitions = count(`SELECT COUNT(*) FROM competition_member WHERE uid=?`)
-	c.wins = count(`SELECT COUNT(*) FROM competition_result WHERE uid=? AND rank=1`)
+	c.competitions = s.playerCounter(ctx, uid, careerCounterCompetitions)
+	c.wins = s.playerCounter(ctx, uid, careerCounterWins)
 	return c
+}
+
+// bumpCareerCounter 累加一项生涯计数器。写失败只记日志：计数卡少一分不影响
+// 当前请求的成功语义（报名/结算本身已经完成，不能因为计数写失败而回滚）。
+func (s *Server) bumpCareerCounter(uid int64, key string) {
+	if s == nil || s.DB == nil || s.DB.SQL == nil || uid <= 0 {
+		return
+	}
+	if _, err := s.DB.SQL.ExecContext(s.dbCtx(), `
+		INSERT INTO player_counters(uid, key, value) VALUES(?,?,1)
+		ON CONFLICT(uid,key) DO UPDATE SET value=value+1`, uid, key); err != nil && s.log != nil {
+		s.log.Warn("生涯计数写入失败", "uid", uid, "key", key, "err", err)
+	}
+}
+
+func careerCompetitionJoinMarker(uid int64, compID string) string {
+	return fmt.Sprintf("%s%d:%s", careerCounterJoinDonePrefix, uid, compID)
+}
+
+// bumpCareerCounterOnce 在同一事务中写入一次性标记与计数器。已标记时返回
+// false；标记或计数写失败时全部回滚，不能把只完成一半的状态当成已计数。
+func (s *Server) bumpCareerCounterOnce(ctx context.Context, uid int64, key, markerKey string) (bool, error) {
+	if s == nil || s.DB == nil || s.DB.SQL == nil || uid <= 0 || key == "" || markerKey == "" {
+		return false, nil
+	}
+	tx, err := s.DB.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO kv(k,v) VALUES(?,'1') ON CONFLICT(k) DO NOTHING`, markerKey)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO player_counters(uid,key,value) VALUES(?,?,1)
+		ON CONFLICT(uid,key) DO UPDATE SET value=value+1`, uid, key); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // profileClockBase 返回 307 档案状态块 f13.f0（以及欢乐时光 f1）共用的游戏分钟基准。

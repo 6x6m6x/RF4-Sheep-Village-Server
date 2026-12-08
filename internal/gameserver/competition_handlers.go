@@ -692,7 +692,8 @@ func hCompetitionJoin(ctx *Ctx) ([]byte, bool) {
 	if len(ints) > 0 && ints[len(ints)-1] >= 0 {
 		team = ints[len(ints)-1]
 	}
-	c, _, err := db.JoinCompetition(ctx.Sess.Srv.dbCtx(), compID, ctx.Sess.Userid, team)
+	ctxDB := ctx.Sess.Srv.dbCtx()
+	c, joined, err := db.JoinCompetition(ctxDB, compID, ctx.Sess.Userid, team)
 	if err != nil {
 		if errors.Is(err, store.ErrCompetitionInsufficientFunds) {
 			ctx.Log.Warn("6/7 报名银币不足，未加入竞赛", "comp", compID, "uid", ctx.Sess.Userid)
@@ -717,6 +718,20 @@ func hCompetitionJoin(ctx *Ctx) ([]byte, bool) {
 	// 手册 §6.1：扣报名费后推 2/1 刷新余额。
 	if competitionCondOf(c).EntryFee > 0 {
 		ctx.AfterResponse(func() { ctx.Sess.Push2_1() })
+	}
+	// 生涯计数只在本轮真的新增报名行时累加：JoinCompetition 在「已报名」时
+	// 返回 joined=false（幂等），重连重发不会把参赛次数刷高。
+	// 不能改成「数 competition_member 行数」——退出竞赛、被踢、整场清理都会
+	// DELETE 该行，那样数出来的是「当前在报名中的场次」，生涯计数会往回掉。
+	if joined {
+		marker := careerCompetitionJoinMarker(ctx.Sess.Userid, compID)
+		if first, err := ctx.Sess.Srv.bumpCareerCounterOnce(
+			ctxDB, ctx.Sess.Userid, careerCounterCompetitions, marker,
+		); err != nil {
+			ctx.Log.Warn("6/7 参赛生涯计数失败", "comp", compID, "uid", ctx.Sess.Userid, "err", err)
+		} else if first {
+			ctx.Log.Info("6/7 参赛生涯计数 +1", "comp", compID, "uid", ctx.Sess.Userid)
+		}
 	}
 	return encodeCompetitionValue(ctx, buildCompetitionObject(c))
 }
@@ -1529,8 +1544,17 @@ func saveCompetitionStandings(s *Server, ctx context.Context, c *store.Competiti
 			WeightG: st.BestWeight, Grade: st.BestGrade, UpdatedTS: now,
 		})
 	}
-	if err := s.DB.SaveCompetitionResults(ctx, c.ID, rows); err != nil {
-		s.log.Error("竞赛结果落库失败", "comp", c.ID, "err", err)
+	// PR711：标记、结果行与冠军计数原子提交；结果写失败时标记一起回滚，
+	// 后续 6/3 重试可补齐且冠军只计一次。标记/计数表不可用时降级为只存结果，
+	// 不为了统计卡永久丢成绩。
+	if _, err := s.DB.SaveCompetitionResultsOnce(ctx, c.ID, rows,
+		careerCounterResultsDonePrefix+c.ID, careerCounterWins); err != nil {
+		if s.log != nil {
+			s.log.Warn("竞赛原子结算失败，降级保存结果", "comp", c.ID, "err", err)
+		}
+		if saveErr := s.DB.SaveCompetitionResults(ctx, c.ID, rows); saveErr != nil && s.log != nil {
+			s.log.Error("竞赛结果降级落库失败", "comp", c.ID, "err", saveErr)
+		}
 	}
 }
 
