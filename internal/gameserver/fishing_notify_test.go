@@ -50,7 +50,7 @@ func newTunnelProbe(t *testing.T, srv *Server) (*Session, *tunnel.Conn) {
 		t.Fatal(sr.err)
 	}
 	sess.tunnel = sr.c
-	t.Cleanup(func() { _ = gc.Close(); _ = sr.c.Close() })
+	t.Cleanup(func() { _ = gc.Close(); _ = sr.c.Close(); sess.Close("test_finished") })
 	return sess, gc
 }
 

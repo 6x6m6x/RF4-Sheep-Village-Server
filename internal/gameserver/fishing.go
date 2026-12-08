@@ -362,17 +362,18 @@ type RolledFish struct {
 	HuntStage      int     // 发鱼时的鱼猎阶段；用于结算保底，不随入护时状态变化
 	HuntStageKnown bool
 
-	FishGUID string
-	Species  string
-	Grade    int64
-	WeightG  int64
-	LengthM  float64
-	XP       int64
-	Silver   int64
-	LocLevel string
-	Stamina  float64 // obj27#05 搏鱼体力池；0=按体重和已验证兜底比例计算
-	Force    float64 // obj27#08 拉力；0=按体重和已验证比例计算
-	NamedID    string // 明星居民稳定 GUID（首次命名时那尾鱼的 FishGUID）
+	FishGUID   string
+	Species    string
+	Grade      int64
+	WeightG    int64
+	LengthM    float64
+	XP         int64
+	Silver     int64
+	LocLevel   string
+	LocChannel string  // 咬钩时的聊天区域，随鱼持久化（PR702 位置播报）
+	Stamina    float64 // obj27#05 搏鱼体力池；0=按体重和已验证兜底比例计算
+	Force      float64 // obj27#08 拉力；0=按体重和已验证比例计算
+	NamedID    string  // 明星居民稳定 GUID（首次命名时那尾鱼的 FishGUID）
 	Name       string
 	StarRecatch bool // 本次是二次捕捞：放生走 NoteCatch、入护走 NoteKeep，且禁止改名
 	// DepthCM/OnBoat 是咬钩瞬间的钓深与船只状态，只供资格判定读取；随
@@ -3569,6 +3570,7 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 		f.HappyHour, f.HappyHourKnown = sess.currentHappyHour().Active, true
 		st.Armed = nil
 		f.LocLevel = s.currentLevel(uid)
+		f.LocChannel = sessChannel(sess).Name
 		f.DepthCM = st.effectiveBaitDepthCMLocked(now)
 		// 海钓的扬程由 17/12 设置的钓深表达，LureLayer 模型最大只有 5m。
 		if marineRigType(st.RigType) && st.DepthCM > 0 {
@@ -3706,6 +3708,7 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 	}
 	f.HappyHour, f.HappyHourKnown = sess.currentHappyHour().Active, true
 	f.LocLevel = s.currentLevel(uid)
+	f.LocChannel = sessChannel(sess).Name
 	f.DepthCM = baitDepthCM
 	if marineRigType(rigType) && st.DepthCM > 0 {
 		f.DepthCM = st.DepthCM
@@ -3952,9 +3955,6 @@ func (s *Server) notifyFishLanded(sess *Session, f *RolledFish, newRecord bool) 
 	if sess == nil || f == nil {
 		return
 	}
-	// k25/k26/k03 是带参数的官方模板播报，依赖 401.f4 模板参数，默认启用。
-	// 管理员显式设置 fish_tv_kv=0 时退化为普通系统文本播报，避免客户端
-	// 解析模板缺参导致断连。
 	kind := fishAnnouncementKind(f.Grade)
 	useKV := kind != 0 && s.tunableF("fish_tv_kv", 1) != 0
 
@@ -4165,9 +4165,7 @@ func (s *Server) liveSessionByUID(uid int64) *Session {
 // 进程重启后也不会默认回到 1 图。无效地图统一回退出生图。
 func (s *Server) currentLevel(uid int64) string {
 	if v, ok := s.levelByUID(uid); ok {
-		v = travelLevelKey(v)
-		s.setLevel(uid, v)
-		return v
+		return travelLevelKey(v)
 	}
 	if s.DB != nil {
 		if loc, err := s.DB.GetPlayerLocation(s.dbCtx(), uid); err == nil && loc != nil {

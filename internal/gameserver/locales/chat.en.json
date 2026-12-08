@@ -1,4 +1,5 @@
 {
+  "chat.player.level_up": "reached level %d.",
   "gear_assistant.name": "Gear assistant",
   "gear_assistant.overload.label": "[Gear protection]",
   "gear_assistant.stamina.label": "[Fish stamina reports]",

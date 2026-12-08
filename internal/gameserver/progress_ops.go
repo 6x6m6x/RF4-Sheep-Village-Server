@@ -616,21 +616,24 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 		return nil, false
 	}
 
-	// 结算后推送升级和最新档案；多级连升只推送一次。
-	if hasFish && res != nil && !res.replayed && res.levelsGained > 0 {
-		ctx.Sess.Push2_6(max64(1, res.newLevel-1))
-		// 官方聊天模板播报升级（k00；f2 填等级的 f32 位模式）。
-		ctx.Sess.pushLevelUpChat(res.newLevel)
-	}
-	if hasFish && !res.replayed {
-		ctx.Sess.Push2_1()
-	}
-	// 额外鱼把玩家顶上新的等级时同样推升级包：它们的结算发生在主鱼之后，
-	// 只走主鱼的 801 卡会让这次升级没有弹窗与聊天播报。
-	if hasFish && res != nil && !res.replayed {
-		if lvl := extraSettleMaxLevel(extraResults); lvl > res.newLevel {
-			ctx.Sess.Push2_6(max64(1, lvl-1))
-			ctx.Sess.pushLevelUpChat(lvl)
+	// Announce one final level for the whole catch batch, including extra hooks.
+	if hasFish && res != nil {
+		var level int64
+		fresh, leveledUp := false, false
+		for _, result := range append([]*settleXpResult{res}, extraResults...) {
+			if result == nil || result.replayed {
+				continue
+			}
+			fresh = true
+			leveledUp = leveledUp || result.levelsGained > 0
+			level = max64(level, result.newLevel)
+		}
+		if leveledUp {
+			ctx.Sess.Push2_6(max64(1, level-1))
+			ctx.Sess.pushLevelUpChat(level)
+		}
+		if fresh {
+			ctx.Sess.Push2_1()
 		}
 	}
 	// 上鱼事件交给成就规则判断一次；2/8 弹窗排在 801 应答之后。

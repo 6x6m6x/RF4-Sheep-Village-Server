@@ -300,6 +300,8 @@ func TestFishQueryContactAndMailReplay(t *testing.T) {
 	}
 	first := newMailTestSession(t, s, 1, uid)
 	second := newMailTestSession(t, s, 2, uid+1)
+	first.sess.SetState("channel", map[string]any{"name": "nav1_03"})
+	second.sess.SetState("channel", map[string]any{"name": "nav1_03"})
 	first.sess.Token = "fish-query-test"
 	env := &dlineTestEnv{srv: s, db: db, sess: first.sess}
 	members := env.invoke(t, 24, 4, proto.Args524(proto.U32(0), proto.StrVal("")))

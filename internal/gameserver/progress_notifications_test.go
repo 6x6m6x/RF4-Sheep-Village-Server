@@ -77,30 +77,10 @@ func progressNotificationSession(t *testing.T, srv *Server, sid uint64) (*Sessio
 	return sess, received
 }
 
-// 用保活包确认此前同步推送已全部收到，避免靠等待判断“没有升级通知”。
+// Bound both direct and queued location pushes with a FIFO marker.
 func progressNotificationBatch(t *testing.T, sess *Session, received <-chan *proto.Envelope) []*proto.Envelope {
 	t.Helper()
-	barrier := sess.Push(2, 2, proto.Args524(BuildPose308()))
-	if barrier == 0 {
-		t.Fatal("推送通道未就绪")
-	}
-	var batch []*proto.Envelope
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-	for {
-		select {
-		case envelope, ok := <-received:
-			if !ok {
-				t.Fatal("推送通道提前关闭")
-			}
-			if envelope.CallID == barrier {
-				return batch
-			}
-			batch = append(batch, envelope)
-		case <-timer.C:
-			t.Fatal("未收到推送确认包")
-		}
-	}
+	return locationPushBatch(t, sess, received)
 }
 
 func progressNotificationCount(batch []*proto.Envelope, sub uint8) int {
@@ -196,6 +176,62 @@ func progressCatchSkillGain(t *testing.T, result *proto.Value) float64 {
 	return float64(proto.F32FromBits(u32Of(experience.Field(3).Num)))
 }
 
+func progressLevelChatCount(t *testing.T, sess *Session, batch []*proto.Envelope, level int64) int {
+	t.Helper()
+	want := fmt.Sprintf(sess.Srv.chatText(msgPlayerLevelUp), level)
+	count := 0
+	for _, envelope := range batch {
+		if envelope.Main != 24 || envelope.Sub != 27 {
+			continue
+		}
+		value, _, err := proto.DecodeValue(envelope.Body, 0, sess.Table())
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := value.Items[0].Field(1)
+		if text.StrOr() == want {
+			if u32Of(value.Items[0].Field(2).Num) != uint32(sess.Userid) {
+				t.Fatal("level announcement changed author UID")
+			}
+			count++
+		}
+	}
+	return count
+}
+
+func TestProgressNotificationsReplayPrimaryWithFreshExtra(t *testing.T) {
+	srv, _ := newProgressSrv(t)
+	progressNotificationProfile(t, srv, 5, baseXp(6)-914)
+	sess, received := progressNotificationSession(t, srv, 1710)
+	primary := &RolledFish{FishGUID: newFishGUID(), Species: "perch", Grade: 2, WeightG: 1120, LengthM: .3}
+	extra := &RolledFish{FishGUID: newFishGUID(), Species: "perch", Grade: 2, WeightG: 1120, LengthM: .3}
+	// Simulate resuming a batch after the primary receipt was committed but
+	// before the extra fish was settled. Only the extra crosses level 6.
+	result, _ := srv.settleCatchXPWithQualifications(t.Context(), sess.Userid, primary, 1, nil)
+	if result == nil || result.replayed || result.newLevel != 5 {
+		t.Fatalf("failed to prepare primary receipt: %+v", result)
+	}
+	st := srv.stateFor(sess.Userid)
+	st.mu.Lock()
+	st.Extra = []*RolledFish{extra}
+	st.mu.Unlock()
+	progressNotificationCatch(t, sess, primary)
+	assertProgressNotificationLevel(t, sess, 6, baseXp(6))
+	batch := progressNotificationBatch(t, sess, received)
+	if got := progressLevelChatCount(t, sess, batch, 6); got != 1 {
+		t.Fatalf("fresh extra level announcement count=%d want=1", got)
+	}
+	if progressNotificationCount(batch, 6) != 1 || progressNotificationCount(batch, 1) != 1 {
+		t.Fatal("fresh extra did not refresh level and profile exactly once")
+	}
+	progressNotificationCatch(t, sess, primary)
+	assertProgressNotificationLevel(t, sess, 6, baseXp(6))
+	batch = progressNotificationBatch(t, sess, received)
+	if progressLevelChatCount(t, sess, batch, 6) != 0 || progressNotificationCount(batch, 6) != 0 || progressNotificationCount(batch, 1) != 0 {
+		t.Fatal("replaying the completed batch repeated progress notifications")
+	}
+}
+
 func TestProgressNotificationsRequireRealLevelChange(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -219,6 +255,9 @@ func TestProgressNotificationsRequireRealLevelChange(t *testing.T) {
 			assertProgressCatchProfile(t, result, tc.wantLevel)
 			assertProgressCatchLevelGain(t, result, tc.wantLevel-tc.oldLevel)
 			batch := progressNotificationBatch(t, sess, received)
+			if got := progressLevelChatCount(t, sess, batch, tc.wantLevel); int64(got) != tc.wantUpgrades {
+				t.Fatalf("level chat count=%d want=%d", got, tc.wantUpgrades)
+			}
 			if got := progressNotificationCount(batch, 6); int64(got) != tc.wantUpgrades {
 				t.Fatalf("升级推送次数=%d want=%d", got, tc.wantUpgrades)
 			}
@@ -254,7 +293,11 @@ func TestProgressNotificationsAccumulateAndDoNotReplayLevelUp(t *testing.T) {
 		assertProgressNotificationLevel(t, sess, wantLevel, baseXp(5)+457*i)
 		assertProgressCatchProfile(t, result, wantLevel)
 		assertProgressCatchLevelGain(t, result, int64(wantUpgrades))
-		if got := progressNotificationCount(progressNotificationBatch(t, sess, received), 6); got != wantUpgrades {
+		batch := progressNotificationBatch(t, sess, received)
+		if got := progressLevelChatCount(t, sess, batch, wantLevel); got != wantUpgrades {
+			t.Fatalf("level chat count=%d want=%d", got, wantUpgrades)
+		}
+		if got := progressNotificationCount(batch, 6); got != wantUpgrades {
 			t.Fatalf("第%d条鱼升级推送次数=%d want=%d", i, got, wantUpgrades)
 		}
 	}
@@ -262,7 +305,11 @@ func TestProgressNotificationsAccumulateAndDoNotReplayLevelUp(t *testing.T) {
 	assertProgressNotificationLevel(t, sess, 6, baseXp(5)+1371)
 	assertProgressCatchProfile(t, result, 6)
 	assertProgressCatchLevelGain(t, result, 0)
-	if got := progressNotificationCount(progressNotificationBatch(t, sess, received), 6); got != 0 {
+	batch := progressNotificationBatch(t, sess, received)
+	if got := progressLevelChatCount(t, sess, batch, 6); got != 0 {
+		t.Fatalf("replayed level chat count=%d", got)
+	}
+	if got := progressNotificationCount(batch, 6); got != 0 {
 		t.Fatalf("同鱼重复结算又推送%d次升级", got)
 	}
 
@@ -274,7 +321,11 @@ func TestProgressNotificationsAccumulateAndDoNotReplayLevelUp(t *testing.T) {
 	assertProgressNotificationLevel(t, next, 6, baseXp(5)+1371)
 	assertProgressCatchProfile(t, result, 6)
 	assertProgressCatchLevelGain(t, result, 0)
-	if got := progressNotificationCount(progressNotificationBatch(t, next, nextReceived), 6); got != 0 {
+	batch = progressNotificationBatch(t, next, nextReceived)
+	if got := progressLevelChatCount(t, next, batch, 6); got != 0 {
+		t.Fatalf("restarted replay level chat count=%d", got)
+	}
+	if got := progressNotificationCount(batch, 6); got != 0 {
 		t.Fatalf("重启后同鱼重复结算又推送%d次升级", got)
 	}
 	var transactions int

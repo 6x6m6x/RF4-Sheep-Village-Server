@@ -591,6 +591,7 @@ func hTravel(ctx *Ctx) ([]byte, bool) {
 	}
 	key = travelLevelKey(key)
 	sess := ctx.Sess
+	oldLevel := sess.Srv.currentLevel(sess.Userid)
 	// 凭证地图不再在入口一律拒绝：settleTravel 在同一事务内判断有效
 	// trip/buyout/house 是否免票；无有效凭证时按普通切图费收费，余额不足
 	// 则整体回滚。这样票到期后可以重新付费进入，也不会无扣款绕过切图结算。
@@ -627,7 +628,7 @@ func hTravel(ctx *Ctx) ([]byte, bool) {
 			sess.Push2_1()
 		}
 	}
-	sess.Srv.setLevel(sess.Userid, key)
+	sess.Srv.moveLocationMember(sess.Userid, oldLevel, key)
 	sess.rememberWeather(key, nowUnix)
 	// 兼容旧存档：只对 last_consume_ts=0 的历史已购行补启表；新购票已在
 	// 3/38 购买事务中启表。
@@ -650,6 +651,7 @@ func hEnterMap(ctx *Ctx) ([]byte, bool) {
 	}
 	sess := ctx.Sess
 	uid := sess.Userid
+	oldLevel := srv.currentLevel(uid)
 	requested := ""
 	if ctx.Tree != nil {
 		requested = firstNonEmptyStr(ctx.Tree)
@@ -697,7 +699,7 @@ func hEnterMap(ctx *Ctx) ([]byte, bool) {
 		// 1/13 的 206 响应不含档案；切图事务提交成功后才推送 2/1 刷新余额。
 		sess.Push2_1()
 	}
-	srv.setLevel(uid, level)
+	srv.moveLocationMember(uid, oldLevel, level)
 	sess.rememberWeather(level, nowUnix)
 	// 兼容旧存档：重登时补启 last_consume_ts=0 的历史已购行。
 	if srv.startTripTimers(sess.pushCtx(), uid, level) {

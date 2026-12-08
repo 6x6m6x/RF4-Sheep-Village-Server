@@ -509,7 +509,7 @@ func sessChannel(sess *Session) chatChannel {
 //
 //	args[0] = 401 lfbdbaffeai{f0 消息类型(0=玩家发言 CHAT_KIND_SAY), f1 文本,
 //	          f2 发送者 uid, f3 FILETIME, f4 KV 参数(null)}
-//	args[1] = locationId（频道显示名形态 name[region]，与 402 f0 同源）
+//	args[1] = locationId (empty for compatibility; recipients are scoped server-side)
 //	args[2] = 频道在线人数
 func buildChatEchoPush(loc, msg string, uid uint64, users uint32) *proto.Value {
 	return buildChatEchoPushKind(0, loc, msg, uid, users)
@@ -647,25 +647,24 @@ func (s *Session) pushChatProbeAs(channel, kind int, fromUID uint32, text string
 	}
 }
 
-// pushLevelUpChat 官方升级播报：k00 模板（"player 达到X级别"），
-// f2 填等级的 f32 位模式（探测验证：等级 34 → "达到34级别"）。
+// pushLevelUpChat announces the final attained level to the player's current zone.
+// A normal chat message uses the actor UID for the client's author prefix.
 func (s *Session) pushLevelUpChat(level int64) {
-	if s == nil || s.closed.Load() {
+	if s == nil || s.Srv == nil || s.closed.Load() || level < 2 {
 		return
 	}
-	msgObj := wiregen.MustMakeObj("lfbdbaffeai", map[int]*proto.Value{
-		0: proto.U32(0),
-		1: proto.StrVal(""),
-		2: proto.U32(proto.F32Bits(float32(level))),
-		3: proto.U64(uint64(proto.WindowsFiletimeNow())),
-		4: proto.Null(),
-	})
-	ch := sessChannel(s)
-	users := ch.Users
-	if users < 1 {
-		users = 1
+	// The native SAY renderer adds the author's name from f2.
+	text := fmt.Sprintf(s.Srv.chatText(msgPlayerLevelUp), level)
+	levelKey := s.Srv.currentLevel(s.Userid)
+	channel := sessChannel(s).Name
+	peers := s.Srv.locationPeers(levelKey, channel)
+	if len(peers) == 0 && !s.Closed() {
+		peers = append(peers, s)
 	}
-	s.Push(24, 27, proto.Args524(msgObj, proto.StrVal(ch.Name), proto.U32(uint32(users))))
+	body := buildChatEchoPush("", text, uint64(s.Userid), locationPlayerCount(peers))
+	for _, peer := range peers {
+		peer.queueLocationPush(levelKey, channel, 27, body)
+	}
 }
 
 // pushChatRaw 绕过推送形状守卫的探测通道：参数可能在外层 args 里
@@ -911,7 +910,11 @@ func hSocialCurrent(ctx *Ctx) ([]byte, bool) {
 	srv.mu.Unlock()
 	// 402 的 f3 是**该频道的在线人数**（不是全服在线数）；f4 是频道可见性
 	// （0=Public; 1=Private）。详见 specs/changes/chat-channel-fix/spec.md。
-	users := srv.channelOnlineCount(ch.Name)
+	// PR702：同一玩家多连接只算一人，且未上报区域的会话不计入。
+	users := int64(locationPlayerCount(srv.locationPeers(srv.currentLevel(ctx.Sess.Userid), ch.Name)))
+	if users < 1 {
+		users = 1
+	}
 	body, err := proto.EncodeValue(buildChannelObject(info, users), ctx.Sess.Table())
 	if err != nil {
 		return nil, false
@@ -928,14 +931,27 @@ func hSocialCurrent(ctx *Ctx) ([]byte, bool) {
 // 此前"回 402 会导致客户端以约 16ms 间隔持续重发并断开"的根因是**内容与请求
 // 不匹配**（f1 硬编码"公共频道"、f4 恒 Public、f7 恒 1），而不是"回 402"本身。
 // 现在各字段按请求对齐，内容一致后客户端应能正常收敛。
+// PR702：同时按 location 频道迁移成员（24/28/24/31 delta），让位置聊天随频道切换。
 func hSocialMove(ctx *Ctx) ([]byte, bool) {
 	strs, _ := chatRequestArgs(ctx)
 	name := chatRequestChannelID(strs)
+	// PR702：空白/超长上报无效，不安装位置频道（避免把默认频道当成玩家上报的区域）。
+	// 有字符串参数却解析不出 id = 空白上报；完全没有字符串参数才回退当前频道。
+	if (len(strs) > 0 && name == "") || len(name) > 128 {
+		return hSocialCurrent(ctx)
+	}
+	srv := ctx.Sess.Srv
+	srv.locationMu.Lock()
+	defer srv.locationMu.Unlock()
+	if ctx.Sess.Closed() {
+		return nil, true
+	}
+	known := locationKnown(ctx.Sess)
 	ch := sessChannel(ctx.Sess)
+	level := srv.currentLevel(ctx.Sess.Userid)
 	if name == "" {
 		name = ch.Name
 	}
-	srv := ctx.Sess.Srv
 	srv.mu.Lock()
 	info := srv.chatChannels.get(name)
 	if info == nil {
@@ -950,18 +966,30 @@ func hSocialMove(ctx *Ctx) ([]byte, bool) {
 		info.Display = display
 	}
 	srv.mu.Unlock()
+	// 402.f3 与 24/3 同口径：按 UID 去重的位置频道人数。
+	users := locationPlayerCount(srv.locationPeers(level, name))
+	if users < 1 {
+		users = 1
+	}
 
-	users := srv.channelOnlineCount(name)
 	ctx.Sess.SetState("channel", map[string]any{
 		"name":      info.ID,
 		"display":   info.Display,
 		"region":    info.Region,
-		"users":     users,
+		"users":     int64(users),
 		"private":   info.Kind == chatChannelPrivate,
 		"channelID": info.ChannelID,
 	})
+	// 位置聊天成员迁移：先发旧区域离开，再进新区域。
+	if !known || locationChannelKey(ch.Name) != locationChannelKey(name) {
+		ctx.Log.Debug("location_chat_move", "level", level, "old_channel", ch.Name, "channel", name)
+		if known {
+			srv.notifyLocationMember(ctx.Sess.Userid, level, ch.Name, false)
+		}
+		srv.joinLocationChannel(ctx.Sess, level, name)
+	}
 	srv.sweepEmptyPrivateChannels()
-	body, err := proto.EncodeValue(buildChannelObject(info, users), ctx.Sess.Table())
+	body, err := proto.EncodeValue(buildChannelObject(info, int64(users)), ctx.Sess.Table())
 	if err != nil {
 		return nil, false
 	}
@@ -974,6 +1002,9 @@ func hSocialMove(ctx *Ctx) ([]byte, bool) {
 // 推送由 buildChatEpochPush 构造并经过形状合同校验。空消息不广播；
 // GM 指令不回显原文也不广播。
 func hSocialPublic(ctx *Ctx) ([]byte, bool) {
+	if !ctx.Sess.allowPublicChat(time.Now()) {
+		return nil, true
+	}
 	msg := argFirstStr(ctx.Tree)
 	if msg == "" {
 		return nil, true // 空消息不返回响应也不广播

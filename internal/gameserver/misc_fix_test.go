@@ -559,6 +559,7 @@ func TestMiscHandlerContracts(t *testing.T) {
 	// ---- 24/10 公聊回显：端到端走 24/27 推送 ----
 	t.Run("24_10_chat_echo_push", func(t *testing.T) {
 		srv2, sess2, _ := newMiscProbe(t)
+		sess2.SetState("channel", map[string]any{"name": "nav1_03"})
 		gc := attachTestTunnel(t, srv2, sess2)
 
 		type pushed struct {

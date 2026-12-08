@@ -7,6 +7,7 @@ import (
 
 	"rf4server/internal/config"
 	"rf4server/internal/logging"
+	"rf4server/internal/proto"
 	"rf4server/internal/tunnel"
 )
 
@@ -42,9 +43,11 @@ func cleanupTestTunnel(t *testing.T, psk string) (*tunnel.Conn, *tunnel.Conn) {
 func TestTunnelDisconnectClosesOnlyOwnedSessions(t *testing.T) {
 	srv := NewServer(config.Game{}, logging.Discard(), nil)
 	first, firstPeer := cleanupTestTunnel(t, "isolated-test-tunnel")
-	second, _ := cleanupTestTunnel(t, "isolated-test-tunnel")
+	second, secondPeer := cleanupTestTunnel(t, "isolated-test-tunnel")
 	owned := newSession(srv, 101, "local|one|7357|test", 7357, first)
 	unrelated := newSession(srv, 102, "local|two|7358|test", 7358, second)
+	owned.SetState("channel", map[string]any{"name": "nav1_03"})
+	unrelated.SetState("channel", map[string]any{"name": "nav1_03"})
 	srv.sessions[owned.ID], srv.sessions[unrelated.ID] = owned, unrelated
 	srv.byToken[owned.Token], srv.byToken[unrelated.Token] = owned, unrelated
 	gsSessionsActive.Add(2)
@@ -73,5 +76,38 @@ func TestTunnelDisconnectClosesOnlyOwnedSessions(t *testing.T) {
 	}
 	if srv.byID(owned.ID) != nil {
 		t.Fatal("disconnected session remains registered")
+	}
+	// Start reading only after the failed tunnel has finished cleanup.
+	// A slow surviving gateway must not block removal of failed sessions.
+	departure := make(chan []*proto.Envelope, 1)
+	go func() {
+		var envelopes []*proto.Envelope
+		for i := 0; i < 2; i++ {
+			_, _, payload, err := secondPeer.ReadRecord()
+			if err != nil {
+				departure <- nil
+				return
+			}
+			envelope, _ := proto.ParseEnvelope(payload)
+			envelopes = append(envelopes, envelope)
+		}
+		departure <- envelopes
+	}()
+	select {
+	case envelopes := <-departure:
+		if len(envelopes) != 2 {
+			t.Fatalf("missing departure and cache refresh: %+v", envelopes)
+		}
+		envelope := envelopes[0]
+		if envelope == nil || envelope.Main != 24 || envelope.Sub != 29 {
+			t.Fatalf("missing departure notification: %+v", envelope)
+		}
+		body, _, err := proto.DecodeValue(envelope.Body, 0, srv.Table())
+		if err != nil || len(body.Items) != 2 || body.Items[0].Num != 7357 {
+			t.Fatalf("invalid departure notification: %+v, %v", body, err)
+		}
+		assertLocationRefresh(t, srv, envelopes[1], sessChannel(unrelated).Name)
+	case <-time.After(time.Second):
+		t.Fatal("healthy tunnel did not receive departure")
 	}
 }

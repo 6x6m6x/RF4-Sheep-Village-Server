@@ -370,6 +370,7 @@ func hSocialUserCard(ctx *Ctx) ([]byte, bool) {
 		7: proto.U32(uint32(region)),
 		8: proto.U32(qualTitle), // 绿字称号 (资格分支<<16)|等级，官服实包口径
 	})
+	ctx.Log.Debug("location_chat_user_card", "requested_uid", uid, "found", names != "")
 	outer, err := bytesWrappedObject(inner, ctx.Sess.Table())
 	if err != nil {
 		ctx.Log.Error("24/19 资料卡编码失败", "uid", uid, "err", err)

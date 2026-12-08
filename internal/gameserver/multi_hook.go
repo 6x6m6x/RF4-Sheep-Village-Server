@@ -291,6 +291,7 @@ func (s *Server) rollExtraFishForRig(ctx context.Context, uid int64, gearGUID, l
 		// 同一杆、同一水层：咬口条件沿用主鱼快照，避免多算一次天气/船位。
 		f.HappyHour, f.HappyHourKnown = primary.HappyHour, primary.HappyHourKnown
 		f.LocLevel = primary.LocLevel
+		f.LocChannel = primary.LocChannel
 		f.DepthCM = primary.DepthCM
 		f.OnBoat = primary.OnBoat
 		f.Drift = primary.Drift
@@ -525,6 +526,9 @@ func (s *Server) settleExtraOnReelIn(sess *Session, ctx context.Context, uid int
 				"fish", shortGUID(f.FishGUID), "鱼种", f.Species, "重量_g", f.WeightG)
 			continue
 		}
+		if !res.replayed {
+			s.notifyFishLanded(sess, f, res.isRecord)
+		}
 		settled = append(settled, f)
 		results = append(results, res)
 	}
@@ -683,17 +687,6 @@ func extraDroppedCards(results []*settleXpResult) []string {
 		}
 	}
 	return out
-}
-
-// extraSettleMaxLevel 返回额外鱼结算后的最高等级；没有额外鱼时返回 0。
-func extraSettleMaxLevel(results []*settleXpResult) int64 {
-	var lvl int64
-	for _, r := range results {
-		if r != nil && r.newLevel > lvl {
-			lvl = r.newLevel
-		}
-	}
-	return lvl
 }
 
 // extraGift811Lines 把额外鱼的升级/奖座礼物拼成 801.f4 的礼物行。

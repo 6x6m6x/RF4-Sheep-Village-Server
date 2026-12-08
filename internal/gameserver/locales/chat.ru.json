@@ -1,4 +1,5 @@
 {
+  "chat.player.level_up": "достиг уровня %d.",
   "gear_assistant.name": "Помощник по снастям",
   "gear_assistant.overload.label": "[Защита снастей]",
   "gear_assistant.stamina.label": "[Выносливость рыбы]",

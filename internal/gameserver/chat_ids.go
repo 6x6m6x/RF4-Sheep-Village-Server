@@ -4,6 +4,7 @@ import "rf4server/internal/i18n"
 
 // Message IDs are independent of wording; entity names belong to the shared i18n package.
 const (
+	msgPlayerLevelUp           i18n.MessageID = "chat.player.level_up"
 	msgGearAssistantName       i18n.MessageID = "gear_assistant.name"
 	msgGearOverloadLabel       i18n.MessageID = "gear_assistant.overload.label"
 	msgGearStaminaLabel        i18n.MessageID = "gear_assistant.stamina.label"
