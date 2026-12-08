@@ -221,7 +221,7 @@ func hSocialUserProfile(ctx *Ctx) ([]byte, bool) {
 	// f1 统计快照 f0 用档案钟（累计在线小时×1440，见 profileClockBase），
 	// 与 307.f13.f0 同基准，客户端统计页据此显示「游戏中的天」。
 	// f2 鱼统计失败时给空骨架，客户端统计页不会空引用。
-	fields[1] = buildStats322W(0, 0)
+	fields[1] = buildStats322W(0, 0, 0, 0, 0, 0)
 	fields[2] = emptyStats321()
 	if s := ctx.Sess.Srv; s != nil && s.DB != nil {
 		cctx := ctx.Sess.pushCtx()
@@ -231,7 +231,9 @@ func hSocialUserProfile(ctx *Ctx) ([]byte, bool) {
 		if cafeErr != nil {
 			ctx.Log.Warn("24/18 咖啡厅完成订单数读取失败，按 0 下发", "uid", uid, "err", cafeErr)
 		}
-		if stats322 := buildStats322W(s.profileClockBase(cctx, uid), cafeOrdersCompleted); stats322 != nil {
+		career := s.careerStatCards(cctx, uid)
+		if stats322 := buildStats322W(s.profileClockBase(cctx, uid), cafeOrdersCompleted,
+			career.brokenRods, career.brokenReels, career.competitions, career.wins); stats322 != nil {
 			fields[1] = stats322
 		}
 		// 官服 f2=obj321 鱼类记录：复用 3/2 的 buildStats321，鱼卡片/纪录卡完整。
