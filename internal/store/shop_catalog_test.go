@@ -34,6 +34,21 @@ func findShopPrice(t *testing.T, rows []*ShopPrice, itemID string) *ShopPrice {
 	return nil
 }
 
+func TestIsATMStore(t *testing.T) {
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{"arm_viiveri", true}, {"level_004_atm", true}, {"atm_volhov", true},
+		{"atm_unknown", false}, {"admin_01", false},
+	} {
+		got, err := IsATMStore(tc.id)
+		if err != nil || got != tc.want {
+			t.Errorf("IsATMStore(%q) = %v, %v; want %v", tc.id, got, err, tc.want)
+		}
+	}
+}
+
 func TestEmbeddedShopCatalogMatchesEvidenceAndCoversAllStores(t *testing.T) {
 	sum := sha256.Sum256(embeddedShopKindDefs)
 	const wantHash = "98fb9e2872d23c64559f8e1f6ec0eb2ff999f39cff96d959a0f3e6abac0e2381"

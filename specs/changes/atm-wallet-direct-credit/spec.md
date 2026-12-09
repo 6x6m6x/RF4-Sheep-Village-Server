@@ -19,7 +19,7 @@ ATM 商店出售的钱包此前按普通商品处理：玩家支付金币后获�
 
 ## Implementation Decisions
 
-- 识别条件：`store_id` 以 `atm_` 开头、使用 22/3 金币列、物品定义 category 43，并从 `attrs.pkdlooielib` 读取银币面额。
+- 识别条件：商店目录的类型为 5、使用 22/3 金币列、物品定义 category 43，并从 `attrs.pkdlooielib` 读取银币面额。
 - 成交价只信任 `storePrice` 返回的当前店内货架价；客户端报价不参与结算。
 - 使用 `applyWalletTx` 在同一事务内完成金币扣减、银币增加和交易流水记录，余额不足整体回滚。
 - 不创建钱包物品实例，也不写入购买退货凭据。

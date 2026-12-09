@@ -80,6 +80,16 @@ func embeddedShopKindCatalog() (*shopKindCatalog, error) {
 	return shopCatalogData, shopCatalogErr
 }
 
+// IsATMStore 根据内置目录中的商店类型识别取款机。
+func IsATMStore(storeID string) (bool, error) {
+	catalog, err := embeddedShopKindCatalog()
+	if err != nil {
+		return false, err
+	}
+	def, ok := catalog.Stores[storeID]
+	return ok && def.Kind == 5, nil
+}
+
 // embeddedShopHouseShelf 返回房产商店货架（store_id → 单行房子商品）。
 func embeddedShopHouseShelf() (map[string][]*ShopPrice, error) {
 	shopHousesOnce.Do(func() {

@@ -3,9 +3,9 @@ package gameserver
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"rf4server/internal/proto"
+	"rf4server/internal/store"
 	"rf4server/internal/wiregen"
 )
 
@@ -15,15 +15,23 @@ import (
 // 此前把钱包当普通商品发到背包、还需要再次使用，与官方行为不一致。
 
 const (
-	atmStorePrefix    = "atm_"
 	atmWalletCategory = int64(43)     // 钱包品类
 	atmWalletAmountCS = "pkdlooielib" // 钱包面额（银币分）
 )
 
 // tryBuyWalletAtm 在 hStoreBuy 开头拦截 ATM 钱包购买。
-// 只接管 store_id 以 atm_ 开头、金币支付、且物品是带面额的钱包；其余交回原流程。
+// 只接管目录中的取款机、金币支付、且物品是带面额的钱包；其余交回原流程。
 func (s *Server) tryBuyWalletAtm(ctx *Ctx, storeID, itemID string, goldCol bool) ([]byte, bool) {
-	if !strings.HasPrefix(storeID, atmStorePrefix) || !goldCol {
+	if !goldCol {
+		return nil, false
+	}
+	isATM, err := store.IsATMStore(storeID)
+	if err != nil {
+		ctx.Log.Warn("读取取款机目录失败", "err", err)
+		ctx.ReplyFailure("System.InvalidOperationException", "购买未完成，请刷新商店后重试")
+		return nil, true
+	}
+	if !isATM {
 		return nil, false
 	}
 	def, err := s.DB.GetItemDefByItemID(ctx.Sess.pushCtx(), itemID)

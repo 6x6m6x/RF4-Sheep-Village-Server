@@ -85,3 +85,40 @@ func TestWalletAtmInsufficient(t *testing.T) {
 		t.Fatalf("余额不足时不应写购买流水，实得 %d 行", txns)
 	}
 }
+
+// 取款机的商店 ID 不一定以 atm_ 开头。
+func TestWalletAtmCatalogStoreIDs(t *testing.T) {
+	for _, storeID := range []string{"arm_viiveri", "level_004_atm", "atm_volhov"} {
+		t.Run(storeID, func(t *testing.T) {
+			srv, db := newEconomyTxTestServer(t)
+			const uid = int64(1000004)
+			ctx := context.Background()
+			if _, err := db.EnsureProfile(ctx, uid); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.SQL.Exec(`UPDATE profile SET silver=0,gold=10000 WHERE uid=?`, uid); err != nil {
+				t.Fatal(err)
+			}
+			registerShopHandlers(srv.dispatch)
+			request := economyTestCtx(srv, uid, proto.Args524(proto.StrVal(storeID), proto.StrVal("wallet_100"), proto.U64(99)))
+			request.Main, request.Sub, request.ExpectResponse = 22, 3, true
+			result := srv.dispatch.executeRequest(request, true)
+			if result.nativeFailure || result.failed || !result.hasResponse {
+				t.Fatalf("购买失败: %+v", result)
+			}
+			var silver, gold, items, txns int64
+			if err := db.SQL.QueryRow(`SELECT silver,gold FROM profile WHERE uid=?`, uid).Scan(&silver, &gold); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SQL.QueryRow(`SELECT count(*) FROM item WHERE uid=? AND item_id='wallet_100'`, uid).Scan(&items); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SQL.QueryRow(`SELECT count(*) FROM txn WHERE uid=? AND silver_delta=10000 AND gold_delta=-99`, uid).Scan(&txns); err != nil {
+				t.Fatal(err)
+			}
+			if silver != 10000 || gold != 9901 || items != 0 || txns != 1 {
+				t.Fatalf("交易结果不符 silver=%d gold=%d items=%d txns=%d", silver, gold, items, txns)
+			}
+		})
+	}
+}
