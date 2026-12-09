@@ -24,6 +24,11 @@ const reelFrictionZeroMigrationKey = "migration:reel_friction_zero:v1"
 // 钩（:r 命名空间）与幻影空槽（:e 命名空间）元素，恢复真实占用状态。
 const lureHookSlotsMigrationKey = "migration:lure_hook_slots:v5"
 
+// lureRetrieveSinkF1 是收线下沉力的当前标定值。
+// 真机实测：0 不下沉、579.5 过快、1.0 接近官服手感。
+// 活动钩下标已迁到 lure_state 从表（迁移 00104），f1 只承载这个物理语义。
+const lureRetrieveSinkF1 = 1.0
+
 // repairLureHookSlots 清理拟饵钩槽数组的历史实验残留。
 //
 // v3~v7 期间卸钩曾回填「恢复版出厂钩」（lureRestoredHookKey）或「幻影
@@ -95,9 +100,16 @@ func (s *Server) repairLureHookSlots(ctx context.Context) (int, error) {
 		list.Items = stripped
 		fields[idx] = proto.Field{Op: "VAL", Val: list}
 		// 活动钩下标按剥离映射随迁（PR#339 评审 P2）：垫底钩被剥掉时，
-		// 仍存在的活动钩不得被机械切回第一颗。
-		applyLureActiveOrdinal(row.WireClass, fields,
-			lureActiveOrdinalAfterStrip(lureActiveOrdinal(fields, len(items)), keptOld))
+		// 仍存在的活动钩不得被机械切回第一颗。下标存 lure_state 从表，
+		// 不写进拟饵 wire f1。
+		active, err := s.lureActiveOrdinal(ctx, row, len(items))
+		if err != nil {
+			return fixed, fmt.Errorf("读取拟饵活动钩下标: %w", err)
+		}
+		active = lureActiveOrdinalAfterStrip(active, keptOld)
+		if err := s.setLureActiveOrdinal(ctx, row, active); err != nil {
+			return fixed, fmt.Errorf("写入拟饵活动钩下标: %w", err)
+		}
 		bumpCreatedTicks(fields, row.WireClass)
 		fj, jerr := FieldsToJSON(fields)
 		if jerr != nil {
@@ -217,6 +229,9 @@ func (s *Server) RepairItemPhysics(ctx context.Context) error {
 	} else if fixed > 0 {
 		s.log.Info("拟饵钩槽迁移完成", "lures_fixed", fixed)
 	}
+	// 拟饵 f1 归位与活动钩下标回填由启动迁移 00104 统一处理：
+	// 建 lure_state 从表、从旧 f1 回填下标、f1 改写为物理值 1.0f，
+	// 并挂 item 删除/换主 trigger。这里不重复做，避免二次覆盖。
 
 	// 梦鱼优惠券存量补偿：数量塌陷的券行按发放审计 + 制作流水补回余量。
 	// 放在常规扫描之前——常规扫描只对齐字段结构，不会把 qty=1 抬回真实余量。

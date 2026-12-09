@@ -46,7 +46,7 @@ func clearPlayerDeletionTombstone(ctx context.Context, tx *sql.Tx, uid int64) er
 // playerDeleteDirectTables 是按 uid 列直接清理的玩家表。顺序有依赖：
 // 物品、钓组、钓箱相关的间接表必须先删，profile 最后删。
 var playerDeleteDirectTables = []string{
-	"item", "container_slot", "owned_items", "rig", "rod_pod_setting",
+	"item", "lure_state", "container_slot", "owned_items", "rig", "rod_pod_setting",
 	"txn", "mail", "skill", "skill_node", "player_counters", "player_achievements",
 	"player_qualifications", "device", "catch_log", "catch_seen", "place_access",
 	"fishing_state", "item_damage_log", "membership_order", "reel_performance",

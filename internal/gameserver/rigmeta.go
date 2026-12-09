@@ -255,7 +255,10 @@ func (s *Server) lureActiveHookGUID(ctx context.Context, lureGUID string) string
 	if len(items) == 0 {
 		return ""
 	}
-	if g := lureHookItemGUID(items, lureActiveOrdinal(fields, len(items))); g != "" {
+	active, err := s.lureActiveOrdinal(ctx, row, len(items))
+	if err != nil {
+		s.log.Warn("读取拟饵活动钩下标失败", "lure", shortGUID(lureGUID), "err", err)
+	} else if g := lureHookItemGUID(items, active); g != "" {
 		return g
 	}
 	for i := range items {

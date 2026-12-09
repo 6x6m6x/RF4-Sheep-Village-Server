@@ -7,13 +7,15 @@
 ## 使用与部署
 
 - [部署指南](deploy.md)：构建、配置、初始化、启动、客户端接入与安全约束。
+- [打包与 OFCL 嵌入](release.md)：区分玩家完整包与源码开发包，说明 Release/Preview 自动拉取 OFCL、完整 zip 布局和发布 secret。
 - [Docker Compose 部署](../docker/README.md)：多服务容器、本地与局域网接入、存档和更新。
 - [Docker 单容器部署](../DOCKER.md)：单镜像构建、必需配置与数据卷。
 - [客户端兼容性检查清单](client-checklist.md)：登录、会话、玩家状态、钓鱼、物品与经济等回归项。
 - [管理控制台](admin-console.md)：launcher 内嵌 Control Deck 的功能与 API。
+- [静态数据隔离](static_runtime_isolation.md)：可写玩家库与只读静态目录的运行时隔离模型。
+
 - [奖赏奖杯与卡牌发放使用手册](reward-trophies.md)：后台按中文名/ID 搜索并发放奖杯、
   卡牌副本规则、幂等与审计说明。
-- [静态数据隔离](static_runtime_isolation.md)：可写玩家库与只读静态目录的运行时隔离模型。
 
 ## 架构与实现
 
@@ -22,6 +24,11 @@
 - [钓鱼机制](gameplay.md)：鱼群分布、吃饵偏好、天气鱼口、饵料消耗和实现边界。
 - [游戏内查鱼：坐标](fish-query-coordinates.md)：查鱼回复里坐标口径与地图落点换算。
 - [游戏内查鱼：水域](fish-query-water.md)：查鱼回复里水域/深度口径与工具用法。
+
+- [注册与玩家账号实现说明](registration-and-accounts.md)：账号数据模型、管理员后台建号、
+  账号 UID 偏移、密码 SHA1 约束、普通玩家账号禁止登录后台的边界，以及禁用邀请码与自助注册的取舍。
+
+- [Chat localization](chat-localization.md): language selection, localized notifications and gear assistant commands.
 
 ## 机制专题
 
@@ -42,7 +49,7 @@
 
 - [商店目录](shop_catalog.md)：货架解析顺序、覆盖规则与支持范围。
 - [个人中心](portal.md)：角色资料、余额、会员购买与身份边界。
-- [咖啡厅订单](cafe_orders.md)：订单生成、交单事务与迁移兼容说明。
+- [咖啡厅订单](cafe_orders.md)：订单生成、后台悬赏覆盖、交单事务与迁移兼容说明。
 
 ## 开发与协议
 
@@ -66,6 +73,8 @@
 - [搏鱼物理 2/4：动作拉力与线物理](analysis-fish-fight-physics-pull-line-2026-11-07.md)。
 - [搏鱼物理 3/4：鱼的耐力（stamina）机制](analysis-fish-fight-physics-fish-stamina-2026-11-07.md)。
 - [搏鱼物理 4/4：玩家耐力/体力条（308.f0）](analysis-fish-fight-physics-player-energy-2026-11-07.md)。
+- [客户端搏鱼与装备计算证据（2026-12-05）](analysis-client-fight-equipment-evidence-2026-12-05.md)：
+  客户端 4.0.25034 的泄力曲线、装备版本刷新与断件选择证据补充，关联 #402。
 - [PR#285 合并后发鱼分布分析（2026-11-08）](analysis-pr285-fish-hunt-distribution-2026-11-08.md)：
   钩型嘬饵/四阶段大鱼狩猎/蓝冠天命。
 - [PR#304/#305 合并后发鱼逻辑分析（2026-11-09）](analysis-pr304-pr305-fish-hunt-spawn-2026-11-09.md)：
@@ -91,6 +100,16 @@
 - [路亚脱钩率归因收敛：咬饵≠咬钩（2026-11-16）](路亚脱钩率分析-2026-11-16.md)：
   客户端两阶段模型（f0=1 叼住吐出 / f0=2 真脱钩）；结论已正式化为
   specs/changes/lure-f0-1-silent-spit-out/spec.md。
+- [14/7 路亚深度字段实证分析与口径修正（2026-12-07）](analysis-lure-depth-from-14-7-2026-12-07.md)：
+  三份回环抓包确认 f1/f10 语义，区分相对水层与绝对饵深；结论落到
+  specs/changes/lure-depth-from-14-7/spec.md。
+- [浮水型鱼形硬饵收线不下沉分析（2026-12-08）](analysis-floating-lure-retrieve-sink-2026-12-08.md)：
+  一次性逆向/实测快照，解释 wire f1 作为下沉系数的消费链；结论落到
+  specs/changes/lure-retrieve-sink-f1/spec.md。
+
+## 数据与字段
+
+- [装备字段路径清单与社区用法（2026-12-05）](analysis-equipment-fields-2026-12-05/README.md)：按物品类别整理字段路径、社区读法和待核项；不导入数据，不改服务端代码。
 
 ## 工程约定
 
@@ -101,9 +120,10 @@
 - [管理界面功能对齐与工作区布局](../specs/changes/admin-ui-parity-and-layout/spec.md)：默认后台、启动器和玩家门户的功能恢复与布局验收草案。
 - [档案与技能树统一显示可用技能点](../specs/changes/issue-401-skill-points/spec.md)：Issue #401 的修复范围与验证状态。
 - [商店扣款前校验物品可下发性](../specs/changes/store-goods-wire-preflight/spec.md)：吸引成分购买可见性与异常商品拒购边界。
+- [嘬饵率与钩型几何解耦](../specs/changes/hook-nibble-decoupled-from-geometry/spec.md)：小钩不再按超载几何被判嘬饵，嘬饵率改为独立可调。
 - [领域文档约定](agents/domain.md)：文档地图、证据等级、对账表。
 - [ADR 0001](adr/0001-engineering-constraints.md)：为什么采用按风险分级的约束体系。
 
-长期能力契约在 `specs/capabilities/`，一域一份（13 份）：协议契约、结算与终态、鱼口饵料与派鱼、
+长期能力契约在 `specs/capabilities/`，共 13 个域、16 份文件：协议契约、结算与终态、鱼口饵料与派鱼（拆为索引页 + 3 个子页）、
 装备载荷与断损、钓组装配、管理端与热更参数、经济与发放、玩家状态条、成就、游戏内查鱼、
 启动与进程装配、存储与幂等、工程质量。一次改动的规格在 `specs/changes/`。

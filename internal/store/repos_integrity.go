@@ -17,7 +17,7 @@ var StaticTables = []string{
 // PlayerTables 是随玩家操作变化的可写表。place_access 必须在这里登记，
 // 否则玩家库拆分/备份会漏掉地图买断状态。
 var PlayerTables = []string{
-	"profile", "item", "container_slot", "owned_items", "rig", "rig_component",
+	"profile", "item", "lure_state", "container_slot", "owned_items", "rig", "rig_component",
 	"rod_pod_setting", "rod_pod_alarm", "rod_setting", "txn", "mail", "keepnet_items",
 	"skill", "skill_node", "player_counters", "player_achievements", "player_qualifications", "device",
 	"catch_log", "catch_seen", "competition", "competition_member", "competition_result", "competition_budget", "star_resident", "star_resident_catch", "place_access",

@@ -441,6 +441,9 @@ func (s *Server) ItemToTree(ctx context.Context, it *store.Item) (*proto.Value, 
 		if err := s.projectLureHookSlots(ctx, it, obj); err != nil {
 			return nil, err
 		}
+		// 拟饵 f1（nkogmkobfng）现在只承载物理下沉系数：旧的活动钩下标
+		// 已迁到独立 KV，启动迁移负责把存量 f1 归位到 lureRetrieveSinkF1。
+		// 这里是纯投影路径，不再改写 wire，也不落库。
 	}
 	ensureFeedMixQty(it, obj.Fields)
 	return obj, nil
@@ -503,6 +506,11 @@ func (s *Server) materializeInto(ctx context.Context, class string, def *store.I
 				}
 			}
 		}
+		// f1（nkogmkobfng）是客户端 LureSimple 直接消费的收线下沉系数。
+		// 老实现把它当钩下标落下 0，导致同客户端连模拟器不沉。活动钩下标
+		// 已迁到 lure_state，这里按物理语义写入标定值，保证新建拟饵落库的
+		// f1 与客户端消费口径一致（00104 迁移同样修正存量行）。
+		setWireFloat(obj.Fields, class, fieldIdxByCS(class, "nkogmkobfng"), lureRetrieveSinkF1)
 	}
 }
 

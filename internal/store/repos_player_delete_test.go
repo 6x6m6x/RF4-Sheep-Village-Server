@@ -72,6 +72,8 @@ func TestDeletePlayerProfileClearsPlayerTables(t *testing.T) {
 	}{
 		{`INSERT INTO item(guid,uid,item_id,container) VALUES(?,?,?,'backpack')`, []any{aliceItem, uid, "rod_1"}},
 		{`INSERT INTO item(guid,uid,item_id,container) VALUES(?,?,?,'backpack')`, []any{bobItem, peer, "rod_1"}},
+		{`INSERT INTO lure_state(guid,uid,active_ordinal) VALUES(?,?,?)`, []any{"lure-alice", uid, 0}},
+		{`INSERT INTO lure_state(guid,uid,active_ordinal) VALUES(?,?,?)`, []any{"lure-bob", peer, 0}},
 		{`INSERT INTO container_slot(uid,container,slot,guid) VALUES(?,0,0,?)`, []any{uid, aliceItem}},
 		{`INSERT INTO container_slot(uid,container,slot,guid) VALUES(?,0,0,?)`, []any{peer, bobItem}},
 		{`INSERT INTO owned_items(guid,uid,item_id,price,ts) VALUES(?,?,?,?,?)`, []any{"owned-alice", uid, "rod_1", 100, 1.0}},

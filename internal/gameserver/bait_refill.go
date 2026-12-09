@@ -84,7 +84,11 @@ func rememberBaitRefillTx(ctx context.Context, tx *sql.Tx, rod, bait *store.Item
 				continue
 			}
 			items := lf[0].Val.Items
-			hook := lureHookItemGUID(items, lureActiveOrdinal(lf, len(items)))
+			active, err := readLureActiveOrdinalFrom(ctx, tx, lure.GUID, len(items))
+			if err != nil {
+				return err
+			}
+			hook := lureHookItemGUID(items, active)
 			if hook == "" {
 				for i := range items {
 					if hook = lureHookItemGUID(items, i); hook != "" {
