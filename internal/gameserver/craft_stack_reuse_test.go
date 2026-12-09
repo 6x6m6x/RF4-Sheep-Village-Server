@@ -59,14 +59,15 @@ func TestCraftedStackSingleSlotReusable(t *testing.T) {
 				t.Fatalf("卸载后挂载子实例仍存在: %+v", row)
 			}
 
-			// 连续使用：每次从同一堆拆 1 个消耗，背包始终只有一堆。
+			// 来源堆口径：每次挂载拆 1（60→59），cast 再扣来源堆 1（59→58），
+			// 连续三次序列 58/57/56；挂载实例保留，不下一次重新拆堆。
 			for use := 0; use < 3; use++ {
 				mounted = mount()
 				if _, err := s.consumeBaitEvent(ctx, uid, rod,
 					fmt.Sprintf("cast-%s-%d", itemID, use), []string{mounted}, true); err != nil {
 					t.Fatal(err)
 				}
-				want := int64(59 - use)
+				want := int64(58 - use)
 				if rows, qty := backpackStacks(itemID); rows != 1 || qty != want {
 					t.Fatalf("第 %d 次使用后背包 rows=%d qty=%d，期望 1/%d", use+1, rows, qty, want)
 				}

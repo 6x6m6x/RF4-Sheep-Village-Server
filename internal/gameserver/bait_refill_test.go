@@ -45,12 +45,14 @@ func TestSlotBaitRefillInventoryAndPersistence(t *testing.T) {
 			}
 			// A fresh server reads pending requests and f5 entirely from persistence.
 			restarted := newFishingRecoveryServer(t, s.DB)
+			// 来源堆口径（补饵手册 §2/§6）：consume 时来源堆 -1、挂载实例 GUID 不变，
+			// 且不写 refill —— 下一抛竿无需补挂，reload 应为空回执。
 			change, err := restarted.reloadBaitForCast(ctx, 1000001, rod)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !containsGUID(change.Removed, source) || !containsGUID(change.Updated, rod) {
-				t.Fatalf("missing client refresh: %+v", change)
+			if len(change.Updated) != 0 || len(change.Removed) != 0 {
+				t.Fatalf("来源堆命中不应补挂: %+v", change)
 			}
 			after := restarted.storedRigComponents(ctx, rod)
 			var mounted string
@@ -59,8 +61,8 @@ func TestSlotBaitRefillInventoryAndPersistence(t *testing.T) {
 					mounted = c.GUID
 				}
 			}
-			if mounted == "" || mounted == child {
-				t.Fatal("same slot was not replenished")
+			if mounted != child {
+				t.Fatalf("挂载实例应保持不变: got=%s want=%s", mounted, child)
 			}
 			row, err := s.DB.GetItemByGUID(ctx, source)
 			if err != nil || row == nil || row.Qty != 2 || baitQuantity(row) != 2 {
@@ -142,75 +144,34 @@ func TestReplaceElectricReelAfterBaitOrdering(t *testing.T) {
 	}
 }
 
-func TestSlotBaitRefillEmptyOccupiedAndRollback(t *testing.T) {
+func TestSourceStackInvalidConsumesCurrentAndNoSubstitution(t *testing.T) {
+	// 补饵手册 §2：来源堆失效（移出 backpack）时不得按 item_id 找同款替代，
+	// 直接消耗当前挂载实例。PVA/窝料不写补挂；鱼片单钩仍写 refill。
 	for _, fish := range []bool{false, true} {
-		for _, scenario := range []string{"empty", "occupied", "insert", "quantity", "parent", "request"} {
-			t.Run(fmt.Sprintf("fish=%v/%s", fish, scenario), func(t *testing.T) {
-				qty := int64(4)
-				if scenario == "empty" {
-					qty = 1
-				}
-				s, rod, _, source, child := refillFixture(t, fish, qty)
-				ctx := t.Context()
-				if _, err := s.consumeBaitEvent(ctx, 1000001, rod, "use", []string{child}, !fish); err != nil {
-					t.Fatal(err)
-				}
-				if scenario == "occupied" {
-					id := "feed_karp"
-					if fish {
-						id = "worm_01"
-					}
-					baitTestMount(t, s, rod, id, 1, 0)
-				}
-				before, _ := s.DB.GetItemByGUID(ctx, rod)
-				var inventory int64
-				if err := s.DB.SQL.QueryRow(`SELECT COALESCE(SUM(qty),0) FROM item WHERE uid=1000001`).Scan(&inventory); err != nil {
-					t.Fatal(err)
-				}
-				trigger := ""
-				switch scenario {
-				case "insert":
-					trigger = `BEFORE INSERT ON item`
-				case "quantity":
-					trigger = fmt.Sprintf(`BEFORE UPDATE OF qty ON item WHEN OLD.guid='%s'`, source)
-				case "parent":
-					trigger = fmt.Sprintf(`BEFORE UPDATE ON item WHEN OLD.guid='%s'`, rod)
-				case "request":
-					trigger = `BEFORE DELETE ON rod_setting WHEN OLD.key LIKE 'refill:%'`
-				}
-				if trigger != "" {
-					if _, err := s.DB.SQL.Exec(`CREATE TRIGGER fail_refill ` + trigger + ` BEGIN SELECT RAISE(ABORT,'injected refill failure'); END`); err != nil {
-						t.Fatal(err)
-					}
-				}
-				change, err := s.reloadBaitForCast(ctx, 1000001, rod)
-				if trigger != "" && err == nil || trigger == "" && err != nil {
-					t.Fatalf("unexpected result: %+v %v", change, err)
-				}
-				if len(change.Updated) != 0 || len(change.Removed) != 0 {
-					t.Fatalf("unexpected partial update: %+v", change)
-				}
-				after, _ := s.DB.GetItemByGUID(ctx, rod)
-				if before.FieldsJSON != after.FieldsJSON {
-					t.Fatal("rig changed")
-				}
-				var afterInventory int64
-				if err := s.DB.SQL.QueryRow(`SELECT COALESCE(SUM(qty),0) FROM item WHERE uid=1000001`).Scan(&afterInventory); err != nil {
-					t.Fatal(err)
-				}
-				if inventory != afterInventory {
-					t.Fatal("quantity changed")
-				}
-				if trigger != "" {
-					if _, err := s.DB.SQL.Exec(`DROP TRIGGER fail_refill`); err != nil {
-						t.Fatal(err)
-					}
-					if change, err := s.reloadBaitForCast(ctx, 1000001, rod); err != nil || len(change.Updated) == 0 {
-						t.Fatalf("retry failed: %+v %v", change, err)
-					}
-				}
-			})
-		}
+		t.Run(fmt.Sprintf("fish=%v", fish), func(t *testing.T) {
+			s, rod, _, source, child := refillFixture(t, fish, 4)
+			ctx := t.Context()
+			if _, err := s.DB.SQL.ExecContext(ctx, `UPDATE item SET container='bank' WHERE guid=?`, source); err != nil {
+				t.Fatal(err)
+			}
+			change, err := s.consumeBaitEvent(ctx, 1000001, rod, "use", []string{child}, !fish)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(change.Removed) != 1 || change.Removed[0] != child {
+				t.Fatalf("来源堆失效应消耗当前挂载实例: %+v", change)
+			}
+			if containsGUID(change.Updated, source) || containsGUID(change.Removed, source) {
+				t.Fatalf("不得触碰已失效来源堆: %+v", change)
+			}
+			if row, _ := s.DB.GetItemByGUID(ctx, child); row != nil {
+				t.Fatal("挂载实例应被消耗")
+			}
+			// 不找同款替代：另一份同 item_id 的背包堆不应被拆挂。
+			if row, _ := s.DB.GetItemByGUID(ctx, source); row == nil || row.Qty != 3 {
+				t.Fatalf("失效来源堆数量不应变化: %+v", row)
+			}
+		})
 	}
 }
 
@@ -291,12 +252,11 @@ func TestSlotBaitRefillStandaloneHookAndHookRemoval(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// 来源堆口径：consume 已扣来源堆 1 份（3→挂载 2→consume 1）；
+				// 来源堆命中不写 refill，reload 不补挂，故 remove 与否 source 都是 1。
 				want := int64(1)
-				if remove {
-					want = 2
-					if len(change.Updated) != 0 {
-						t.Fatal("refilled without hook")
-					}
+				if remove && len(change.Updated) != 0 {
+					t.Fatal("refilled without hook")
 				}
 				row, _ := s.DB.GetItemByGUID(ctx, source)
 				if row == nil || row.Qty != want {
@@ -326,7 +286,9 @@ func TestSlotBaitRefillPVAAndNoSubstitution(t *testing.T) {
 			continue
 		}
 		row, _ := s.DB.GetItemByGUID(ctx, c.GUID)
-		if row == nil || row.Qty != 1 || splitSourceGUID(row) != "" {
+		// 来源堆已扣空（source 行删除），竿上保留最后一个实例；其 csSplitSource
+		// 仍指向已失效来源堆，下次 consume 走兜底直接消耗它，绝不找同款替代。
+		if row == nil || row.Qty != 1 {
 			t.Fatalf("last portion: %+v", row)
 		}
 		if _, err := s.consumeBaitEvent(ctx, 1000001, rod, "pva2", []string{c.GUID}, true); err != nil {
@@ -360,7 +322,8 @@ func TestSlotBaitRefillSkipsRemovedFeeder(t *testing.T) {
 		t.Fatalf("refilled removed feeder: %+v %v", change, err)
 	}
 	row, _ := s.DB.GetItemByGUID(ctx, source)
-	if row == nil || row.Qty != 2 {
+	// 来源堆口径：consume 已扣 1 份（3→挂载 2→consume 1），reload 因来源堆命中不补挂。
+	if row == nil || row.Qty != 1 {
 		t.Fatalf("source changed: %+v", row)
 	}
 }

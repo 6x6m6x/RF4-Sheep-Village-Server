@@ -30,6 +30,48 @@ type groundbaitUse struct {
 	GUID string `json:"guid,omitempty"`
 }
 
+// baitSourceConsume 是「来源堆扣减」的回执（补饵机制手册 §2）。
+// 计件饵挂到钓组时是带 csSplitSource 的子实例；消耗时优先扣背包里那份原始来源堆，
+// 保留竿上挂载实例的 GUID——客户端不会因为「新增/替换挂载物」重新挑一堆挂上。
+type baitSourceConsume struct {
+	consumed   bool
+	sourceGUID string
+	remaining  int64
+}
+
+// consumeBaitFromSourceStackTx 从挂载子实例溯源到背包原始堆并扣 1 份。
+// 五项校验（UID/NumericID/container/rig_guid/数量）任一失败即视为来源堆失效，
+// 调用方走「消耗当前挂载实例」兜底；绝不按 item_id 另找同款堆（配方串味风险）。
+func (s *Server) consumeBaitFromSourceStackTx(ctx context.Context, tx *sql.Tx, uid int64, row *store.Item) (baitSourceConsume, error) {
+	var out baitSourceConsume
+	if row == nil {
+		return out, nil
+	}
+	sourceGUID := splitSourceGUID(row)
+	if sourceGUID == "" || sourceGUID == row.GUID {
+		return out, nil
+	}
+	source, err := getOwnedItemTx(ctx, tx, uid, sourceGUID)
+	if err == sql.ErrNoRows {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	if source.UID != uid || source.NumericID != row.NumericID ||
+		source.Container != "backpack" || source.RigGUID != "" ||
+		baitQuantity(source) <= 0 {
+		return out, nil
+	}
+	if _, err := consumeItemQtyTx(ctx, tx, source, 1); err != nil {
+		return out, err
+	}
+	out.consumed = true
+	out.sourceGUID = source.GUID
+	out.remaining = baitQuantity(source)
+	return out, nil
+}
+
 type baitedHookSet struct {
 	ordinal   int64
 	hookGUID  string
@@ -684,7 +726,33 @@ func (s *Server) consumeBaitEvent(ctx context.Context, uid int64, rod, event str
 			out.Updated = append(out.Updated, guid)
 			continue
 		}
-		// 只消耗已挂载的一份，下一次抛竿前再补饵。
+		// 来源堆优先扣减（补饵机制手册 §2/§3）：PVA(30)/窝料(46)在抛竿入水时、
+		// 鱼片在咬口时，优先扣背包里的原始来源堆，竿上挂载实例 GUID 不变，
+		// 客户端就不会按自己的列表重新挑一堆挂上（"续上别的棒子/窝料"）。
+		sourceStack := (cast && (def.Category == catPVAStick || def.Category == catGroundbaitMix)) ||
+			(!cast && def.ItemID == "fish_pieces")
+		if sourceStack {
+			src, e := s.consumeBaitFromSourceStackTx(ctx, tx, uid, row)
+			if e != nil {
+				return out, e
+			}
+			if src.consumed {
+				// 来源堆命中也必须写账本，否则 attraction 与 PVAReady(成就210) 失效。
+				if cast && (def.Category == catPVAStick || def.Category == catGroundbaitMix) {
+					out.Groundbait = append(out.Groundbait, groundbaitUse{ItemID: def.ItemID, Units: 1,
+						Category: def.Category, GUID: row.GUID})
+				}
+				// 扣空进 Removed（客户端删空堆），未扣空进 Updated（刷新数量）。
+				// 来源堆命中时不写 rebait/refill：钩上实例还在，无需补挂。
+				if src.remaining > 0 {
+					out.Updated = append(out.Updated, src.sourceGUID)
+				} else {
+					out.Removed = append(out.Removed, src.sourceGUID)
+				}
+				continue
+			}
+		}
+		// 兜底：来源堆失效或非来源堆饵，消耗当前挂载实例。
 		if _, err := consumeItemQtyTx(ctx, tx, row, 1); err != nil {
 			return out, err
 		}
@@ -694,12 +762,16 @@ func (s *Server) consumeBaitEvent(ctx context.Context, uid int64, rod, event str
 			out.Groundbait = append(out.Groundbait, groundbaitUse{ItemID: def.ItemID, Units: 1,
 				Category: def.Category, GUID: row.GUID})
 		}
+		// consumeItemQtyTx 在整份耗尽时删行并置 row.Qty=0（fields_json 不回写），
+		// 因此这里的剩余判定必须读 row.Qty，不能读 baitQuantity（后者读旧 fields）。
 		if row.Qty > 0 {
 			out.Updated = append(out.Updated, guid)
 			continue
 		}
 		_, rigType, _ := rigIdentity(protoFieldAt(fields, parent.WireClass, csRigObject))
-		refill := cast || def.ItemID == "fish_pieces" && hookPositionsIn(rigType, originalSlots) <= 1
+		// PVA/窝料用尽不自动补棒/补窝（玩家手动重装）；鱼片单钩保留旧 rebait，
+		// 下一抛竿前 reloadBaitForCast 找可用鱼片补挂。
+		refill := def.ItemID == "fish_pieces" && hookPositionsIn(rigType, originalSlots) <= 1
 		if refill {
 			if err := rememberBaitRefillTx(ctx, tx, parent, row, originalSlots); err != nil {
 				return out, err

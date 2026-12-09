@@ -62,15 +62,19 @@ func TestGroundbaitAndPvaConsumeOnWaterEntryOnly(t *testing.T) {
 				t.Fatal("未入水时不得消耗窝料/PVA")
 			}
 
-			// 首次入水位出现：消耗钓组上这 1 个。
+			// 首次入水位出现：扣背包来源堆 1 份（59→58），竿上挂载实例保留，
+			// 客户端不会因「新增/替换挂载物」重新挑一堆挂上（补饵手册 §2/§4）。
 			tick(0x400)
-			if row, _ := db.GetItemByGUID(ctx, mounted); row != nil {
-				t.Fatalf("入水后挂载实例应被消耗，仍存在 %+v", row)
+			if row, err := db.GetItemByGUID(ctx, mounted); err != nil || row == nil {
+				t.Fatalf("入水后挂载实例应保留，err=%v", err)
 			}
-			// 同一杆持续在水中不会重复扣。
+			if row, err := db.GetItemByGUID(ctx, stack.GUID); err != nil || row == nil || row.Qty != 58 {
+				t.Fatalf("入水应扣来源堆 1 份（59→58），实得 %+v err=%v", row, err)
+			}
+			// 同一杆持续在水中不会重复扣来源堆。
 			tick(0x400)
-			if row, err := db.GetItemByGUID(ctx, stack.GUID); err != nil || row == nil || row.Qty != 59 {
-				t.Fatalf("同一杆只应消耗 1 个，来源堆实得 %+v err=%v", row, err)
+			if row, err := db.GetItemByGUID(ctx, stack.GUID); err != nil || row == nil || row.Qty != 58 {
+				t.Fatalf("同一杆只应扣 1 份，来源堆实得 %+v err=%v", row, err)
 			}
 		})
 	}
