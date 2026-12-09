@@ -145,3 +145,25 @@ func TestBuildFrameRoundTrip(t *testing.T) {
 		t.Fatalf("round trip 字段不符: %+v", f)
 	}
 }
+
+// BuildCloseFrame 必须生成 5 字节 [01 00 00 00 02]（body_len=1, frame_type=2），
+// 与 4.0.25034 客户端 Hermes CLOSE 帧一致且能被 ParseFrame 完整回环解析。
+func TestBuildCloseFrameRoundTrip(t *testing.T) {
+	raw := BuildCloseFrame()
+	want := []byte{0x01, 0x00, 0x00, 0x00, 0x02}
+	if len(raw) != len(want) {
+		t.Fatalf("BuildCloseFrame 长度=%d，期望 %d", len(raw), len(want))
+	}
+	for i := range want {
+		if raw[i] != want[i] {
+			t.Fatalf("BuildCloseFrame[%d]=%#x，期望 %#x（全帧 %x）", i, raw[i], want[i], raw)
+		}
+	}
+	f, err := ParseFrame(raw)
+	if err != nil || f == nil {
+		t.Fatalf("ParseFrame(BuildCloseFrame): frame=%v err=%v", f, err)
+	}
+	if f.BodyLen != 1 || f.FrameType != 2 || len(f.Payload) != 0 {
+		t.Fatalf("CLOSE 帧字段不符: %+v", f)
+	}
+}

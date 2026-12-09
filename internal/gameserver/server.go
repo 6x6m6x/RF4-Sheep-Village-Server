@@ -57,6 +57,9 @@ type Server struct {
 	// chatChannels 聊天频道表：主频道与 24/6 创建的个人频道。
 	chatChannels *chatChannelRegistry
 
+	revokedMu     sync.Mutex
+	revokedTokens map[string]revokedGatewayToken
+
 	callMu  sync.Mutex
 	callSeq map[string]uint64 // token -> 已分配的最大推送 call_id
 
@@ -292,6 +295,14 @@ func (s *Server) openSession(c *tunnel.Conn, sid uint64, payload []byte) {
 	if userid <= 0 {
 		userid = useridFromToken(op.Token)
 	}
+	if reason, revoked := s.revokedGatewayTokenReason(op.Token); revoked {
+		if err := c.WriteRecord(tunnel.TypeClose, sid, []byte(reason)); err != nil {
+			s.log.Warn("拒绝迟到会话失败", "sid", sid, "reason", reason, "err", err)
+		} else {
+			s.log.Info("拒绝迟到会话：凭据已吊销", "sid", sid, "uid", userid, "reason", reason)
+		}
+		return
+	}
 	sess := newSession(s, sid, op.Token, userid, c)
 
 	// 同 token 重连时替换原会话。原会话不能在持有 s.mu 时关闭，
@@ -318,7 +329,11 @@ func (s *Server) openSession(c *tunnel.Conn, sid uint64, payload []byte) {
 	}
 
 	sess.log.Info("会话开启", "reconnect", op.Reconnect, "client_ip", op.ClientIP)
-	go s.CheckBanned(sess)
+	// 同步校验封禁：必须在发 0/1 引导包和启保活之前拦截，否则客户端收到 0/1 后
+	// 会停留在「载入个人资料」且无法被主服本地 Close 踢出。
+	if s.CheckBanned(sess) {
+		return
+	}
 
 	// 仅新连接发送 boot 0/1；重连沿用既有流程。
 	// 世界时钟保活必须对新连接和重连都启动：否则重连会话在约 10 秒

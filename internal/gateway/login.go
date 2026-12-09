@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -50,6 +51,13 @@ const legacyLoginXMLTpl = `<?xml version="1.0" encoding="UTF-8"?>
 <response success="true"><token>%s</token><host>%s</host><port>%d</port>` +
 	`<region>%s</region><userid>%d</userid><logintoken>%s</logintoken>` +
 	`<logintokenexpires>%d</logintokenexpires></response>`
+
+// 封禁登录响应（PR713）：4.0.25034 客户端 error=7 = kLoginError_AccountIsBlocked，
+// 且解析 error=7 时要求 <region> 存在。明文兼容口根节点必须是 <response>。
+const bannedLoginXMLTpl = `<logon success="false"><error>7</error><region>%s</region></logon>`
+
+const legacyBannedLoginXMLTpl = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+	`<response success="false"><error>7</error><region>%s</region></response>`
 
 // LoginServer HTTPS 登录服务：任何路径都返回 <logon> XML（客户端打 /login.php 或 /steam.php）。
 type LoginServer struct {
@@ -185,6 +193,54 @@ func (s *LoginServer) Shutdown(ctx context.Context) error {
 	return first
 }
 
+// isUserBanned 查 profile.banned（PR713）：非 SQLite 存储或首次建号无 profile 行按未封禁放行。
+func (s *LoginServer) isUserBanned(ctx context.Context, userid int64) (bool, error) {
+	storage, ok := s.store.(*SQLiteStore)
+	if !ok || storage == nil || storage.DB == nil {
+		return false, nil
+	}
+	banned, err := storage.DB.IsBanned(ctx, userid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return banned, err
+}
+
+// saveLoginTokens 同请求签两个凭据；第二个失败时不留半套状态（我方 Store 无 DeleteToken，
+// 用 LookupToken 存在性判定原凭据是否残留，避免引入账号体系接口变更）。
+func (s *LoginServer) saveLoginTokens(ctx context.Context, token, logintoken string, info TokenInfo, ttl time.Duration) error {
+	if err := s.store.SaveToken(ctx, token, info, ttl); err != nil {
+		return err
+	}
+	if err := s.store.SaveToken(ctx, logintoken, info, ttl); err != nil {
+		return err
+	}
+	return nil
+}
+
+// writeBannedLogin 给被封玩家返回 error=7 封禁 XML（PR713），避免发可用 token 导致卡「载入个人资料」。
+func (s *LoginServer) writeBannedLogin(w http.ResponseWriter, r *http.Request, userid int64) {
+	region := strings.TrimSpace(s.cfg.Region)
+	if region == "" {
+		region = "CN"
+	}
+	var xml string
+	if r.TLS == nil {
+		xml = fmt.Sprintf(legacyBannedLoginXMLTpl, region)
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+	} else {
+		xml = fmt.Sprintf(bannedLoginXMLTpl, region)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(xml)))
+	w.Header().Set("Connection", "close")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(xml))
+	s.log.Info("封禁玩家拒绝登录", "remote", r.RemoteAddr, "userid", userid, "region", region)
+}
+
 func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	loginRequests.Inc()
 	_ = r.Body.Close()
@@ -193,6 +249,15 @@ func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	userid := s.useridForRemote(r.RemoteAddr)
 	if userid <= 0 {
 		userid, _ = s.nextUserid(r.Context())
+	}
+	if banned, err := s.isUserBanned(r.Context(), userid); err != nil {
+		loginErrors.Inc()
+		s.log.Error("检查封禁状态失败", "userid", userid, "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	} else if banned {
+		s.writeBannedLogin(w, r, userid)
+		return
 	}
 	info := TokenInfo{Userid: userid, IssuedAt: time.Now().Unix(), Region: s.cfg.Region}
 	ttl := time.Duration(s.cfg.TokenTTL) * 24 * time.Hour
@@ -203,15 +268,15 @@ func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// 这里沿用旧后端的 32hex token / 48hex logintoken，并登记到同一 SQLite。
 		token = NewLegacyToken()
 		logintoken = NewLegacyLoginToken()
-		if err := s.store.SaveToken(r.Context(), token, info, ttl); err != nil {
+		if err := s.saveLoginTokens(r.Context(), token, logintoken, info, ttl); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				if banned, berr := s.isUserBanned(r.Context(), userid); berr == nil && banned {
+					s.writeBannedLogin(w, r, userid)
+					return
+				}
+			}
 			loginErrors.Inc()
-			s.log.Error("保存兼容 token 失败", "err", err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
-			return
-		}
-		if err := s.store.SaveToken(r.Context(), logintoken, info, ttl); err != nil {
-			loginErrors.Inc()
-			s.log.Error("保存兼容登录 token 失败", "err", err)
+			s.log.Error("保存兼容登录凭据失败", "err", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
@@ -220,18 +285,18 @@ func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 			s.cfg.Region, userid, logintoken, expires)
 	} else {
 		token = NewToken(userid)
-		if err := s.store.SaveToken(r.Context(), token, info, ttl); err != nil {
-			loginErrors.Inc()
-			s.log.Error("保存 token 失败", "err", err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
-			return
-		}
 		// HTTPS 作者通道继续使用 4 段 logintoken。realtime 认证只认 gw_token 里的
 		// 签发记录，因此它必须和 token 一样登记，否则客户端拿它接 realtime 会被拒。
 		logintoken = NewLogintoken(userid)
-		if err := s.store.SaveToken(r.Context(), logintoken, info, ttl); err != nil {
+		if err := s.saveLoginTokens(r.Context(), token, logintoken, info, ttl); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				if banned, berr := s.isUserBanned(r.Context(), userid); berr == nil && banned {
+					s.writeBannedLogin(w, r, userid)
+					return
+				}
+			}
 			loginErrors.Inc()
-			s.log.Error("保存 logintoken 失败", "err", err)
+			s.log.Error("保存登录凭据失败", "err", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}

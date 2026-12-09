@@ -223,8 +223,11 @@ type clientSession struct {
 	// aborted 表示会话是异常收尾（goroutine panic）：此时密码流可能只推进
 	// 了一半，落库会让客户端重连承接一份错位的流，收尾不写快照。
 	aborted atomic.Bool
-	srv     *RealtimeServer
-	log     *slog.Logger
+	// terminal 表示本次断开属于强制踢出/封禁：写者退出时发送 5 字节 Hermes
+	// CLOSE 帧并删除 handoff，不保存重连承接状态。
+	terminal atomic.Bool
+	srv      *RealtimeServer
+	log      *slog.Logger
 
 	rc4Mu          sync.Mutex   // 保护 Export（读/写协程之外的周期性快照）
 	framesSent     atomic.Int64 // 已发 S→C 数据帧数（防污染守卫）
@@ -290,6 +293,15 @@ func (s *RealtimeServer) handleConn(nc net.Conn) {
 	if !found {
 		rtAuthFailures.Inc()
 		log.Warn("token 未登记，拒绝", "token_len", len(token), "reconnect", reconnect)
+		if reconnect {
+			// 重连握手携带已吊销/封禁凭据时回 36 字节拒绝问候，使 4.0.25034 客户端
+			// 立即结束自动重连循环并退回登录页，而不持续重试到超时。
+			_ = nc.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			_, _ = nc.Write([]byte(proto.RejectGreetingUUID))
+			if cw, ok := nc.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+			}
+		}
 		return
 	}
 	log = log.With("userid", info.Userid)
@@ -443,6 +455,9 @@ func (s *RealtimeServer) handleConn(nc net.Conn) {
 		}
 	}
 
+	// 必须在启动写者之前设置读超时，防止写者处理强制踢出时设置的短超时被此处覆盖。
+	_ = nc.SetReadDeadline(time.Now().Add(120 * time.Second))
+
 	go func() {
 		defer s.writers.Done()
 		defer func() {
@@ -454,24 +469,25 @@ func (s *RealtimeServer) handleConn(nc net.Conn) {
 	}()
 
 	// ---- 读循环 ----
-	_ = nc.SetReadDeadline(time.Now().Add(120 * time.Second))
 	readBuf := buf // hermes 阶段可能残留后续帧
 	for {
-		frames, consumed, err := proto.TakeCompleteFrames(readBuf)
-		if err != nil {
-			log.Warn("帧解析失败，断开", "err", err)
-			break
-		}
-		readBuf = readBuf[consumed:]
-		done := false
-		for _, f := range frames {
-			if sess.handleFrame(f) {
-				done = true
+		if !sess.terminal.Load() {
+			frames, consumed, err := proto.TakeCompleteFrames(readBuf)
+			if err != nil {
+				log.Warn("帧解析失败，断开", "err", err)
 				break
 			}
-		}
-		if done {
-			break
+			readBuf = readBuf[consumed:]
+			done := false
+			for _, f := range frames {
+				if sess.handleFrame(f) {
+					done = true
+					break
+				}
+			}
+			if done {
+				break
+			}
 		}
 		chunk := make([]byte, 65536)
 		n, err := nc.Read(chunk)
@@ -479,12 +495,17 @@ func (s *RealtimeServer) handleConn(nc net.Conn) {
 			log.Info("客户端断开", "err", err)
 			break
 		}
+		if sess.terminal.Load() {
+			continue
+		}
 		readBuf = append(readBuf, chunk[:n]...)
 		if len(readBuf) > 64<<20 {
 			log.Warn("读缓冲超限，断开")
 			break
 		}
-		_ = nc.SetReadDeadline(time.Now().Add(120 * time.Second))
+		if !sess.terminal.Load() {
+			_ = nc.SetReadDeadline(time.Now().Add(120 * time.Second))
+		}
 	}
 
 	// 收尾：关 done 让写者停下并保存 handoff，再等它归零。outCh 始终不
@@ -600,6 +621,10 @@ drain:
 		}
 	}
 
+	if s.terminal.Load() {
+		s.sendTerminalClose()
+		return
+	}
 	// 收尾：保存重连接管状态（RC4 双向流 + 下一 wire_id）
 	s.saveHandoff(nextWireID)
 }
@@ -667,8 +692,8 @@ func (s *clientSession) saveHandoff(nextWireID uint64) {
 	if s.rc4In == nil || s.rc4Out == nil {
 		return
 	}
-	if s.aborted.Load() {
-		// 异常收尾：密码流可能只推进了一半，落库会让客户端重连承接错位的流。
+	if s.aborted.Load() || s.terminal.Load() {
+		// 异常收尾或强制踢出：不保存重连承接状态。
 		return
 	}
 	// 所有权校验必须和导出、落库在同一临界区里，直到写进数据库才放开：
@@ -685,6 +710,7 @@ func (s *clientSession) saveHandoff(nextWireID uint64) {
 	}
 	s.rc4Mu.Lock()
 	h := Handoff{
+		Userid:     s.userid,
 		RC4In:      s.rc4In.Export(),
 		RC4Out:     s.rc4Out.Export(),
 		NextWireID: nextWireID,
@@ -728,11 +754,73 @@ func (s *clientSession) enqueue(msg outbound) bool {
 	}
 }
 
-// Close 主动断开（主服 CLOSE 指令）。
+// isTerminalCloseReason 判定该断开原因是否属于强制踢出或封禁。
+// 命中时网关先向客户端发送 5 字节 Hermes CLOSE 帧并删除 handoff，
+// 让 4.0.25034 客户端永久停止自动重连并退回登录页；其余原因（隧道断、网关重启、
+// 同 token 接管）保留 handoff 以便无感重连。
+func isTerminalCloseReason(reason string) bool {
+	switch reason {
+	case "admin_kick", "banned":
+		return true
+	default:
+		return false
+	}
+}
+
+// Close 主动断开（主服 CLOSE 指令或网关停机）。
 func (s *clientSession) Close(reason string) {
+	if isTerminalCloseReason(reason) {
+		s.forceClose(reason)
+		return
+	}
 	if s.closed.CompareAndSwap(false, true) {
 		s.log.Info("主服要求断开", "reason", reason)
 		_ = s.conn.Close()
+	}
+}
+
+// forceClose 强制踢出客户端：标记终态并唤醒写者发送 5 字节 Hermes CLOSE 帧、
+// 清理 handoff 后半关闭写端，使客户端永久停止重连并退回登录页。
+func (s *clientSession) forceClose(reason string) {
+	s.terminal.Store(true)
+	if s.closed.CompareAndSwap(false, true) {
+		s.log.Info("主服要求强制踢出", "reason", reason)
+		_ = s.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	}
+	s.closeOnce.Do(func() { close(s.done) })
+	select {
+	case <-s.writerDone:
+		_ = s.conn.Close()
+	default:
+	}
+}
+
+// sendTerminalClose 由写者协程独占执行：清理该 token 的 handoff、写出 5 字节
+// Hermes CLOSE 帧并半关闭写端，避免立即 Close 触发 TCP RST 冲掉尚未被客户端读取的帧。
+func (s *clientSession) sendTerminalClose() {
+	s.deleteOwnedHandoff()
+	_ = s.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if _, err := s.conn.Write(proto.BuildCloseFrame()); err != nil {
+		s.log.Debug("写 Hermes CLOSE 帧失败", "err", err)
+		_ = s.conn.Close()
+		return
+	}
+	if cw, ok := s.conn.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+	_ = s.conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+}
+
+func (s *clientSession) deleteOwnedHandoff() {
+	unlock := s.srv.lockTokenSlot(s.token)
+	defer unlock()
+	if !s.srv.ownsToken(s.token, s.id) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.srv.store.DeleteHandoff(ctx, s.token); err != nil {
+		s.log.Debug("清理被踢会话 handoff 失败", "err", err)
 	}
 }
 

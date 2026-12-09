@@ -2,7 +2,9 @@ package gameserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -873,31 +875,34 @@ func registerMailHandlers(d *Dispatch) {
 
 // AdminCommand 表示管理后台投递的指令。
 type AdminCommand struct {
-	Op           string              `json:"op"`
-	UID          int64               `json:"uid,omitempty"`
-	Admin        string              `json:"admin,omitempty"`   // delete_profile：受理该请求的管理员，用于完成态审计
-	Attempt      int                 `json:"attempt,omitempty"` // delete_profile：执行失败后的重试次数
-	ItemID       string              `json:"item_id,omitempty"`
-	Qty          int64               `json:"qty,omitempty"`
-	Text         string              `json:"text,omitempty"`
-	Items        []store.MailItem    `json:"items,omitempty"`
-	GUIDs        []string            `json:"guids,omitempty"`
-	Keepnet      *store.KeepnetEntry `json:"keepnet,omitempty"`
-	KeepnetGUIDs []string            `json:"keepnet_guids,omitempty"`
-	MailIDs      []string            `json:"mail_ids,omitempty"`    // delete_mail：要删除的邮件 id（十进制字符串或 GUID）
-	Species      string              `json:"species,omitempty"`     // arm_fish：鱼种（空=默认池随机）
-	WeightG      int64               `json:"weight_g,omitempty"`    // arm_fish：克重（空=默认池范围内）
-	Grade        int64               `json:"grade,omitempty"`       // 兼容旧指令；实际档位按结算尺和重量计算。
-	Channel      int64               `json:"channel,omitempty"`     // fish_tv_test：聊天推送通道 24..31
-	Kind         int64               `json:"kind,omitempty"`        // fish_tv_test：401.f0 消息类型；负值为参数位探测
-	KVShape      int64               `json:"kv_shape,omitempty"`    // fish_tv_test：401.f4 模板 KV 形状或外层参数探测编号
-	AchID        int64               `json:"ach_id,omitempty"`      // achievement_push_test：成就 id
-	NotifyType   int64               `json:"notify_type,omitempty"` // achievement_push_test：2/9 的 306.f0 取值
-	ItemIDs      []string            `json:"item_ids,omitempty"`    // grant_reward_trophies：要发放的奖杯 item_id 列表
-	Branch       int64               `json:"branch,omitempty"`      // set_qual_title：展示称号的资格分支ID（0=自动）
+	Op                 string              `json:"op"`
+	UID                int64               `json:"uid,omitempty"`
+	Reason             string              `json:"reason,omitempty"` // kick：断开原因（默认 admin_kick，封禁时为 banned）
+	RevokedTokenHashes []string            `json:"revoked_token_hashes,omitempty"`
+	Admin              string              `json:"admin,omitempty"`   // delete_profile：受理该请求的管理员，用于完成态审计
+	Attempt            int                 `json:"attempt,omitempty"` // delete_profile：执行失败后的重试次数
+	ItemID             string              `json:"item_id,omitempty"`
+	Qty                int64               `json:"qty,omitempty"`
+	Text               string              `json:"text,omitempty"`
+	Loc                string              `json:"loc,omitempty"` // rebuild_fish_active_zones：要重掷的水域
+	Items              []store.MailItem    `json:"items,omitempty"`
+	GUIDs              []string            `json:"guids,omitempty"`
+	Keepnet            *store.KeepnetEntry `json:"keepnet,omitempty"`
+	KeepnetGUIDs       []string            `json:"keepnet_guids,omitempty"`
+	MailIDs            []string            `json:"mail_ids,omitempty"`    // delete_mail：要删除的邮件 id（十进制字符串或 GUID）
+	Species            string              `json:"species,omitempty"`     // arm_fish：鱼种（空=默认池随机）
+	WeightG            int64               `json:"weight_g,omitempty"`    // arm_fish：克重（空=默认池范围内）
+	Grade              int64               `json:"grade,omitempty"`       // 兼容旧指令；实际档位按结算尺和重量计算。
+	Channel            int64               `json:"channel,omitempty"`     // fish_tv_test：聊天推送通道 24..31
+	Kind               int64               `json:"kind,omitempty"`        // fish_tv_test：401.f0 消息类型；负值为参数位探测
+	KVShape            int64               `json:"kv_shape,omitempty"`    // fish_tv_test：401.f4 模板 KV 形状或外层参数探测编号
+	AchID              int64               `json:"ach_id,omitempty"`      // achievement_push_test：成就 id
+	NotifyType         int64               `json:"notify_type,omitempty"` // achievement_push_test：2/9 的 306.f0 取值
+	ItemIDs            []string            `json:"item_ids,omitempty"`    // grant_reward_trophies：要发放的奖杯 item_id 列表
+	Branch             int64               `json:"branch,omitempty"`      // set_qual_title：展示称号的资格分支ID（0=自动）
 }
 
-// StartAdminSubscriber 轮询共享 SQLite 队列，每 2 秒处理一批管理指令。
+// StartAdminSubscriber 轮询共享 SQLite 队列，每 500ms 处理一批管理指令。
 func (s *Server) StartAdminSubscriber(db *store.DB, stop <-chan struct{}) {
 	if db == nil {
 		return
@@ -916,7 +921,7 @@ func (s *Server) StartAdminSubscriber(db *store.DB, stop <-chan struct{}) {
 	}
 	go func() {
 		ctx := context.Background()
-		ticker := time.NewTicker(2 * time.Second)
+		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
@@ -946,9 +951,14 @@ func (s *Server) execAdminCmd(cmd *AdminCommand) {
 	defer cancel()
 	switch cmd.Op {
 	case "kick":
+		reason := strings.TrimSpace(cmd.Reason)
+		if reason == "" {
+			reason = "admin_kick"
+		}
+		s.rememberRevokedGatewayTokens(cmd.RevokedTokenHashes, reason)
 		for _, sess := range s.sessionsForUID(cmd.UID) {
-			sess.Close("admin_kick")
-			s.log.Info("管理指令：踢下线", "uid", cmd.UID)
+			sess.disconnect(reason)
+			s.log.Info("管理指令：踢下线", "uid", cmd.UID, "reason", reason)
 		}
 	case "reset_happy_hour":
 		sessions := s.sessionsForUID(cmd.UID)
@@ -1330,6 +1340,57 @@ func (s *Server) execAdminCmd(cmd *AdminCommand) {
 	}
 }
 
+const revokedGatewayTokenTTL = 2 * time.Minute
+
+type revokedGatewayToken struct {
+	expires time.Time
+	reason  string
+}
+
+func (s *Server) rememberRevokedGatewayTokens(hashes []string, reason string) {
+	if len(hashes) == 0 {
+		return
+	}
+	now := time.Now()
+	expires := now.Add(revokedGatewayTokenTTL)
+	s.revokedMu.Lock()
+	defer s.revokedMu.Unlock()
+	if s.revokedTokens == nil {
+		s.revokedTokens = map[string]revokedGatewayToken{}
+	}
+	for token, entry := range s.revokedTokens {
+		if !entry.expires.After(now) {
+			delete(s.revokedTokens, token)
+		}
+	}
+	for _, hash := range hashes {
+		if strings.TrimSpace(hash) != "" {
+			s.revokedTokens[hash] = revokedGatewayToken{expires: expires, reason: reason}
+		}
+	}
+}
+
+func (s *Server) revokedGatewayTokenReason(token string) (string, bool) {
+	if token == "" {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(token))
+	hash := hex.EncodeToString(sum[:])
+	now := time.Now()
+	s.revokedMu.Lock()
+	defer s.revokedMu.Unlock()
+	for revoked, entry := range s.revokedTokens {
+		if !entry.expires.After(now) {
+			delete(s.revokedTokens, revoked)
+			continue
+		}
+		if hash == revoked {
+			return entry.reason, true
+		}
+	}
+	return "", false
+}
+
 func (s *Server) pushItemUpdate(uid int64, row *store.Item) {
 	if row == nil {
 		return
@@ -1356,16 +1417,18 @@ func (s *Server) sessionsForUID(uid int64) []*Session {
 	return out
 }
 
-// CheckBanned 会话开启时校验封禁（踢掉封禁玩家）。
-func (s *Server) CheckBanned(sess *Session) {
+// CheckBanned 会话开启时同步校验封禁；已封禁时立即通知网关强制断开并返回 true。
+func (s *Server) CheckBanned(sess *Session) bool {
 	if s.DB == nil {
-		return
+		return false
 	}
 	banned, err := s.DB.IsBanned(s.dbCtx(), sess.Userid)
 	if err == nil && banned {
 		sess.log.Info("封禁玩家拒绝接入")
-		sess.Close("banned")
+		sess.disconnect("banned")
+		return true
 	}
+	return false
 }
 
 var _ = slog.Default

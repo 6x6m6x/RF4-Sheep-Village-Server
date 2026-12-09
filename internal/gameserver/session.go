@@ -245,6 +245,9 @@ func (s *Server) nextCallID(token string) uint64 {
 // startKeepalive 启动 2/2 世界时钟保活循环，首包在 0.5 秒后发送。
 // 客户端根据 2/2 推算世界日号，长时间无下行会断开连接。
 func (s *Session) startKeepalive() {
+	if s.Closed() {
+		return
+	}
 	s.updateDrinkBonuses(time.Now())
 	s.advanceGroundbaitClock()
 	// 状态条在线钟：登录/重连时冻结离线跨度（饱食度停扣、精力停恢复），
@@ -262,6 +265,12 @@ func (s *Session) startKeepalive() {
 			case <-timer.C:
 				if s.closed.Load() {
 					return
+				}
+				if s.Srv != nil && s.Srv.DB != nil {
+					if banned, err := s.Srv.DB.IsBanned(s.Srv.dbCtx(), s.Userid); err == nil && banned {
+						s.disconnect("banned")
+						return
+					}
 				}
 				s.updateHappyHour(time.Now(), false)
 				pushKeepalive(s)
@@ -327,29 +336,48 @@ func (s *Session) flushPlaytime(now time.Time) {
 	s.playFlushedAt = next
 }
 
-// Close 关闭会话（幂等）。
+// Close 仅关闭主服侧会话状态（幂等），不主动向网关下发断开指令。
+// 适用于网关已断开（gateway_close）或同 token 会话接管（superseded）等场景。
 //
 // 手工构造的 Session（例如测试里的探针会话）可能没有 Srv / log / stopCh，
 // 这里逐项判空：任何一项缺失都不该让关闭流程 panic。
 func (s *Session) Close(reason string) {
-	if s.closed.CompareAndSwap(false, true) {
-		// 先把最后的在线时长落库，再走别的收尾（重连接管也走这里）。
-		s.flushPlaytime(time.Now())
-		s.updateHappyHour(time.Now(), true)
-		s.updateDrinkBonuses(time.Now())
-		// 钓鱼游停表：离线暂停计时，把关闭时刻前的在线时长消费完。
-		s.consumeTripTimes(time.Now())
-		if s.Srv != nil {
-			// 下线即离开所有地图：钓鱼游装备包全部回收（重登进图再发放）。
-			s.Srv.recallAllTripEquipment(s.pushCtx(), s.Userid)
-		}
-		if s.log != nil {
-			s.log.Info("会话关闭", "reason", reason)
-		}
-		s.stopOnce.Do(func() { close(s.stopSignal()) })
-		if s.Srv != nil {
-			s.Srv.removeSession(s)
-		}
+	_ = s.closeLocal(reason)
+}
+
+func (s *Session) closeLocal(reason string) bool {
+	if !s.closed.CompareAndSwap(false, true) {
+		return false
+	}
+	// 先把最后的在线时长落库，再走别的收尾（重连接管也走这里）。
+	s.flushPlaytime(time.Now())
+	s.updateHappyHour(time.Now(), true)
+	s.updateDrinkBonuses(time.Now())
+	// 钓鱼游停表：离线暂停计时，把关闭时刻前的在线时长消费完。
+	s.consumeTripTimes(time.Now())
+	if s.Srv != nil {
+		// 下线即离开所有地图：钓鱼游装备包全部回收（重登进图再发放）。
+		s.Srv.recallAllTripEquipment(s.pushCtx(), s.Userid)
+	}
+	if s.log != nil {
+		s.log.Info("会话关闭", "reason", reason)
+	}
+	s.stopOnce.Do(func() { close(s.stopSignal()) })
+	if s.Srv != nil {
+		s.Srv.removeSession(s)
+	}
+	return true
+}
+
+// disconnect 关闭主服会话并通过隧道下发 CLOSE，让网关对客户端执行断开（踢下线/封禁）。
+func (s *Session) disconnect(reason string) {
+	if !s.closeLocal(reason) || s.tunnel == nil {
+		return
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if err := s.tunnel.WriteRecord(tunnel.TypeClose, s.ID, []byte(reason)); err != nil && s.log != nil {
+		s.log.Warn("向网关发送断开指令失败", "reason", reason, "err", err)
 	}
 }
 

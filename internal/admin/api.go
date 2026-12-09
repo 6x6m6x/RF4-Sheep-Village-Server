@@ -6,7 +6,9 @@ package admin
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1254,7 +1256,18 @@ func (s *Server) handleKick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	aw := adminWrite{admin: adminOf(r)}
-	aw.push(mustJSON(map[string]any{"op": "kick", "uid": req.UID}))
+	var revoked []string
+	aw.exec(func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		revoked, err = s.db.RevokePlayerTokensTx(ctx, tx, req.UID)
+		if err != nil {
+			return err
+		}
+		return s.db.QueuePushTx(ctx, tx, mustJSON(map[string]any{
+			"op": "kick", "uid": req.UID, "reason": "admin_kick",
+			"revoked_token_hashes": revokedTokenHashes(revoked),
+		}))
+	})
 	aw.audit("kick", strconv.FormatInt(req.UID, 10), "")
 	if !s.commitAdmin(r.Context(), w, aw) {
 		return
@@ -1298,22 +1311,37 @@ func (s *Server) handleBan(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, "参数错误")
 		return
 	}
-	if err := s.db.SetBanned(r.Context(), req.UID, req.Banned); err != nil {
-		httpError(w, 500, err.Error())
-		return
-	}
 	aw := adminWrite{admin: adminOf(r)}
-	aw.markBusinessApplied()
+	var revoked []string
+	aw.exec(func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		revoked, err = s.db.SetBannedTx(ctx, tx, req.UID, req.Banned)
+		if err != nil || !req.Banned {
+			return err
+		}
+		return s.db.QueuePushTx(ctx, tx, mustJSON(map[string]any{
+			"op": "kick", "uid": req.UID, "reason": "banned",
+			"revoked_token_hashes": revokedTokenHashes(revoked),
+		}))
+	})
 	action := "unban"
 	if req.Banned {
 		action = "ban"
-		aw.push(mustJSON(map[string]any{"op": "kick", "uid": req.UID}))
 	}
 	aw.audit(action, strconv.FormatInt(req.UID, 10), "")
 	if !s.commitAdmin(r.Context(), w, aw) {
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+func revokedTokenHashes(tokens []string) []string {
+	out := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		sum := sha256.Sum256([]byte(token))
+		out = append(out, hex.EncodeToString(sum[:]))
+	}
+	return out
 }
 
 var errPlayerDeleteUnconfirmed = errors.New("服务器尚未确认删除完成")

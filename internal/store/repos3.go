@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -158,16 +161,94 @@ func (d *DB) MailDeleteAll(ctx context.Context, uid int64) error {
 	return err
 }
 
-// ---- 封禁 ----
+// ---- 封禁与会话吊销 ----
 
-// SetBanned 设置封禁标记。
-func (d *DB) SetBanned(ctx context.Context, uid int64, banned bool) error {
+// RevokePlayerTokensTx 在事务内吊销目标玩家的网关登录凭据（gw_token）与重连承接状态（gw_handoff）。
+// 踢下线与封禁复用该清理逻辑，避免被踢或被封客户端持旧凭据自动重连。
+func (d *DB) RevokePlayerTokensTx(ctx context.Context, tx *sql.Tx, uid int64) ([]string, error) {
+	tokens := map[string]bool{}
+	issued, err := playerTokens(ctx, tx, uid)
+	if err != nil {
+		return nil, err
+	}
+	for _, token := range issued {
+		tokens[token] = true
+		if len(token) > 64 && token[64] == '|' {
+			tokens[token[:64]] = true
+		}
+	}
+
+	id := strconv.FormatInt(uid, 10)
+	rows, err := tx.QueryContext(ctx, `
+		SELECT token,
+		       CASE WHEN json_valid(state_json)
+		            THEN COALESCE(CAST(json_extract(state_json,'$.userid') AS TEXT),'')
+		            ELSE '' END
+		FROM gw_handoff`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var token, owner string
+		if err = rows.Scan(&token, &owner); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		parts := strings.Split(token, "|")
+		if owner == id || (len(parts) == 4 && parts[2] == id && (parts[0] == "local" || len(parts[0]) == 64)) {
+			tokens[token] = true
+		}
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	for token := range tokens {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM gw_handoff WHERE token=?`, token); err != nil {
+			return nil, err
+		}
+	}
+	for _, token := range issued {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM gw_token WHERE token=?`, token); err != nil {
+			return nil, err
+		}
+	}
+	revoked := make([]string, 0, len(tokens))
+	for token := range tokens {
+		revoked = append(revoked, token)
+	}
+	sort.Strings(revoked)
+	return revoked, nil
+}
+
+// SetBannedTx 在事务内设置封禁标记；封禁时一并吊销该玩家的全部网关凭据与重连状态。
+func (d *DB) SetBannedTx(ctx context.Context, tx *sql.Tx, uid int64, banned bool) ([]string, error) {
 	v := int64(0)
 	if banned {
 		v = 1
 	}
-	_, err := d.SQL.ExecContext(ctx, `UPDATE profile SET banned=? WHERE uid=?`, v, uid)
-	return err
+	if _, err := tx.ExecContext(ctx, `UPDATE profile SET banned=? WHERE uid=?`, v, uid); err != nil {
+		return nil, err
+	}
+	if banned {
+		return d.RevokePlayerTokensTx(ctx, tx, uid)
+	}
+	return nil, nil
+}
+
+// SetBanned 设置封禁标记；封禁时在同一事务内吊销全部网关凭据与重连状态。
+func (d *DB) SetBanned(ctx context.Context, uid int64, banned bool) error {
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := d.SetBannedTx(ctx, tx, uid, banned); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // IsBanned 查封禁。

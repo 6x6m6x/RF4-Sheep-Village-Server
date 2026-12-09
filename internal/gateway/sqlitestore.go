@@ -30,11 +30,14 @@ func (s *SQLiteStore) SaveToken(ctx context.Context, token string, info TokenInf
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.SQL.ExecContext(ctx, `
-		INSERT INTO gw_token(token, info_json, expires) VALUES(?,?,?)
-		ON CONFLICT (token) DO UPDATE SET info_json=?, expires=?`,
-		token, string(b), time.Now().Add(ttl).Unix(),
-		string(b), time.Now().Add(ttl).Unix())
+	var saved int
+	err = s.DB.SQL.QueryRowContext(ctx, `
+		INSERT INTO gw_token(token, info_json, expires)
+		SELECT ?,?,?
+		WHERE NOT EXISTS(SELECT 1 FROM profile WHERE uid=? AND COALESCE(banned,0)!=0)
+		ON CONFLICT (token) DO UPDATE SET info_json=excluded.info_json, expires=excluded.expires
+		RETURNING 1`,
+		token, string(b), time.Now().Add(ttl).Unix(), info.Userid).Scan(&saved)
 	return err
 }
 
@@ -51,7 +54,7 @@ func (s *SQLiteStore) LookupToken(ctx context.Context, token string) (TokenInfo,
 		}
 		return TokenInfo{}, false, err
 	}
-	return decodeTokenInfo(infoJSON, expiresF)
+	return s.verifyActiveToken(ctx, infoJSON, expiresF)
 }
 
 // lookupByPrefix 前缀匹配（token 以 logintoken 开头）。
@@ -82,7 +85,22 @@ func (s *SQLiteStore) lookupByLiteralPrefix(ctx context.Context, prefix string) 
 		// 读库真出错必须报出去：realtime 靠 err 区分「查询异常」与「未登记」。
 		return TokenInfo{}, false, err
 	}
-	return decodeTokenInfo(infoJSON, expiresF)
+	return s.verifyActiveToken(ctx, infoJSON, expiresF)
+}
+
+func (s *SQLiteStore) verifyActiveToken(ctx context.Context, infoJSON string, expires float64) (TokenInfo, bool, error) {
+	info, ok, err := decodeTokenInfo(infoJSON, expires)
+	if err != nil || !ok {
+		return info, ok, err
+	}
+	banned, err := s.DB.IsBanned(ctx, info.Userid)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return TokenInfo{}, false, err
+	}
+	if banned {
+		return TokenInfo{}, false, nil
+	}
+	return info, true, nil
 }
 
 // hasTokenWildcard 报告凭据里是否含 LIKE 通配符 % _ 或转义符 \。
@@ -110,10 +128,14 @@ func (s *SQLiteStore) SaveHandoff(ctx context.Context, token string, h Handoff, 
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.SQL.ExecContext(ctx, `
-		INSERT INTO gw_handoff(token, state_json, saved_at) VALUES(?,?,?)
-		ON CONFLICT (token) DO UPDATE SET state_json=?, saved_at=?`,
-		token, string(b), h.SavedAt, string(b), h.SavedAt)
+	var saved int
+	err = s.DB.SQL.QueryRowContext(ctx, `
+		INSERT INTO gw_handoff(token, state_json, saved_at)
+		SELECT ?,?,?
+		WHERE NOT EXISTS(SELECT 1 FROM profile WHERE uid=? AND COALESCE(banned,0)!=0)
+		ON CONFLICT (token) DO UPDATE SET state_json=excluded.state_json, saved_at=excluded.saved_at
+		RETURNING 1`,
+		token, string(b), h.SavedAt, h.Userid).Scan(&saved)
 	return err
 }
 

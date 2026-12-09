@@ -86,6 +86,10 @@ func BuildAckFrame(wireID uint64) []byte { return BuildFrame(1, wireID, nil) }
 // BuildZeroFrame 4 字节零帧（传输层保活）。
 func BuildZeroFrame() []byte { return PackU32(0) }
 
+// BuildCloseFrame 5 字节 Hermes 传输层关闭帧：body_len=1、frame_type=2，明文不消耗 RC4 密钥流。
+// 4.0.25034 客户端收到该帧后会关闭传输通道并永久停用自动重连，弹窗后退回登录页。
+func BuildCloseFrame() []byte { return append(PackU32(1), 2) }
+
 // TakeCompleteFrames 从缓冲区头部连续取出完整帧，返回消费掉的字节数。
 // frames 为 nil 时表示缓冲区不足一帧；遇到不完整帧即停止，残余留给下次。
 // ParseFrame 成功时 Raw 至少 4 字节，rest 每轮必然前移，不会空转。
@@ -109,6 +113,10 @@ func TakeCompleteFrames(buffer []byte) (frames []*Frame, consumed int, err error
 
 // GreetingUUID 是客户端校验的服务端问候值；值错误时客户端会停留在未连接状态。
 const GreetingUUID = "DAB12FBC-828D-4E00-B222-FB0D6EE7BF23"
+
+// RejectGreetingUUID 是 4.0.25034 客户端识别的拒绝连接问候值。
+// 在被吊销凭据的重连握手上返回该 36 字节值，可让客户端立即退出自动重连循环并退回登录页。
+const RejectGreetingUUID = "0A095A11-0F24-4EE9-A8D5-197D02754614"
 
 // AuthMagic 认证包首字节（客户端 TcpStartMessage 固定前缀）。
 const AuthMagic = 0x01

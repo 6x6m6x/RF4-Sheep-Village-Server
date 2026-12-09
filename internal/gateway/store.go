@@ -28,6 +28,7 @@ type TokenInfo struct {
 // Handoff 重连接管状态：RC4 双向流 + 出帧 wire_id 计数。
 // （服务器推送 call_id 计数在 gameserver 侧，由主服自行按 token 恢复。）
 type Handoff struct {
+	Userid     int64          `json:"userid,omitempty"`
 	RC4In      proto.RC4State `json:"rc4_in"`       // C→S 解密流
 	RC4Out     proto.RC4State `json:"rc4_out"`      // S→C 加密流
 	NextWireID uint64         `json:"next_wire_id"` // 下一发出帧的 wire_id
