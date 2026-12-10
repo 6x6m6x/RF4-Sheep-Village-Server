@@ -218,6 +218,11 @@ func (d *groundbaitDefs) profileOfSeen(mats []string, seen map[string]bool) (gro
 func (d *groundbaitDefs) profileForItem(itemID string) (groundbaitProfile, bool) {
 	def, ok := d.itemDef(itemID)
 	if !ok {
+		// 直接投放的单一原料没有成品档案，但原料表里有它：按一份料的配方现算，
+		// 否则这团料在判鱼里等于没有属性。
+		if _, isMaterial := d.materials[itemID]; isMaterial {
+			return d.profileOf([]string{itemID})
+		}
 		return groundbaitProfile{}, false
 	}
 	if p, ok := d.profileOf(def.Materials); ok {

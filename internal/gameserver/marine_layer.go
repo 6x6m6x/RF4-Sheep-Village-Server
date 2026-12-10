@@ -396,3 +396,26 @@ func (st *FishState) markMarineBottomLeftLocked(now time.Time) {
 	}
 	st.BottomLeftAt = now
 }
+
+// marineLayerBiteMinLayer 返回海钓接口水层阈值（0 = 不限制），钳到 [0,1]。
+func (s *Server) marineLayerBiteMinLayer() float64 {
+	v := s.tunableF("marine_layer_bite_min_layer", 0)
+	if math.IsNaN(v) || v <= 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// marineLayerBelowBiteMinLocked 判定本杆实时水层是否仍低于接口阈值。
+// 只在海钓水层状态机已启动（MarineLayerSeen）时判定；阈值为 0 表示不限制。
+// 调用方需持有 st.mu。
+func (s *Server) marineLayerBelowBiteMinLocked(st *FishState) bool {
+	if st == nil || !s.marineLayerEnabled() || !marineRigType(st.RigType) || !st.MarineLayerSeen {
+		return false
+	}
+	minLayer := s.marineLayerBiteMinLayer()
+	return minLayer > 0 && st.MarineLayer < minLayer
+}

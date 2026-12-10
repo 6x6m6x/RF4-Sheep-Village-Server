@@ -377,6 +377,40 @@ func TestGroundbaitProfileNormalisesDiet(t *testing.T) {
 	}
 }
 
+// 直接投放的单一原料没有成品窝料档案（弹弓装填打碎了的香煮成饵、磨碎的饼干
+// 等），但原料表里有它：必须按一份料的配方现算，否则这团料在判鱼里等于没有属性。
+func TestGroundbaitDirectMaterialUsesMaterialProfile(t *testing.T) {
+	defs := groundbaitDefsLoad()
+	prof, ok := defs.batchProfile("crushed_boils", nil)
+	if !ok {
+		t.Fatal("直接投放的碎沸粒必须拿到属性档案")
+	}
+	if prof.Diet["boilie"] <= 0 {
+		t.Fatalf("碎沸粒必须按煮饵族吸引，实得 %v", prof.Diet)
+	}
+}
+
+// 同一口径必须贯穿投放链路：弹弓装填打碎了的香煮成饵直接投下去，吃煮饵的
+// 鲤鱼权重要被抬起来（#580 现场症状：修复前这一发乘子恒 x1.000）。
+func TestGroundbaitDirectMaterialRaisesBiteWeight(t *testing.T) {
+	s, _ := newRigTestServer(t)
+	setWeatherTestTunable(t, s, "groundbait_enabled", "1")
+	const uid = int64(1000901)
+	s.groundbaitDeposit(t.Context(), uid, "gb-test-loc", 100, 100, true, 7,
+		"crushed_boils", 6, "catapult", "gb:direct-crushed", "")
+	c := fishRollContext{
+		uid: uid, loc: "gb-test-loc", x: 100, z: 100, hasPos: true, spot: 7,
+		now: time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC), rigType: 1, depthCM: 100,
+		cache:   newFishingRollCache(),
+		weather: fishingWeather{known: true, kind: fishingWeatherClear, airTemp: 18, previousAirTemp: 18, wind: 3},
+	}
+	wts := []float64{100}
+	s.applyGroundbaitWeight(t.Context(), &c, []string{"carp"}, wts)
+	if wts[0] <= 100 {
+		t.Fatalf("直接投放的碎沸粒必须抬高吃煮饵的鲤鱼，实得 x%.3f", wts[0]/100)
+	}
+}
+
 // 自制窝料的整条链路：制作时记下用料 → 投放时冻进账本行 → 判鱼按实际用料抬权重。
 // 两袋料在客户端都叫 feedcompleted，能区分它们的只有实例上记的那份用料。
 func TestGroundbaitHomeMadeBagJudgedByRecordedMaterials(t *testing.T) {

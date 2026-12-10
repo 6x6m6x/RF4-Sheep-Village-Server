@@ -311,3 +311,65 @@ func TestMarineLayerBiteProbability(t *testing.T) {
 		t.Fatalf("关闭海钓水层影响应原样返回：got %g", got)
 	}
 }
+
+// 接口水层阈值：低于阈值的那一轮不开口；阈值 0、状态机未启动、非海钓、关闭水层影响都不限制。
+func TestMarineLayerBelowBiteMin(t *testing.T) {
+	s := newMarineLayerTestServer()
+	st := &FishState{RigType: 50, MarineLayerSeen: true, MarineLayer: 0.4}
+
+	if s.marineLayerBelowBiteMinLocked(st) {
+		t.Fatal("阈值为 0 时不应限制")
+	}
+
+	s.tunMu.Lock()
+	s.tunCache["marine_layer_bite_min_layer"] = 0.6
+	s.tunAt = time.Now()
+	s.tunMu.Unlock()
+
+	if !s.marineLayerBelowBiteMinLocked(st) {
+		t.Fatal("水层 0.4 低于阈值 0.6 应限制")
+	}
+	st.MarineLayer = 0.6
+	if s.marineLayerBelowBiteMinLocked(st) {
+		t.Fatal("水层等于阈值不应限制")
+	}
+	st.MarineLayer = 0.93
+	if s.marineLayerBelowBiteMinLocked(st) {
+		t.Fatal("贴底不应限制")
+	}
+
+	st.MarineLayer = 0.4
+	st.MarineLayerSeen = false
+	if s.marineLayerBelowBiteMinLocked(st) {
+		t.Fatal("状态机未启动时不应限制")
+	}
+	st.MarineLayerSeen = true
+	if s.marineLayerBelowBiteMinLocked(&FishState{RigType: 5, MarineLayerSeen: true, MarineLayer: 0.4}) {
+		t.Fatal("非海钓钓法不应限制")
+	}
+
+	s.tunMu.Lock()
+	s.tunCache["marine_layer_enabled"] = 0
+	s.tunAt = time.Now()
+	s.tunMu.Unlock()
+	if s.marineLayerBelowBiteMinLocked(st) {
+		t.Fatal("关闭海钓水层影响时不应限制")
+	}
+}
+
+// 阈值读取钳到 [0,1]，非法值按不限制处理。
+func TestMarineLayerBiteMinLayerClamp(t *testing.T) {
+	s := newMarineLayerTestServer()
+	if got := s.marineLayerBiteMinLayer(); got != 0 {
+		t.Fatalf("缺省阈值应为 0：got %g", got)
+	}
+	for raw, want := range map[float64]float64{-1: 0, 0.6: 0.6, 1.5: 1} {
+		s.tunMu.Lock()
+		s.tunCache["marine_layer_bite_min_layer"] = raw
+		s.tunAt = time.Now()
+		s.tunMu.Unlock()
+		if got := s.marineLayerBiteMinLayer(); !marineLayerNear(got, want) {
+			t.Fatalf("阈值 %g 应钳到 %g：got %g", raw, want, got)
+		}
+	}
+}

@@ -415,6 +415,7 @@ const TUNABLE_DEFS=[
   ['bait_pref_weight_shift','饵效偏大体型',1,'越大越偏向个体大的鱼咬钩'],
   ['bite_gate_lure_diet_min','拟饵食性门槛',0.3,'硬性鱼口约束开启时，生态食性 lure 权重低于该值的鱼不攻拟饵（泥鳅0.20、鲤族0 被剔除；狗鱼2.07、江鳕0.63 保留）。范围 0~1'],
   ['bite_gate_layer_floor','水层超界杂口',0.01,'硬性鱼口约束开启时，钓层落在鱼种栖息水层范围±0.15 之外时权重乘该系数；0=完全杜绝，0.01=保留约1%极小杂口'],
+  ['marine_layer_bite_min_layer','海钓接口水层阈值',0,'海钓 50~60 在水层状态机运行时，实时相对水层低于该值的那一轮不开口（继续等，越过阈值后按现有口径出鱼）。相对水层：0=水面、0.93=贴底，不是米。0=不限制；需先开启海钓水层影响。'],
   ['bite_gate_diet_min','天然饵食性门槛',0.25,'双票生态票门槛：diet_json 对应食性权重≥该值算「生态认」。0.25 高于合成基线 0.2 噪声地板。范围 0~1'],
   ['bite_gate_diet_floor','单票小口系数',0.05,'攻略证据与生态食性只认一边时权重乘该系数；两边都不认或明确禁饵则整鱼剔除'],
   ['bite_empty_retry_scale','空轮重排倍率',1,'空轮（无符合条件的鱼）后下一轮等待时间的倍率：0.25=空轮 5 秒重试（正常 20 秒上限不变）；1=与正常咬钩同节奏'],
@@ -1214,7 +1215,7 @@ async function loadTunables(){
  // 全部一次性渲染进 DOM，Tab 只切显隐（见 setParamsPage），避免缓存与重绘。
  const PAGES=[
   {id:'gameplay',tab:'玩法与钓组',sub:'咬钩 · 手感 · 电轮 · 摩擦片磨损',groups:[
-    ['玩法手感','咬钩快慢、饵料偏好、鱼的大小与挣扎力度',['bite_probability','bite_delay_fixed','bite_delay_scale','bite_delay_max','bite_delay_lure_max','bait_pref_scale','bait_pref_weight_shift','bite_gate_lure_diet_min','bite_gate_layer_floor','fish_weight_scale','fish_weight_cap','fight_power_scale','fish_pull_ln_slope','fish_pull_fallback_k','fish_initial_stamina_ratio']],
+    ['玩法手感','咬钩快慢、饵料偏好、鱼的大小与挣扎力度',['bite_probability','bite_delay_fixed','bite_delay_scale','bite_delay_max','bite_delay_lure_max','bait_pref_scale','bait_pref_weight_shift','bite_gate_lure_diet_min','bite_gate_layer_floor','marine_layer_bite_min_layer','fish_weight_scale','fish_weight_cap','fight_power_scale','fish_pull_ln_slope','fish_pull_fallback_k','fish_initial_stamina_ratio']],
     ['钩型与咬口','嘬饵总开关与发鱼软匹配；后台钩型倍率仍独立生效',['hook_nibble_enabled','hook_spawn_match_strength']],
     ['饵效控速','来鱼快慢由饵与动作共同决定：底钓按饵对不对口、路亚按饵分×动作分合档，好/中/差三档控节奏（好档不拖慢，中/差档拉长等待并降低单轮判定概率）；只控节奏不改出什么鱼，默认关；改后最多 30 秒生效',['bite_pace_enabled']],
     ['电轮参数','电轮锁轮倍率与电机功率折算；改后最多 30 秒生效',['electric_locked_multiplier','electric_motor_kg_per_power']],
