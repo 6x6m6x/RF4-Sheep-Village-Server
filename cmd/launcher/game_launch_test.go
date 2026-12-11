@@ -83,7 +83,10 @@ func TestBuildGameCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cmd.Dir != dir {
+	// t.TempDir() 在 Windows 下可能返回混合斜杠路径（D:/tmp\\sub），
+	// buildGameCommand 经 filepath.Clean 规范化为全反斜杠；两者指向同一目录，
+	// 按 filepath.Clean 归一后比较，避免平台路径分隔符差异造成假失败。
+	if filepath.Clean(cmd.Dir) != filepath.Clean(dir) {
 		t.Fatalf("dir=%q, want %q", cmd.Dir, dir)
 	}
 	wantArgs := []string{game, "-region", "CN"}

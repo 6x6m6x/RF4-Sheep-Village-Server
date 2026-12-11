@@ -66,13 +66,30 @@ func TestWithRemoteAuth(t *testing.T) {
 		t.Errorf("loopback /api/status should pass, got %d", w.Code)
 	}
 
-	// 远程来源的 /api/status：无令牌 → 401。
+	// 远程来源的 /api/status：只读状态接口免登录（commit 3dc749b2，
+	// 另一台机器打开控制中心首页即可看到运行状态），无令牌放行 204。
 	r = httptest.NewRequest("GET", "/api/status", nil)
 	r.RemoteAddr = "192.168.1.10:1234"
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
+	if w.Code != http.StatusNoContent {
+		t.Errorf("remote read-only /api/status should pass, got %d", w.Code)
+	}
+	// 只读白名单之外的 /api/ 仍需令牌：远程 GET /api/logs → 401。
+	r = httptest.NewRequest("GET", "/api/logs", nil)
+	r.RemoteAddr = "192.168.1.10:1234"
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized {
-		t.Errorf("remote /api/status without token should 401, got %d", w.Code)
+		t.Errorf("remote /api/logs (not read-only) without token should 401, got %d", w.Code)
+	}
+	// 控制类 POST /api/status 也不在只读白名单（只读仅 GET）→ 401。
+	r = httptest.NewRequest("POST", "/api/status", nil)
+	r.RemoteAddr = "192.168.1.10:1234"
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("remote POST /api/status without token should 401, got %d", w.Code)
 	}
 
 	// 远程来源的 /api/start：无效令牌 → 401。

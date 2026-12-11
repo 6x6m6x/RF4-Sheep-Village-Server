@@ -7,7 +7,6 @@
 ## 使用与部署
 
 - [部署指南](deploy.md)：构建、配置、初始化、启动、客户端接入与安全约束。
-- [打包与 OFCL 嵌入](release.md)：区分玩家完整包与源码开发包，说明 Release/Preview 自动拉取 OFCL、完整 zip 布局和发布 secret。
 - [Docker Compose 部署](../docker/README.md)：多服务容器、本地与局域网接入、存档和更新。
 - [Docker 单容器部署](../DOCKER.md)：单镜像构建、必需配置与数据卷。
 - [客户端兼容性检查清单](client-checklist.md)：登录、会话、玩家状态、钓鱼、物品与经济等回归项。
@@ -24,9 +23,6 @@
 - [钓鱼机制](gameplay.md)：鱼群分布、吃饵偏好、天气鱼口、饵料消耗和实现边界。
 - [游戏内查鱼：坐标](fish-query-coordinates.md)：查鱼回复里坐标口径与地图落点换算。
 - [游戏内查鱼：水域](fish-query-water.md)：查鱼回复里水域/深度口径与工具用法。
-
-- [注册与玩家账号实现说明](registration-and-accounts.md)：账号数据模型、管理员后台建号、
-  账号 UID 偏移、密码 SHA1 约束、普通玩家账号禁止登录后台的边界，以及禁用邀请码与自助注册的取舍。
 
 - [Chat localization](chat-localization.md): language selection, localized notifications and gear assistant commands.
 
