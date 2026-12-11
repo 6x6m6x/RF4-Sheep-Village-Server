@@ -180,7 +180,8 @@ func main() {
 	}
 	app.panelURL = "http://" + normalizeLocal(ln.Addr().String())
 	go func() { _ = http.Serve(ln, app.withRemoteAuth(mux)) }()
-	go app.runUpdateChecks()
+	// 羊村服：不启动上游版本更新检测（不联网拉 version.json、不弹更新横幅）。
+	// 版本由我方 RF4YC 标识，升级走本地覆盖包，无需在线检查。
 	// 启动即用默认浏览器打开统一控制中心；无头/远程场景用 -no-browser 跳过。
 	if !*noBrowser {
 		openBrowser(app.panelURL)

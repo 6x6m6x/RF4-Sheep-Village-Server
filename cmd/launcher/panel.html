@@ -236,16 +236,6 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   <!-- 首页：只回答「现在能不能玩、还差什么」 -->
   <section id="view-control" class="view scroll on" role="tabpanel">
     <div class="page">
-      <div class="update-banner" id="updateBanner" hidden>
-        <span id="updateText"></span>
-        <span class="update-actions">
-          <a class="btn pri sm" id="updateMirror" target="_blank" rel="noreferrer" hidden>加速下载</a>
-          <a class="btn sm" id="updateDownload" target="_blank" rel="noreferrer" hidden>官方下载</a>
-          <a class="btn sm" id="updatePreview" target="_blank" rel="noreferrer" hidden>最新预览版</a>
-          <a class="btn ghost sm" id="updateNotes" target="_blank" rel="noreferrer" hidden>看看更新了什么</a>
-          <button class="btn ghost sm" id="updateDismissBtn" onclick="dismissUpdate()">跳过这个版本</button>
-        </span>
-      </div>
 
       <div class="card">
         <div class="hero" id="hero" data-tone="busy">
@@ -337,19 +327,13 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
       <div class="section-title"><h2>版本</h2></div>
       <div class="card version-card" id="versionCard">
         <div class="version-main">
-          <span class="version-connection" id="versionConnection"><i></i><span id="versionConnectionText">等待检查</span></span>
           <div class="version-values">
-            <div class="version-value"><span>正在运行</span><strong id="currentVersion">读取中…</strong></div>
-            <div class="version-value"><span>最新发布</span><strong id="latestVersion">读取中…</strong></div>
+            <div class="version-value"><span>羊村服版本</span><strong id="currentVersion">读取中…</strong></div>
           </div>
-          <div class="version-note" id="versionNote">正在读取版本信息…</div>
-        </div>
-        <div class="version-links">
-          <a class="btn" href="https://gh-proxy.com/https://github.com/OpenFisherCommunity/rf4_server_simulator/releases" target="_blank" rel="noreferrer">发布页（国内加速）</a>
-          <a class="btn alt" href="https://github.com/OpenFisherCommunity/rf4_server_simulator/releases" target="_blank" rel="noreferrer">GitHub 发布页</a>
+          <div class="version-note" id="versionNote">本地版本，升级请覆盖安装服务端包。</div>
         </div>
       </div>
-    </div>
+
   </section>
 </main>
 
@@ -847,7 +831,6 @@ function humanUptime(s){
 
 function renderStatus(st){
   renderVersionCard(st);
-  renderUpdate(st.update);
   renderGameConfig(st);
   renderHero(st);
   renderServices(st);
@@ -988,136 +971,20 @@ function formatVersionTime(value){
 
 function renderVersionCard(st){
   const currentEl = document.getElementById("currentVersion");
-  const latestEl = document.getElementById("latestVersion");
-  const connection = document.getElementById("versionConnection");
-  const connectionText = document.getElementById("versionConnectionText");
-  const note = document.getElementById("versionNote");
-  if(!currentEl || !latestEl || !connection || !connectionText || !note) return;
-
-  const offline = !st;
-  const u = st && st.update;
-  const health = st && st.update_status;
+  if(!currentEl) return;
   const current = (st && st.current_version) || "未知";
-  const latest = (u && u.latest_version) || "";
-  note.removeAttribute("title");
   currentEl.textContent = current;
   currentEl.title = current;
-  latestEl.textContent = latest || "读取中…";
-  latestEl.title = latest;
-
-  let mode = "waiting";
-  let label = "等待检查";
-  let noteText = "启动后会在后台检查新版本，不影响正常使用。";
-  let noteClass = "";
-
-  if(offline){
-    mode = "error";
-    label = "连接中断";
-    noteText = "暂时读不到版本信息。";
-  }else if(health && health.checking){
-    mode = "checking";
-    label = "正在检查更新";
-    noteText = "正在连接更新服务器…";
-  }else if(health && health.connected){
-    mode = "connected";
-    if(u && u.available){
-      const channel = u.channel === "preview" ? "预览版" : "正式版";
-      label = "有新版本";
-      noteText = `有新的${channel}可以下载；当前版本也可以继续使用。`;
-    }else{
-      label = "已是最新";
-      noteText = u ? "你正在使用最新版本。" : "更新服务已连接。";
-    }
-    if(health.checked_at) noteText += ` 检查于 ${formatVersionTime(health.checked_at)}`;
-  }else if(health && health.error){
-    mode = "error";
-    label = "检查更新失败";
-    noteText = latest
-      ? "暂时连不上更新服务器，显示的是上次检查到的版本。稍后会自动重试。"
-      : "暂时连不上更新服务器，稍后会自动重试。不影响正常使用。";
-    note.title = health.error;
-    noteClass = "error";
-  }else if(u){
-    // 兼容旧版 /api/status：只有 update 结果、没有检测健康状态时按已连接处理。
-    mode = "connected";
-    label = u.available ? "有新版本" : "已是最新";
-    noteText = u.available ? "有新版本可以下载。" : "你正在使用最新版本。";
-  }
-
-  if(!latest) latestEl.textContent = mode === "connected" ? "暂无" : mode === "error" ? "获取失败" : "读取中…";
-  connection.className = "version-connection " + mode;
-  connectionText.textContent = label;
-  note.className = "version-note " + noteClass;
-  note.textContent = noteText;
 }
 
 // ---- 版本更新提示（数据来自 /api/status.update，由 launcher 后台检测）----
-let updatePopped = false;
-
-function renderUpdate(u){
-  const el = document.getElementById("updateBanner");
-  if(!u || !u.available){ el.hidden = true; return; }
-  el.hidden = false;
-  el.classList.toggle("muted", u.channel === "preview" && !u.forced);
-  el.classList.toggle("warn", !!u.forced);
-  document.getElementById("updateText").textContent = u.forced
-    ? `当前版本过旧，建议尽快升级到 ${u.latest_version}`
-    : `新版本 ${u.latest_version} 可以下载了`;
-  const safe = v => typeof v === "string" && (v.startsWith("https://github.com/") || v.startsWith("https://gh-proxy.com/https://github.com/")) ? v : "";
-  const setLink = (id, url, label) => {
-    const a = document.getElementById(id);
-    if(!a) return;
-    if(safe(url)){ a.href = url; if(label) a.textContent = label; a.hidden = false; } else { a.removeAttribute("href"); a.hidden = true; }
-  };
-  setLink("updateMirror", u.download_mirror_url, "下载（国内加速）");
-  setLink("updateDownload", u.download_url, "从 GitHub 下载");
-  // preview 用户自身就在 preview 通道，不重复给"最新预览版"入口。
-  setLink("updatePreview", u.channel === "preview" ? "" : u.preview_download_mirror,
-    u.preview_version ? `抢先体验预览版` : "最新预览版");
-  setLink("updateNotes", u.notes_url);
-  document.getElementById("updateDismissBtn").hidden = !!u.forced;
-  if(!updatePopped){
-    updatePopped = true;
-    showUpdateToast(u.forced
-      ? `当前版本过旧，建议尽快升级到 ${u.latest_version}`
-      : `新版本 ${u.latest_version} 可以下载了`);
-  }
-}
-
-function showUpdateToast(text){
-  let t = document.getElementById("updateToast");
-  if(!t){
-    t = document.createElement("div");
-    t.id = "updateToast";
-    document.body.appendChild(t);
-  }
-  const st = lastStatus && lastStatus.update;
-  t.classList.toggle("warn", !!(st && st.forced));
-  t.textContent = text;
-  t.classList.add("on");
-  clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.remove("on"), 8000);
-}
-
-async function dismissUpdate(){
-  const st = lastStatus && lastStatus.update;
-  if(!st || !st.latest_version) return;
-  try{
-    const r = await apiFetch("/api/update/dismiss", {
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({version:st.latest_version})
-    });
-    if(!r.ok) throw new Error(await readAPIError(r, "操作失败"));
-    await refresh();
-  }catch(e){
-    setGameNotice(e.message || String(e), "bad");
-  }
-}
+// 羊村服：去除上游更新检测横幅与下载入口，保留空函数避免引用报错。
+function renderUpdate(){}
+function showUpdateToast(){}
+async function dismissUpdate(){}
 
 function renderOffline(){
   setHealth("bad", "连接中断");
-  renderUpdate(null);
   renderHero(null);
   renderVersionCard(null);
   renderServices(null);
@@ -1131,7 +998,6 @@ function renderNeedAuth(){
   setHealth("warn", "需要登录");
   const hint = document.getElementById("healthText");
   if(hint) hint.textContent = "请先登录管理后台";
-  renderUpdate(null);
   renderHero(null);
   renderVersionCard(null);
   renderServices(null);

@@ -247,7 +247,6 @@ body.notice-on #view-fish.on{height:max(600px,calc(100vh - 204px))}
   </aside>
   <main class="main">
     <header class="topbar"><div><h1 id="pageTitle">总览</h1><p id="pageSub">服务器运行状态与快捷操作</p></div><div class="top-actions"><button class="btn alt" onclick="refreshCurrent()">刷新</button></div></header>
-    <div class="update-banner" id="updateBanner" hidden><span id="updateText"></span><span class="update-actions"><a class="btn sm" id="updateMirror" target="_blank" rel="noreferrer" hidden>加速下载</a><a class="btn alt sm" id="updateDownload" target="_blank" rel="noreferrer" hidden>官方下载</a><a class="btn alt sm" id="updatePreview" target="_blank" rel="noreferrer" hidden>最新预览版</a><a class="btn alt sm" id="updateNotes" target="_blank" rel="noreferrer" hidden>更新说明</a><button class="btn alt sm" id="updateDismissBtn" onclick="dismissUpdate()">本版本不再提醒</button></span></div>
     <section class="view on" id="view-dashboard">
       <div class="grid stats" id="stats"></div>
       <div class="card" style="margin-top:16px"><div class="section-head"><h2>常用操作</h2><small>点卡片直达对应功能</small></div><div class="qa-grid" id="qaGrid"></div></div>
@@ -302,33 +301,9 @@ function closeModal(force=false){
   $('#modalBg').classList.remove('on');$('#modal').innerHTML='';MODAL_KIND='';
 }
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
-// ---- 版本更新提示（数据由 launcher 检测后随 /api/me、/api/dashboard 下发）----
-let UPDATE=null;
-function renderUpdate(u){
-  const el=$('#updateBanner');
-  if(!u||!u.available){el.hidden=true;return}
-  UPDATE=u;el.hidden=false;
-  el.classList.toggle('muted',u.channel==='preview'&&!u.forced);
-  el.classList.toggle('warn',!!u.forced);
-  $('#updateText').textContent=u.forced
-    ?`当前版本过旧（${u.current_version}），建议尽快升级到 ${u.latest_version}`
-    :`发现新版本 ${u.latest_version}（当前 ${u.current_version}）`;
-  const safe=u=>typeof u==='string'&&(u.startsWith('https://github.com/')||u.startsWith('https://gh-proxy.com/https://github.com/'))?u:'';
-  const setLink=(id,url,label)=>{const a=$(id);if(!a)return;if(safe(url)){a.href=url;if(label)a.textContent=label;a.hidden=false}else{a.removeAttribute('href');a.hidden=true}};
-  setLink('#updateMirror',u.download_mirror_url,'加速下载');
-  setLink('#updateDownload',u.download_url,'官方下载');
-  // preview 用户自身就在 preview 通道，不重复给"最新预览版"入口。
-  setLink('#updatePreview',u.channel==='preview'?'':u.preview_download_mirror,u.preview_version?`最新预览版 ${u.preview_version}`:'最新预览版');
-  setLink('#updateNotes',u.notes_url);
-  $('#updateDismissBtn').hidden=!!u.forced;
-}
-async function dismissUpdate(){
-  try{
-    const r=await fetch('/api/update/dismiss',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:UPDATE.latest_version})});
-    if(!r.ok)throw new Error('HTTP '+r.status);
-    $('#updateBanner').hidden=true;
-  }catch(e){toast('操作失败：'+e.message,'bad')}
-}
+// 羊村服：去除上游更新检测横幅，保留空函数避免引用报错。
+function renderUpdate(){}
+async function dismissUpdate(){}
 async function doLogin(e){
   e.preventDefault();
   try{
@@ -340,7 +315,6 @@ function logout(){clearInterval(REFRESH_TIMER);REFRESH_TIMER=null;TOKEN='';local
 async function boot(){
   try{
     const me=await api('/api/me');$('#who').textContent=me.username;$('#login').style.display='none';$('#app').style.display='grid';
-    renderUpdate(me.update);
     const initial=location.hash.slice(1);go(titles[initial]?initial:'dashboard',true);if(!REFRESH_TIMER)REFRESH_TIMER=setInterval(()=>{if(!TOKEN)return;if(VIEW==='dashboard')loadDashboard(false).catch(()=>{});else if(VIEW==='players')loadPlayers(true).catch(()=>{})},8000);
   }catch(e){logout()}
 }
@@ -380,7 +354,6 @@ const QA_ICONS={
 };
 async function loadDashboard(refreshForm=true){
   const d=await api('/api/dashboard');
-  renderUpdate(d.update);
   const stats=[['在线会话',d.sessions,'主服实时'],['玩家档案',d.players,'已创建'],['物品实例',d.items,'背包+装备'],['邮件',d.mails,'全部记录']];
   $('#stats').innerHTML=stats.map(([k,v,s])=>`<div class="card stat"><div class="k">${k}</div><div class="v">${fmt(v)}</div><div class="s">${s}</div></div>`).join('');
   $('#qaGrid').innerHTML=QUICK_ACTIONS.map(([icon,title,desc,view])=>`<button class="qa" onclick="go('${view}')"><span class="ico"><svg viewBox="0 0 24 24">${QA_ICONS[icon]}</svg></span><span class="txt"><b>${title}</b><small>${desc}</small></span></button>`).join('');

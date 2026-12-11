@@ -1,6 +1,5 @@
 import { h, api, apiList, fmt, relTime, timeText, icon, navigate, section, badge, empty, pageHead, btn, callout, render, setPageCleanup, debounce } from '../core.js';
 import { auditLabel } from '../labels.js';
-import { updateBanner } from '../main.js';
 
 const SHORTCUTS = [
   ['players', 'users', '查找玩家', '改等级、货币、背包或技能'],
@@ -19,7 +18,6 @@ export default async function dashboard() {
     api('/api/dashboard'), apiList('/api/audit?limit=24').catch(() => []), api('/api/tunables').catch(() => ({})),
     api('/api/fish/bite_mode').catch(() => ({})), apiList('/api/stores').catch(() => []),
   ]);
-  updateBanner(d.update);
   const timer = setInterval(() => { if (!document.hidden) render(); }, 8000);
   setPageCleanup(() => clearInterval(timer));
   const stats = [

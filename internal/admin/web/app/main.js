@@ -58,35 +58,8 @@ document.addEventListener('rf4:route', (e) => {
   for (const b of document.querySelectorAll('.nav-item')) b.classList.toggle('on', b.dataset.route === e.detail.name);
 });
 
-// ---- 更新提示 ----
-function safeURL(u) {
-  return typeof u === 'string' && (u.startsWith('https://github.com/') || u.startsWith('https://gh-proxy.com/https://github.com/')) ? u : '';
-}
-export function updateBanner(u) {
-  const slot = $('#updateSlot');
-  if (!slot) return;
-  if (!u || !u.available) { slot.replaceChildren(); return; }
-  const links = [
-    [u.download_mirror_url, '下载（国内加速）', 'primary'],
-    [u.download_url, '从 GitHub 下载', ''],
-    [u.channel === 'preview' ? '' : u.preview_download_mirror, '抢先体验预览版', 'ghost'],
-    [u.notes_url, '看看更新了什么', 'ghost'],
-  ].filter(([url]) => safeURL(url)).map(([url, label, kind]) => h('a', { class: 'btn sm ' + kind, href: safeURL(url), target: '_blank', rel: 'noreferrer', text: label }));
-  const dismiss = u.forced ? null : h('button', {
-    class: 'btn ghost sm', text: '跳过这个版本', onclick: async () => {
-      try {
-        // launcher owns update dismiss at the root API even when admin is mounted under /admin/.
-        const r = await fetch('/api/update/dismiss', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: u.latest_version }) });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        slot.replaceChildren();
-      } catch (e) { toast('操作失败：' + errText(e), 'bad'); }
-    },
-  });
-  slot.replaceChildren(h('div', { class: 'callout ' + (u.forced ? 'warn' : 'info'), style: { margin: '16px 40px 0', alignItems: 'center', maxWidth: '1520px' } },
-    icon(u.forced ? 'alert' : 'info'),
-    h('div', { class: 'grow' }, u.forced ? `当前版本过旧，建议尽快升级到 ${u.latest_version}` : `新版本 ${u.latest_version} 可以下载了`),
-    h('div', { class: 'row' }, links, dismiss)));
-}
+// 羊村服：去除上游更新检测横幅。保留导出空实现，避免调用方 import 报错。
+export function updateBanner() {}
 
 // ---- 公告条：内容由维护者以混淆形式内嵌，运行时解码，避免明文出现在源码里 ----
 function noticeBar() {
@@ -152,10 +125,9 @@ async function boot() {
   }
   const notice = noticeBar();
   app.replaceChildren(
-    h('div', { class: 'shell' }, sidebar(), h('main', { class: 'main' }, notice || '', h('div', { id: 'updateSlot' }), h('div', { id: 'view' }))));
+    h('div', { class: 'shell' }, sidebar(), h('main', { class: 'main' }, notice || '', h('div', { id: 'view' }))));
   translateDom(document.body); // i18n：框架建好后翻译一次，动态内容由 observer 兜底
   startLangObserver();
-  updateBanner(me.update);
   render();
 }
 
