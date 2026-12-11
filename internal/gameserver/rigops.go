@@ -74,6 +74,10 @@ const (
 // 与 5007.Idx9 只给 {6} 的规则都指它，区别于泛称的「one of the Jigging Rigs」。
 const rigTypeSimpleJig = int64(6)
 
+// rigTypeMarinePaternoster 是海钓链斗式（rig_MarineBottomPaternoster）。
+// 该钓组的三条支线以引线为锚点，拆引线必须级联拆掉支线上的其余组件。
+const rigTypeMarinePaternoster = int64(57)
+
 // categorySlotField 标记使用专用字段而不是 f5 组件的品类。
 var categorySlotField = map[int64]string{
 	catLine: csLine,
@@ -173,20 +177,27 @@ var rigSlotTemplates = map[int64][]rigSlotTemplate{
 	55: {{[]int64{13}, 175}, {[]int64{29}, 200}, {[]int64{13}, 150}, {[]int64{17}, 325}, {[]int64{12}, 250}, {[]int64{13}, 151}, {[]int64{17}, 326}, {[]int64{12}, 251}}, // 海竿双路亚
 	56: {{[]int64{13}, 175}, {[]int64{29}, 200}, {[]int64{13}, 150}, {[]int64{17}, 325}, {[]int64{12}, 250}, {[]int64{13}, 151}, {[]int64{17}, 326}, {[]int64{12}, 251}},
 	// 57 = rig_MarineBottomPaternoster（海钓链斗式/串钩）。主前导 175 +
-	// 海沉子 200 + 三组支线，每组各自占一组独立的引线/拟饵/钩索引。
+	// 海沉子 200 + 三组支线，每组各自占一组独立的引线/钩/饵/吸引成分索引。
 	// 2026-11-14 实机日志客户端上报：13/175（减震引线）、13/150~152（海洋引线）、
 	// 12/250~252（海钩）、17/300~302（拟饵）、17/325~327（吸引成分：
 	// Fire stick / Fire tube / Color beads）、29/200（海沉子）。
-	// 拟饵族(17)同时承载拟饵与吸引成分，两组索引必须都声明：
-	// 只声明 325~327 时，客户端的拟饵 300 会被 canonicalIndexForOrdinal
-	// 改写到 325~327，既把吸引成分挤回背包（装拟饵掉吸引成分），
-	// 又让三个拟饵挤在同一组槽位里互相顶掉且客户端在自己的 300~302 上看不见。
+	//
+	// 2026-12-11 实机日志补齐了客户端的真实槽位含义（竿 3cdbfe32）：
+	//   * 「海钩或 Gummi Makk」= 250~252，同一位既放海钩(12)也放弓角软饵(17)；
+	//   * 「拟饵或海饵」    = 300~302，同一位既放拟饵(17)也放天然饵(27)；
+	//   * 「吸引成分」      = 325~327，只放 17 类的荧光管/彩珠。
+	// 缺任一段都会把客户端上报的索引改写掉：
+	//   - 弓角 17/250 被按序号兜底到 326，与吸引成分同索引互顶（装弓角掉荧光管）；
+	//   - 海饵 27/301 被无条件写成 350，客户端在 300 段看不到这一行，既装不上也拆不掉。
+	// 品类 17 的三段索引必须全部声明；品类 27 声明饵位段，不得落到 350。
 	57: {{[]int64{13}, 175}, {[]int64{29}, 200},
 		{[]int64{13}, 150}, {[]int64{12}, 250},
 		{[]int64{13}, 151}, {[]int64{12}, 251},
 		{[]int64{13}, 152}, {[]int64{12}, 252},
 		{[]int64{17}, 300}, {[]int64{17}, 301}, {[]int64{17}, 302},
-		{[]int64{17}, 325}, {[]int64{17}, 326}, {[]int64{17}, 327}},
+		{[]int64{27}, 300}, {[]int64{27}, 301}, {[]int64{27}, 302},
+		{[]int64{17}, 325}, {[]int64{17}, 326}, {[]int64{17}, 327},
+		{[]int64{17}, 250}, {[]int64{17}, 251}, {[]int64{17}, 252}},
 	58: {{[]int64{13}, 175}, {[]int64{29}, 200}, {[]int64{13}, 150}, {[]int64{12}, 250}},
 	59: {{[]int64{13}, 175}, {[]int64{29}, 200}, {[]int64{13}, 150}, {[]int64{12}, 250}, {[]int64{12}, 251}, {[]int64{12}, 252}},
 }
@@ -226,14 +237,9 @@ func hasIndexedBaitPair(rigType int64) bool {
 }
 
 // slotIndicesFor 返回指定钓组类型和品类对应的规范索引列表。
+// 模板声明的槽位优先；模板没声明饵位的钓组沿用 350/351 双饵约定。
 func slotIndicesFor(rigType, category int64) []int64 {
-	if category == 27 && rigType != 0 && hasIndexedBaitPair(rigType) {
-		return []int64{350, 351}
-	}
 	tpl := rigSlotTemplates[rigType]
-	if len(tpl) == 0 {
-		return nil
-	}
 	var out []int64
 	for _, s := range tpl {
 		for _, c := range s.Cats {
@@ -242,7 +248,22 @@ func slotIndicesFor(rigType, category int64) []int64 {
 			}
 		}
 	}
-	return out
+	if len(out) > 0 {
+		return out
+	}
+	if category == catBait && rigType != 0 && hasIndexedBaitPair(rigType) {
+		return []int64{350, 351}
+	}
+	return nil
+}
+
+// baitSlotBase 返回该钓组天然饵位索引的起点。
+// 声明了饵位段的钓组用它的首索引（rig57 为 300），其余沿用 350。
+func baitSlotBase(rigType int64) int64 {
+	if idxs := slotIndicesFor(rigType, catBait); len(idxs) > 0 {
+		return idxs[0]
+	}
+	return 350
 }
 
 // uniqueIndices 去掉重复的规范索引。
@@ -465,6 +486,48 @@ func (s *Server) releaseRigComponentItem(ctx context.Context, row *store.Item) *
 	return rel
 }
 
+// normalizeBaitIndexes 把旧档里落在 350 段的天然饵改写到钓组声明的饵位索引。
+//
+// rig57 客户端的「拟饵或海饵」位是 300–302：旧实现把天然饵一律写成 350，
+// 客户端在自己的 300 段找不到组件，表现为饵装不上、界面上也没有这一行，
+// 玩家连拆都拆不掉。rig55/56 的 350/351 本身合法，保持不动。
+//
+// 落位必须挑**空位**：300 常常已被同支线的拟饵/弓角占着，按 ordinal 硬推
+// 会和它撞索引，被 dedupeRigComponents 当重复槽退回背包。
+func normalizeBaitIndexes(rigType int64, comps map[int64]rigComp) bool {
+	idxs := slotIndicesFor(rigType, catBait)
+	if len(idxs) == 0 {
+		return false
+	}
+	used := map[int64]bool{}
+	var pending []int64
+	for key, comp := range comps {
+		if rigCompCategory(key) == catBait && !extraIsTargetIndex(catBait, comp.Extra, rigType) {
+			pending = append(pending, key)
+			continue
+		}
+		used[canonicalIndexForOrdinal(rigCompCategory(key), comp.Extra, rigType, rigCompOrdinal(key))] = true
+	}
+	if len(pending) == 0 {
+		return false
+	}
+	sort.Slice(pending, func(i, j int) bool { return rigCompOrdinal(pending[i]) < rigCompOrdinal(pending[j]) })
+	for _, key := range pending {
+		chosen := idxs[0]
+		for _, idx := range idxs {
+			if !used[idx] {
+				chosen = idx
+				break
+			}
+		}
+		used[chosen] = true
+		comp := comps[key]
+		comp.Extra = chosen
+		comps[key] = comp
+	}
+	return true
+}
+
 // canonicalIndex 返回品类在 f5 组件中的规范索引。
 // 客户端给出的合法槽位索引会保留；其余情况使用模板规范值。
 func canonicalIndex(category, clientIndex int64, rigType int64) int64 {
@@ -488,9 +551,27 @@ func canonicalIndex(category, clientIndex int64, rigType int64) int64 {
 // canonicalIndexForOrdinal 返回同品类第 ordinal 个实例的规范索引。
 // 合法客户端索引优先，否则使用模板中对应序号的槽。
 func canonicalIndexForOrdinal(category, clientIndex, rigType, ordinal int64) int64 {
-	if category == 27 {
-		if ordinal == 1 && hasIndexedBaitPair(rigType) {
-			return 351
+	// 天然饵：钓组声明了饵位（rig55/56 的 350/351、rig57 的 300–302）时
+	// 以客户端上报的索引为准，否则按序号取模板槽；都没声明时沿用 350。
+	if category == catBait && rigType != 0 {
+		if idxs := slotIndicesFor(rigType, catBait); len(idxs) > 0 {
+			// 350/351 双饵位沿用旧约定：第二份固定 351，旧档两条 350
+			// 靠数组次序恢复成 350/351（rig_marine_bottom_bait_test.go）。
+			if hasIndexedBaitPair(rigType) {
+				if ordinal == 1 {
+					return 351
+				}
+				return 350
+			}
+			for _, idx := range idxs {
+				if clientIndex == idx {
+					return idx
+				}
+			}
+			if ordinal >= 0 && ordinal < int64(len(idxs)) {
+				return idxs[ordinal]
+			}
+			return idxs[0]
 		}
 		return 350
 	}
@@ -820,7 +901,13 @@ func (s *Server) reconcileRigProjection(ctx context.Context, rodGUID string, col
 	stored := fields[idx].Val
 	name, rigType, _ := rigIdentity(stored)
 	comps := rigCompsOf(stored)
+	// 旧档里 rig57 的天然饵被写成 350（客户端饵位是 300–302），先归一索引再
+	// 去重，否则两份 350 会在去重阶段被并成一份、还原不出两条支线的饵。
+	changed := normalizeBaitIndexes(rigType, comps)
 	if s.dedupeRigComponents(ctx, row.UID, rodGUID, rigType, comps, collect...) {
+		changed = true
+	}
+	if changed {
 		depth := rigDepthOf(stored, defaultDepthFor(name, rigType))
 		fields[idx].Val = buildRig153Like(stored, name, rigType, comps, depth, rigClipOf(stored))
 		s.saveItemFields(ctx, row, fields)
@@ -1606,15 +1693,17 @@ func (s *Server) rigSetTarget(ctx context.Context, parentGUID string, slot int64
 		}
 		return 0, ""
 	}
-	// 天然饵只有显式第二饵位才组成双饵；普通换饵仍替换第一饵。
-	if slot == 27 {
+	rt := s.rigTypeForWrite(ctx, parentGUID)
+	// 模板声明了饵位（rig55/56 的 350/351、rig57 的 300–302）时走通用路径：
+	// 同索引换饵、新索引分配空闲序号。只有未声明饵位的旧钓组沿用
+	// 「350+序号」的兼容规则，避免把第二份饵并进第一饵。
+	if slot == catBait && len(slotIndicesFor(rt, catBait)) == 0 {
 		ordinal := int64(0)
-		if slotCount := int64(baitSlotCount(s.rigTypeForWrite(ctx, parentGUID))); extra > 350 && extra < 350+slotCount {
+		if slotCount := int64(baitSlotCount(rt)); extra > 350 && extra < 350+slotCount {
 			ordinal = extra - 350
 		}
 		return ordinal, comps[rigCompKey(slot, ordinal)].GUID
 	}
-	rt := s.rigTypeForWrite(ctx, parentGUID)
 	idxs := uniqueIndices(slotIndicesFor(rt, slot))
 	limit := len(idxs)
 	if slot == catLure && limit < 2 {
@@ -1952,15 +2041,38 @@ func (s *Server) rigRemoveComponent(ctx context.Context, uid int64, parentGUID s
 
 // rigRemoveComponentInstance 处理 17/3，优先按请求中的 GUID 或序号定位组件；
 // 两者都缺失时才拆该品类第一件，避免误删同品类其他实例。
+// 返回主拆卸结果；级联拆下的子件见 rigRemoveComponentInstanceAll。
 func (s *Server) rigRemoveComponentInstance(ctx context.Context, uid int64, parentGUID string, slot int64, itemGUID string, extra int64) *rigDetachResult {
+	results := s.rigRemoveComponentInstanceAll(ctx, uid, parentGUID, slot, itemGUID, extra)
+	if len(results) == 0 {
+		return nil
+	}
+	return results[0]
+}
+
+// rigRemoveComponentInstanceAll 拆一件组件，并在拆支线引线时级联拆掉该支线上
+// 的钩、弓角、拟饵/海饵与吸引成分（见 cascadeBranchDetach）。
+// 返回值第一条是主件，其余是级联子件，调用方据此合并 800 快照。
+func (s *Server) rigRemoveComponentInstanceAll(ctx context.Context, uid int64, parentGUID string, slot int64, itemGUID string, extra int64) []*rigDetachResult {
 	// 拟饵钩位在实例 f0，不在 f5 组件表：按钩 GUID/序号直接改数组。
 	if prow, perr := s.DB.GetItemByGUID(ctx, parentGUID); perr == nil && isLureRow(prow) && (slot == catHook || slot == 0) {
-		return s.lureHookRemove(ctx, uid, parentGUID, itemGUID, extra)
+		if res := s.lureHookRemove(ctx, uid, parentGUID, itemGUID, extra); res != nil {
+			return []*rigDetachResult{res}
+		}
+		return nil
+	}
+	finish := func(res *rigDetachResult, removedExtra int64) []*rigDetachResult {
+		if res == nil {
+			return nil
+		}
+		out := []*rigDetachResult{res}
+		out = append(out, s.cascadeBranchDetach(ctx, parentGUID, slot, removedExtra)...)
+		return out
 	}
 	comps := s.storedRigComponents(ctx, parentGUID)
 	if validRigGUID(itemGUID) {
 		if key, comp, ok := rigCompKeyForGUID(comps, itemGUID); ok && rigCompCategory(key) == slot {
-			return s.rigDetachAt(ctx, parentGUID, slot, rigCompOrdinal(key), comp.GUID)
+			return finish(s.rigDetachAt(ctx, parentGUID, slot, rigCompOrdinal(key), comp.GUID), comp.Extra)
 		}
 	}
 	keys := rigCompKeysOfCategory(comps, slot)
@@ -1968,22 +2080,62 @@ func (s *Server) rigRemoveComponentInstance(ctx context.Context, uid int64, pare
 		if extra != 0 && comps[key].Extra != extra {
 			continue
 		}
-		return s.rigDetachAt(ctx, parentGUID, slot, rigCompOrdinal(key), comps[key].GUID)
+		return finish(s.rigDetachAt(ctx, parentGUID, slot, rigCompOrdinal(key), comps[key].GUID), comps[key].Extra)
 	}
 	if len(keys) > 0 {
 		key := keys[0]
-		return s.rigDetachAt(ctx, parentGUID, slot, rigCompOrdinal(key), comps[key].GUID)
+		return finish(s.rigDetachAt(ctx, parentGUID, slot, rigCompOrdinal(key), comps[key].GUID), comps[key].Extra)
 	}
 	// 非竿容器没有 f5，回退到索引表的第一件。
 	if rows, err := s.DB.ListRigComponents(ctx, parentGUID); err == nil {
 		for _, c := range rows {
 			if c.Slot == slot && (extra == 0 || c.Extra == extra) {
-				return s.rigDetachAt(ctx, parentGUID, c.Slot, c.Ordinal, c.GUID)
+				return finish(s.rigDetachAt(ctx, parentGUID, c.Slot, c.Ordinal, c.GUID), c.Extra)
 			}
 		}
 	}
 	s.log.Info("拆卸：槽位无组件（忽略）", "parent", shortGUID(parentGUID), "slot", slot)
 	return nil
+}
+
+// cascadeBranchDetach 拆掉链斗式的支线引线后，把该支线上的钩、弓角、拟饵/海饵
+// 与吸引成分一并退回背包。
+//
+// 实机证据（2026-12-11，rig57 竿 3cdbfe32）：客户端以支线引线为锚点，引线拆掉
+// 后该支线其余组件在界面上仍显示，但点「拆」不再发 17/3（12:06:16 起日志零
+// 请求），竿上却还挂着钩和荧光管，玩家彻底拆不下来。客户端不会自己级联，
+// 服务端不补齐就是死锁。
+// 索引按支线序号对齐：引线 150+i ↔ 钩/弓角 250+i ↔ 拟饵/海饵 300+i ↔ 吸引成分 325+i。
+func (s *Server) cascadeBranchDetach(ctx context.Context, parentGUID string, slot, extra int64) []*rigDetachResult {
+	if slot != catLead || extra < 150 || extra > 152 {
+		return nil
+	}
+	if s.rigTypeForWrite(ctx, parentGUID) != rigTypeMarinePaternoster {
+		return nil
+	}
+	branch := extra - 150
+	var out []*rigDetachResult
+	for _, target := range []struct{ cat, idx int64 }{
+		{catHook, 250 + branch},
+		{catLure, 250 + branch}, // 弓角软饵占的是钩位
+		{catLure, 300 + branch}, // 拟饵
+		{catBait, 300 + branch}, // 天然饵
+		{catLure, 325 + branch}, // 吸引成分
+	} {
+		comps := s.storedRigComponents(ctx, parentGUID)
+		for key, comp := range comps {
+			if rigCompCategory(key) != target.cat || comp.Extra != target.idx {
+				continue
+			}
+			if res := s.rigDetachAt(ctx, parentGUID, target.cat, rigCompOrdinal(key), comp.GUID); res != nil {
+				out = append(out, res)
+			}
+			break
+		}
+	}
+	_, _ = s.DB.SQL.ExecContext(ctx, `DELETE FROM rod_setting WHERE guid=? AND key=?`,
+		parentGUID, fmt.Sprintf("rebait:%d", branch))
+	return out
 }
 
 // rigRemoveItemComponent 按物品 GUID 拆下组件，供不带显式槽位的删除命令使用。
@@ -3041,13 +3193,24 @@ func hRodRemoveComp(ctx *Ctx) ([]byte, bool) {
 	}
 	parentGUID := guids[0]
 	cctx := ctx.Sess.pushCtx()
-	res := srv.rigRemoveComponentInstance(cctx, ctx.Sess.Userid, parentGUID, slot, itemGUID, extra)
-	body, err := proto.EncodeValue(
-		srv.buildDetachSnapshot(cctx, parentGUID, res), ctx.Sess.Table())
+	// 级联拆下的支线子件必须和引线一起进同一个 800 快照，
+	// 否则客户端只在竿树上看到它们消失，背包却不刷新。
+	results := srv.rigRemoveComponentInstanceAll(cctx, ctx.Sess.Userid, parentGUID, slot, itemGUID, extra)
+	var res *rigDetachResult
+	if len(results) > 0 {
+		res = results[0]
+	}
+	var snap *proto.Value
+	if len(results) > 1 {
+		snap = srv.buildDetachSnapshotAll(cctx, parentGUID, results)
+	} else {
+		snap = srv.buildDetachSnapshot(cctx, parentGUID, res)
+	}
+	body, err := proto.EncodeValue(snap, ctx.Sess.Table())
 	if err != nil {
 		return nil, false
 	}
-	srv.queueSourceStackRefresh(ctx, res)
+	srv.queueSourceStackRefresh(ctx, results...)
 	// 800 f1 只更新物品数据，客户端的竿 3D 建模不在 f1 原位更新时重建——
 	// 装轮可见是随后 17/7 取竿的 158 重建在起作用，拆轮没有后续取竿，模型
 	// 就把轮留在竿上（线上 2026-11-12 实锤：17/3 已回 f4=空的竿树，建模仍挂轮）。

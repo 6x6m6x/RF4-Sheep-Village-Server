@@ -23,13 +23,15 @@ import (
 )
 
 // TestPaternosterTemplateHasIndependentBranchSlots 锁定模板声明：三组支线
-// 各自的引线/钩索引互不重复，拟饵(300~302)与吸引成分(325~327)分组独立，
-// 钩与拟饵不得再共用 252。
+// 各自的引线/钩索引互不重复；拟饵段(300–302)与吸引成分段(325–327)分组独立；
+// 钩位(250–252)同时接受海钩与弓角软饵（客户端的「海钩或 Gummi Makk」）；
+// 天然饵落在拟饵/海饵段(300–302)，不得回落到 350。
 func TestPaternosterTemplateHasIndependentBranchSlots(t *testing.T) {
 	want := map[int64][]int64{
 		catLead: {175, 150, 151, 152},
 		29:      {200},
-		catLure: {300, 301, 302, 325, 326, 327},
+		catLure: {300, 301, 302, 325, 326, 327, 250, 251, 252},
+		catBait: {300, 301, 302},
 		catHook: {250, 251, 252},
 	}
 	for cat, expected := range want {
@@ -47,9 +49,10 @@ func TestPaternosterTemplateHasIndependentBranchSlots(t *testing.T) {
 	for _, idx := range slotIndicesFor(57, catHook) {
 		hookIdx[idx] = true
 	}
-	for _, idx := range slotIndicesFor(57, catLure) {
+	// 拟饵段（300–302）不能和钩位同索引，否则会被去重互相顶掉。
+	for _, idx := range []int64{300, 301, 302} {
 		if hookIdx[idx] {
-			t.Fatalf("rig57 钩位 %d 仍被拟饵共用：两者会互相顶掉", idx)
+			t.Fatalf("rig57 拟饵槽位 %d 与钩位重叠", idx)
 		}
 	}
 }
@@ -234,5 +237,176 @@ func TestSwitchToPaternosterDropsStaleArmSlots(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Fatalf("rig_component 仍有倒钓臂残留：slot=%d extra=%d", slot, extra)
+	}
+}
+
+// paternosterMountRet 装一件组件并返回挂载实例 GUID。
+func paternosterMountRet(t *testing.T, s *Server, rod string, slot int64, itemID string, extra int64) string {
+	t.Helper()
+	ctx := context.Background()
+	item, err := s.CreateItem(ctx, 1000001, itemID, "backpack", 1)
+	if err != nil {
+		t.Fatalf("造 %s 失败: %v", itemID, err)
+	}
+	res := s.rigSetComponent(ctx, 1000001, rod, slot, item.GUID, extra,
+		rigSetOpts{ParentType: familyRod, EnforceCategory: true})
+	if res.Rejected || res.MountedGUID == "" {
+		t.Fatalf("装配 slot=%d extra=%d %s 被拒: %+v", slot, extra, itemID, res)
+	}
+	return res.MountedGUID
+}
+
+// TestPaternosterGummiKeepsHookSlotIndex 复现 2026-12-11 实机：客户端把弓角软饵
+// 报在钩位索引 250（「海钩或 Gummi Makk」位）。旧实现按 ordinal 兜底到 326，
+// 与吸引成分同索引互顶——表现为装弓角失败且吸引成分被退回背包。
+func TestPaternosterGummiKeepsHookSlotIndex(t *testing.T) {
+	s, _ := newRigTestServer(t)
+	rod := paternosterTestRod(t, s)
+
+	paternosterMount(t, s, rod, 13, "sh_leader_40815", 150)
+	paternosterMount(t, s, rod, 12, "clas_20163", 250)
+	paternosterMount(t, s, rod, 17, "fire_stick_003", 325)
+	gummi := paternosterMountRet(t, s, rod, 17, "gmh_20952_1", 250)
+
+	comps := paternosterComps(t, s, rod)
+	if key, comp, ok := rigCompKeyForGUID(comps, gummi); !ok {
+		t.Fatalf("弓角没挂到竿上")
+	} else if comp.Extra != 250 {
+		t.Fatalf("弓角落库索引 = %d，期望 250（钩位）；整组 = %v", comp.Extra, comps)
+	} else if rigCompCategory(key) != catLure {
+		t.Fatalf("弓角品类 = %d，期望 17", rigCompCategory(key))
+	}
+	// 吸引成分不能被推走。
+	found := false
+	for _, c := range comps {
+		if c.Category == catLure && c.Extra == 325 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("装弓角把 325 的吸引成分挤掉了：%v", comps)
+	}
+	// 同一钩位的海钩被弓角替换（客户端一位二选一）。
+	for _, c := range comps {
+		if c.Category == catHook && c.Extra == 250 {
+			t.Fatalf("钩位 250 上同时存在海钩与弓角")
+		}
+	}
+}
+
+// TestPaternosterBaitKeepsClientIndexes 复现另一条实机缺陷：天然饵上报 300–302
+// （「拟饵或海饵」位），旧实现无条件写成 350，客户端在 300 段看不到这一行，
+// 饵既装不上也拆不掉。
+func TestPaternosterBaitKeepsClientIndexes(t *testing.T) {
+	s, _ := newRigTestServer(t)
+	rod := paternosterTestRod(t, s)
+	for _, extra := range []int64{151, 251, 301, 326} {
+		_ = extra
+	}
+	// 故意打乱顺序：先第二支线，再第一、第三，验证不是按序号顺推。
+	for _, extra := range []int64{301, 300, 302} {
+		paternosterMount(t, s, rod, catBait, "bait_dreissena", extra)
+	}
+	comps := paternosterComps(t, s, rod)
+	got := map[int64]string{}
+	for _, c := range comps {
+		if c.Category == catBait {
+			got[c.Extra] = c.GUID
+		}
+	}
+	for _, extra := range []int64{300, 301, 302} {
+		if _, ok := got[extra]; !ok {
+			t.Fatalf("饵没有落在客户端索引 %d 上，实得 %v", extra, got)
+		}
+	}
+	if _, bad := got[350]; bad {
+		t.Fatalf("饵仍被写到 350，客户端看不到：%v", got)
+	}
+	if len(got) != 3 {
+		t.Fatalf("三个饵位应各有一份饵，实得 %v", got)
+	}
+}
+
+// TestPaternosterRemoveLeaderCascadesBranch 复现「拆掉支线引线后，该支线的钩和
+// 吸引成分拆不下来」：客户端在无锚点时不再发 17/3，服务端必须级联拆掉子件。
+func TestPaternosterRemoveLeaderCascadesBranch(t *testing.T) {
+	s, db := newRigTestServer(t)
+	ctx := context.Background()
+	rod := paternosterTestRod(t, s)
+
+	paternosterMount(t, s, rod, 29, "pyrsinker_30026", 200)
+	paternosterMount(t, s, rod, 13, "sh_leader_40815", 175)
+
+	// 第二支线整套。
+	leader2 := paternosterMountRet(t, s, rod, 13, "sh_leader_40815", 151)
+	hook2 := paternosterMountRet(t, s, rod, 12, "clas_20163", 251)
+	bait2 := paternosterMountRet(t, s, rod, catBait, "bait_dreissena", 301)
+	tube2 := paternosterMountRet(t, s, rod, 17, "fire_stick_003", 326)
+	// 第三支线留一组作对照。
+	leader3 := paternosterMountRet(t, s, rod, 13, "sh_leader_40815", 152)
+	hook3 := paternosterMountRet(t, s, rod, 12, "clas_20163", 252)
+
+	if res := s.rigRemoveComponentInstance(ctx, 1000001, rod, catLead, leader2, 151); res == nil {
+		t.Fatal("拆引线失败")
+	}
+	comps := paternosterComps(t, s, rod)
+	for _, g := range []string{hook2, bait2, tube2, leader2} {
+		if _, _, ok := rigCompKeyForGUID(comps, g); ok {
+			t.Fatalf("拆引线后支线子件 %s 仍挂在竿上", shortGUID(g))
+		}
+		row, err := db.GetItemByGUID(ctx, g)
+		if err != nil || row == nil {
+			t.Fatalf("支线子件 %s 不在库中", shortGUID(g))
+		}
+		if row.Container != "backpack" {
+			t.Fatalf("支线子件 %s 没有退回背包：container=%s", shortGUID(g), row.Container)
+		}
+	}
+	// 其他支线不受影响。
+	for _, g := range []string{leader3, hook3} {
+		if _, _, ok := rigCompKeyForGUID(comps, g); !ok {
+			t.Fatalf("拆第二支线的引线误伤了其他支线：%s", shortGUID(g))
+		}
+	}
+}
+
+// TestNormalizeLegacyPaternosterBaitIndex 锁定旧档归一：rig57 上历史遗留的
+// 350 饵位要改写到 300 段；rig55/56 的 350/351 本身合法，不得改写。
+func TestNormalizeLegacyPaternosterBaitIndex(t *testing.T) {
+	comps := map[int64]rigComp{
+		rigCompKey(catBait, 0): {Category: catBait, Ordinal: 0, GUID: "a", Extra: 350},
+		rigCompKey(catBait, 1): {Category: catBait, Ordinal: 1, GUID: "b", Extra: 350},
+	}
+	if !normalizeBaitIndexes(rigTypeMarinePaternoster, comps) {
+		t.Fatal("旧档 350 饵位没有被归一")
+	}
+	if got := comps[rigCompKey(catBait, 0)].Extra; got != 300 {
+		t.Fatalf("第一份饵 = %d，期望 300", got)
+	}
+	if got := comps[rigCompKey(catBait, 1)].Extra; got != 301 {
+		t.Fatalf("第二份饵 = %d，期望 301", got)
+	}
+
+	marine := map[int64]rigComp{
+		rigCompKey(catBait, 0): {Category: catBait, Ordinal: 0, GUID: "c", Extra: 350},
+		rigCompKey(catBait, 1): {Category: catBait, Ordinal: 1, GUID: "d", Extra: 351},
+	}
+	if normalizeBaitIndexes(55, marine) {
+		t.Fatal("rig55 的 350/351 是合法饵位，不应被改写")
+	}
+}
+
+// TestNormalizeLegacyBaitSkipsOccupiedSlot 旧档归一必须让开已被拟饵/弓角占用的
+// 300：否则饵和弓角落在同一索引，会被去重当重复槽退回背包（2026-12-11 实机）。
+func TestNormalizeLegacyBaitSkipsOccupiedSlot(t *testing.T) {
+	comps := map[int64]rigComp{
+		rigCompKey(catLure, 0): {Category: catLure, Ordinal: 0, GUID: "lure300", Extra: 300},
+		rigCompKey(catBait, 0): {Category: catBait, Ordinal: 0, GUID: "bait350", Extra: 350},
+	}
+	if !normalizeBaitIndexes(rigTypeMarinePaternoster, comps) {
+		t.Fatal("旧档 350 饵位没有被归一")
+	}
+	if got := comps[rigCompKey(catBait, 0)].Extra; got != 301 {
+		t.Fatalf("饵位 = %d，期望 301（300 已被弓角占用）", got)
 	}
 }

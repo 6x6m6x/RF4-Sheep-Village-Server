@@ -337,39 +337,7 @@ func hDynamicRodBreak(ctx *Ctx) ([]byte, bool) {
 				ctx.ReplyFailure("System.OperationCanceledException", srv.chatText(msgGearBreakCanceled))
 				return nil, true
 			}
-			st.mu.Lock()
-			if st.biteTimer != nil {
-				st.biteTimer.Stop()
-			}
-			pending := st.Pending
-			if outcome.KeepFight {
-				// 官服断轮：轮子坏了收不动线，但钓组与鱼都还在，搏鱼继续。
-				// 这里不能清 Pending/Hooked，否则客户端按跑鱼收尾、整轮直接结束；
-				// 后续等客户端断线(17/9)或玩家剪线(17/10)再收尾。
-			} else {
-				st.Pending = nil
-				st.CastActive = false
-				st.Hooked = false
-				st.Resolved = true
-				if !outcome.LineBroken && !outcome.ReelDamaged && !outcome.ComponentBroken {
-					st.GearGuid = ""
-				}
-			}
-			st.mu.Unlock()
-			switch {
-			case outcome.KeepFight:
-				// 鱼仍咬钩，不记跑鱼。
-			case outcome.ReelDamaged:
-				// 泄力打滑/摩擦片磨穿：鱼借线跑了。
-				srv.bumpFishingCounter(ctx.Sess.Userid, "escapes")
-			case outcome.LineBroken:
-				srv.bumpFishingCounter(ctx.Sess.Userid, "line_breaks")
-			case outcome.ComponentBroken:
-				// 钩/拟饵等终端件断裂：竿仍在手上，钓组摘除损坏件。
-				srv.bumpFishingCounter(ctx.Sess.Userid, "component_breaks")
-			default:
-				srv.bumpFishingCounter(ctx.Sess.Userid, "rod_breaks")
-			}
+			pending := srv.applyGearBreakState(ctx, st, outcome)
 			obj, berr := buildGearBreakResult(outcome)
 			if berr != nil {
 				return nil, false
@@ -385,56 +353,13 @@ func hDynamicRodBreak(ctx *Ctx) ([]byte, bool) {
 			// 断件会改变竿/轮的耐久与装配状态，需要全量同步刷新客户端物品模型。
 			// 断竿时配件只是摘回背包，11028 的移除清单会让客户端先删掉本地模型，
 			// 所以刷新必须排在回包之后，否则配件要到重登才重新出现。
-			// 轮子只掉耐久、不进移除清单：不把 BrokenGUID 一并推过去的话，
-			// 客户端缓存停在旧耐久，玩家看不到"损坏"。
-			syncGUIDs := append([]string(nil), outcome.RemovedGUIDs...)
-			// 拆分子饵并回来源堆时，来源堆数量变了但客户端没有收到 4/22，
-			// 需要和移除件一起刷新，否则背包仍显示旧数量。
-			syncGUIDs = append(syncGUIDs, outcome.StackRefreshGUIDs...)
-			if g := strings.TrimSpace(outcome.BrokenGUID); g != "" {
-				syncGUIDs = append(syncGUIDs, g)
-			}
-			reelBroken := outcome.ReelBroken
-			frictionWorn := outcome.FrictionWorn
-			keepFight := outcome.KeepFight
-			ctx.AfterResponse(func() {
-				ctx.Sess.Push4_22Items(syncGUIDs)
-				switch {
-				case keepFight:
-					// 官服断轮：鱼还咬着钩，只是收不动线。
-					ctx.Sess.pushSystemChat(srv.chatText(msgReelBrokenHooked))
-				case reelBroken:
-					// 轮子本体耐久归零，整体损坏。
-					ctx.Sess.pushSystemChat(srv.chatText(msgReelBroken))
-				case frictionWorn:
-					// 摩擦片磨穿、泄力失效，本体没坏，换摩擦片即可。
-					ctx.Sess.pushSystemChat(srv.chatText(msgFrictionWorn))
-				}
-			})
-			if keepFight {
+			ctx.AfterResponse(func() { srv.pushGearBreakVisuals(ctx, outcome) })
+			if outcome.KeepFight {
 				// 鱼仍咬钩：不推跑鱼提示，搏鱼等 17/9/17/10 收尾。
 				return body, true
 			}
 			// 断件必丢鱼：11028 只表达装备损坏，另经聊天频道提示跑鱼。
-			reason := "断竿"
-			switch {
-			case outcome.ComponentBroken:
-				reason = "钓组组件断裂"
-			case outcome.ReelBroken:
-				// 轮子本体磨穿，真坏了。
-				reason = "渔线轮超载"
-			case outcome.FrictionWorn:
-				// 摩擦片磨穿、泄力失效：鱼借线跑了，轮子本体没坏。
-				reason = "泄力失效"
-			case outcome.ReelDamaged:
-				// 泄力打滑：鱼借线跑了，摩擦片只是轻微磨损。
-				reason = "泄力打滑"
-			case outcome.LineBroken && outcome.BreakPart == "leader":
-				reason = "断子线"
-			case outcome.LineBroken:
-				reason = "断主线"
-			}
-			srv.notifyFishEscape(ctx.Sess, pending, reason)
+			srv.notifyFishEscape(ctx.Sess, pending, gearBreakEscapeReason(outcome))
 			return body, true
 		}
 		ctx.Log.Warn("17/9 断件处理失败", "rod", shortGUID(rodGUID), "err", err)
@@ -464,6 +389,94 @@ func hDynamicRodBreak(ctx *Ctx) ([]byte, bool) {
 		return nil, false
 	}
 	return body, true
+}
+
+// applyGearBreakState 把一次断件结果落到会话状态：停咬钩定时器、按 KeepFight
+// 决定是否清鱼、计对应失败次数，返回断件前的待结算鱼。
+// 17/9 与 14/8 补判共用同一条终态路径，避免两套清理漂移出幽灵行。
+func (s *Server) applyGearBreakState(ctx *Ctx, st *FishState, outcome *gearBreakOutcome) *RolledFish {
+	st.mu.Lock()
+	if st.biteTimer != nil {
+		st.biteTimer.Stop()
+	}
+	pending := st.Pending
+	if !outcome.KeepFight {
+		st.Pending = nil
+		st.CastActive = false
+		st.Hooked = false
+		st.Resolved = true
+		if !outcome.LineBroken && !outcome.ReelDamaged && !outcome.ComponentBroken {
+			st.GearGuid = ""
+		}
+	}
+	st.mu.Unlock()
+	switch {
+	case outcome.KeepFight:
+		// 鱼仍咬钩，不记跑鱼。
+	case outcome.ReelDamaged:
+		// 泄力打滑/摩擦片磨穿：鱼借线跑了。
+		s.bumpFishingCounter(ctx.Sess.Userid, "escapes")
+	case outcome.LineBroken:
+		s.bumpFishingCounter(ctx.Sess.Userid, "line_breaks")
+	case outcome.ComponentBroken:
+		// 钩/拟饵等终端件断裂：竿仍在手上，钓组摘除损坏件。
+		s.bumpFishingCounter(ctx.Sess.Userid, "component_breaks")
+	default:
+		s.bumpFishingCounter(ctx.Sess.Userid, "rod_breaks")
+	}
+	return pending
+}
+
+// pushGearBreakVisuals 刷新断件后的物品模型并补断作文案。
+// 17/9 在响应之后执行；补判没有响应，直接执行。
+// 轮子只掉耐久、不进移除清单：不把 BrokenGUID 一并推过去的话，
+// 客户端缓存停在旧耐久，玩家看不到"损坏"。
+func (s *Server) pushGearBreakVisuals(ctx *Ctx, outcome *gearBreakOutcome) {
+	if ctx == nil || ctx.Sess == nil || outcome == nil {
+		return
+	}
+	syncGUIDs := append([]string(nil), outcome.RemovedGUIDs...)
+	// 拆分子饵并回来源堆时，来源堆数量变了但客户端没有收到 4/22，
+	// 需要和移除件一起刷新，否则背包仍显示旧数量。
+	syncGUIDs = append(syncGUIDs, outcome.StackRefreshGUIDs...)
+	if g := strings.TrimSpace(outcome.BrokenGUID); g != "" {
+		syncGUIDs = append(syncGUIDs, g)
+	}
+	ctx.Sess.Push4_22Items(syncGUIDs)
+	switch {
+	case outcome.KeepFight:
+		// 官服断轮：鱼还咬着钩，只是收不动线。
+		ctx.Sess.pushSystemChat(s.chatText(msgReelBrokenHooked))
+	case outcome.ReelBroken:
+		// 轮子本体耐久归零，整体损坏。
+		ctx.Sess.pushSystemChat(s.chatText(msgReelBroken))
+	case outcome.FrictionWorn:
+		// 摩擦片磨穿、泄力失效，本体没坏，换摩擦片即可。
+		ctx.Sess.pushSystemChat(s.chatText(msgFrictionWorn))
+	}
+}
+
+// gearBreakEscapeReason 把断件结果翻译成跑鱼播报原因。
+func gearBreakEscapeReason(outcome *gearBreakOutcome) string {
+	reason := "断竿"
+	switch {
+	case outcome.ComponentBroken:
+		reason = "钓组组件断裂"
+	case outcome.ReelBroken:
+		// 轮子本体磨穿，真坏了。
+		reason = "渔线轮超载"
+	case outcome.FrictionWorn:
+		// 摩擦片磨穿、泄力失效：鱼借线跑了，轮子本体没坏。
+		reason = "泄力失效"
+	case outcome.ReelDamaged:
+		// 泄力打滑：鱼借线跑了，摩擦片只是轻微磨损。
+		reason = "泄力打滑"
+	case outcome.LineBroken && outcome.BreakPart == "leader":
+		reason = "断子线"
+	case outcome.LineBroken:
+		reason = "断主线"
+	}
+	return reason
 }
 
 // hRodCutLine 17/10 rod/cutline：玩家按 X 主动剪线。

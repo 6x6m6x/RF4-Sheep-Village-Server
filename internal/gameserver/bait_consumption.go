@@ -998,7 +998,7 @@ func (s *Server) reloadBaitForCast(ctx context.Context, uid int64, rod string) (
 			}
 			request.HookGUID = comps[hooks[0]].GUID
 		}
-		_, targetHook, present := rigCompKeyForGUID(comps, request.HookGUID)
+		hookKey, _, present := rigCompKeyForGUID(comps, request.HookGUID)
 		if !present {
 			if _, err := s.DB.SQL.ExecContext(ctx, `DELETE FROM rod_setting WHERE guid=? AND key=?`, rod, key); err != nil {
 				return out, err
@@ -1016,11 +1016,10 @@ func (s *Server) reloadBaitForCast(ctx context.Context, uid int64, rod string) (
 					break
 				}
 			}
-			if hasFixedMarineBaitSlots(rigType) {
-				// 固定饵位不能按剩余件数追加：仅剩 351 时补第一钩会覆盖它。
-				if targetHook.Extra == 250 || targetHook.Extra == 251 {
-					mountOrdinal = targetHook.Extra - 250
-				}
+			// 饵位按支线序号固定（rig55/56 的 350/351、rig57 的 300–302），
+			// 用钩所在支线的序号定位；按剩余饵数追加会覆盖前面支线的饵位。
+			if len(slotIndicesFor(rigType, catBait)) > 0 {
+				mountOrdinal = rigCompOrdinal(hookKey)
 				_, slotTaken := comps[rigCompKey(catBait, mountOrdinal)]
 				occupied = occupied || slotTaken
 			} else {
@@ -1061,7 +1060,7 @@ func (s *Server) reloadBaitForCast(ctx context.Context, uid int64, rod string) (
 			if baitQuantity(row) <= 0 {
 				continue
 			}
-			result := s.rigSetComponent(ctx, uid, rod, 27, guid, 350+mountOrdinal, rigSetOpts{ParentType: familyRod, EnforceCategory: true, SplitStack: true, KeepRebait: true})
+			result := s.rigSetComponent(ctx, uid, rod, 27, guid, baitSlotBase(rigType)+mountOrdinal, rigSetOpts{ParentType: familyRod, EnforceCategory: true, SplitStack: true, KeepRebait: true})
 			if result.Rejected || result.MountedGUID == "" {
 				return out, fmt.Errorf("自动补饵失败")
 			}
