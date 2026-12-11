@@ -6,6 +6,7 @@ package gameserver
 // 相同命令，因此这里只负责补齐缺失的处理。
 
 import (
+	"context"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"rf4server/internal/proto"
+	"rf4server/internal/store"
 	"rf4server/internal/wiregen"
 )
 
@@ -264,11 +266,27 @@ func setItemMarks(fields []proto.Field, class string, flag, op uint64) (before, 
 // 4/10 items/set_slot
 // ---------------------------------------------------------------------------
 
+// paperMapWireClass 是纸地图类的 wire_class（category 40 / type_id 143）。
+// 逆向证实（dbojlbebaca_plphdfehkjl @ 0x1807B60A0）其 field0
+// hpekgbnedon 承载小地图缩放档位：客户端冷启动从该字段恢复到 +0x78。
+// 全部纸地图（papermap_* 19 种）共用此类，故按 wire_class 动态识别，
+// 不写死任何单一地图的 GUID。
+const paperMapWireClass = "dbojlbebaca"
+
+// 缩放档位边界与客户端一致（ldofdbjkfjg: clamp [50,500]，步长 10）。
+const (
+	minimapZoomMin = 50
+	minimapZoomMax = 500
+)
+
 // hItemSetSlot 处理 4/10 items/set_slot，将物品绑定到指定容器格位。
 // 请求参数顺序为 [容器号, 物品 GUID, 槽位]。
 //
 // 同一槽位的原占用物品会被解绑回背包未指派格。目标物品同时更新
 // item.container、item.slot 和 container_slot 绑定。该命令不返回响应。
+//
+// 例外：纸地图（dbojlbebaca）在 container=0 时，第三个参数是小地图
+// 缩放档位而非槽位，改写 wire field0；其它容器下仍按放槽绑定处理。
 func hItemSetSlot(ctx *Ctx) ([]byte, bool) {
 	srv := ctx.Sess.Srv
 	if !srv.requireDB(ctx) {
@@ -292,6 +310,19 @@ func hItemSetSlot(ctx *Ctx) ([]byte, bool) {
 	if err != nil || row == nil || row.UID != ctx.Sess.Userid {
 		ctx.Log.Info("4/10 物品不存在，忽略", "guid", guidShort(guid))
 		return nil, true
+	}
+	// 纸地图 + container=0 是缩放上报的实证形态：两份 pcap 的 4/10 均为
+	// [0, guid, scale]，首参来自设置对象 +0x14（恒为 0）。据此分流，
+	// 非 0 容器的纸地图 4/10 仍是放槽请求，保留原绑定语义。
+	if row.WireClass == paperMapWireClass && container == 0 {
+		// 缩放档位缺失时按约定忽略，不写库、不落到放槽逻辑（否则会
+		// 把 container=0/slot=0 的无效绑定写进 container_slot）。
+		if len(ints) < 2 {
+			ctx.Log.Info("4/10 纸地图缩放上报参数不足，忽略", "guid", guidShort(guid))
+			return nil, true
+		}
+		// 客户端冷启动从 wire field0 读回缩放，故写 field0 而非 slot 列。
+		return srv.setPaperMapZoom(ctx, cctx, row, int64(ints[1]))
 	}
 	cname := containerEnumName(uint64(container))
 	// 格位绑定、原占用者解绑和物品位置必须同事务。container_slot.guid
@@ -336,6 +367,54 @@ func hItemSetSlot(ctx *Ctx) ([]byte, bool) {
 	}
 	ctx.Log.Info("4/10 绑定", "guid", guidShort(guid), "container", container, "slot", slot)
 	return nil, true // fire-and-forget，不返回响应
+}
+
+// setPaperMapZoom 把客户端上报的小地图缩放档位写入纸地图的 wire field0
+// （hpekgbnedon）。客户端冷启动从该字段读回并 clamp 到 ldofdbjkfjg+0x78，
+// 从而实现跨会话持久化。流程照抄 quivertip 的改字段落库模式。
+// 该命令 fire-and-forget，不返回响应。
+func (s *Server) setPaperMapZoom(ctx *Ctx, cctx context.Context, row *store.Item, raw int64) ([]byte, bool) {
+	scale := raw
+	if scale < minimapZoomMin {
+		scale = minimapZoomMin
+	} else if scale > minimapZoomMax {
+		scale = minimapZoomMax
+	}
+	// 客户端档位为 10 的倍数，对齐到最近档，避免落库非整档值。
+	scale = ((scale + 5) / 10) * 10
+	if scale < minimapZoomMin {
+		scale = minimapZoomMin
+	} else if scale > minimapZoomMax {
+		scale = minimapZoomMax
+	}
+
+	fields, err := FieldsFromJSON(row.FieldsJSON)
+	if err != nil {
+		ctx.Log.Warn("4/10 缩放：字段快照解析失败", "err", err)
+		return nil, true
+	}
+	if len(fields) < len(wiregen.ClassOps[row.WireClass]) {
+		fields = alignFieldsToOps(row, fields)
+	}
+	idx := fieldIdxByCS(row.WireClass, "hpekgbnedon")
+	if idx < 0 || idx >= len(fields) {
+		ctx.Log.Warn("4/10 缩放：纸地图无 field0(hpekgbnedon)", "class", row.WireClass, "idx", idx)
+		return nil, true
+	}
+	fields[idx].Op = "u32"
+	fields[idx].Num = ptrU64(uint64(scale))
+	bumpCreatedTicks(fields, row.WireClass)
+	fj, err := FieldsToJSON(fields)
+	if err != nil {
+		ctx.Log.Warn("4/10 缩放：字段快照序列化失败", "err", err)
+		return nil, true
+	}
+	if err := s.DB.UpdateItemFields(cctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID); err != nil {
+		ctx.Log.Warn("4/10 缩放：落库失败", "err", err)
+		return nil, true
+	}
+	ctx.Log.Info("4/10 小地图缩放已持久化", "guid", guidShort(row.GUID), "scale", scale)
+	return nil, true // fire-and-forget
 }
 
 func guidShort(g string) string {

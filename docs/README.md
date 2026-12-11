@@ -58,6 +58,16 @@
   specs/changes/wear-fight-time/spec.md。
 - [鱼的作用力对拍：官服抓包 vs 模拟器（2026-11-11）](根据实测包的鱼拉力修改后续建议.md)；
   后续方案见 [鱼拉力 P3 方案（存档，未开工）](鱼拉力P3方案-未测种覆盖与模型精化.md)。
+- [14/7 路亚深度字段实证分析与口径修正（2026-12-07）](analysis-lure-depth-from-14-7-2026-12-07.md)：
+  三份回环抓包确认 f1/f10 语义，区分相对水层与绝对饵深；结论落到
+  specs/changes/lure-depth-from-14-7/spec.md。
+- [浮水型鱼形硬饵收线不下沉分析（2026-12-08）](analysis-floating-lure-retrieve-sink-2026-12-08.md)：
+  一次性逆向/实测快照，解释 wire f1 作为下沉系数的消费链；结论落到
+  specs/changes/lure-retrieve-sink-f1/spec.md。
+
+- [右侧小地图缩放持久化分析（2026-12-11）](analysis-minimap-zoom-persistence-2026-12-11.md)：
+  一次性抓包/逆向快照，确认缩放走 4/10 上报、纸地图 wire field0 下发；结论落到
+  specs/changes/minimap-zoom-persistence/spec.md。
 
 ### 搏鱼物理与发鱼分析快照
 
@@ -96,30 +106,3 @@
 - [路亚脱钩率归因收敛：咬饵≠咬钩（2026-11-16）](路亚脱钩率分析-2026-11-16.md)：
   客户端两阶段模型（f0=1 叼住吐出 / f0=2 真脱钩）；结论已正式化为
   specs/changes/lure-f0-1-silent-spit-out/spec.md。
-- [14/7 路亚深度字段实证分析与口径修正（2026-12-07）](analysis-lure-depth-from-14-7-2026-12-07.md)：
-  三份回环抓包确认 f1/f10 语义，区分相对水层与绝对饵深；结论落到
-  specs/changes/lure-depth-from-14-7/spec.md。
-- [浮水型鱼形硬饵收线不下沉分析（2026-12-08）](analysis-floating-lure-retrieve-sink-2026-12-08.md)：
-  一次性逆向/实测快照，解释 wire f1 作为下沉系数的消费链；结论落到
-  specs/changes/lure-retrieve-sink-f1/spec.md。
-
-## 数据与字段
-
-- [装备字段路径清单与社区用法（2026-12-05）](analysis-equipment-fields-2026-12-05/README.md)：按物品类别整理字段路径、社区读法和待核项；不导入数据，不改服务端代码。
-
-## 工程约定
-
-- [仓库入口](../CLAUDE.md)：硬约束（红线）与事实入口表，Agent 必读。
-- [术语表](../CONTEXT.md)：跨模块共享术语，每条带反例。
-- [工程工作流](agents/workflow.md)：快速路径与约束路径的分级、门禁级别。
-- [变更记录约定](agents/issue-tracker.md)：`specs/changes` 目录与状态流转。
-- [管理界面功能对齐与工作区布局](../specs/changes/admin-ui-parity-and-layout/spec.md)：默认后台、启动器和玩家门户的功能恢复与布局验收草案。
-- [档案与技能树统一显示可用技能点](../specs/changes/issue-401-skill-points/spec.md)：Issue #401 的修复范围与验证状态。
-- [商店扣款前校验物品可下发性](../specs/changes/store-goods-wire-preflight/spec.md)：吸引成分购买可见性与异常商品拒购边界。
-- [嘬饵率与钩型几何解耦](../specs/changes/hook-nibble-decoupled-from-geometry/spec.md)：小钩不再按超载几何被判嘬饵，嘬饵率改为独立可调。
-- [领域文档约定](agents/domain.md)：文档地图、证据等级、对账表。
-- [ADR 0001](adr/0001-engineering-constraints.md)：为什么采用按风险分级的约束体系。
-
-长期能力契约在 `specs/capabilities/`，共 13 个域、16 份文件：协议契约、结算与终态、鱼口饵料与派鱼（拆为索引页 + 3 个子页）、
-装备载荷与断损、钓组装配、管理端与热更参数、经济与发放、玩家状态条、成就、游戏内查鱼、
-启动与进程装配、存储与幂等、工程质量。一次改动的规格在 `specs/changes/`。
