@@ -312,9 +312,13 @@ func TestFishQueryContactAndMailReplay(t *testing.T) {
 	}
 	foundUID := false
 	for _, it := range members.Items {
-		if it.Num == uint64(uid) { foundUID = true }
+		if it.Num == uint64(uid) {
+			foundUID = true
+		}
 	}
-	if !foundUID { t.Fatalf("联系人列表缺少已建档玩家 %d: %+v", uid, members) }
+	if !foundUID {
+		t.Fatalf("联系人列表缺少已建档玩家 %d: %+v", uid, members)
+	}
 	card := decodeWrappedBytes(t, env.invoke(t, 24, 19, proto.Args524(proto.U32(uint32(fishQueryContactUID)))))
 	if card.TypeID != 2002 || card.Fields[1].StrOr() != fishQueryContactName || card.Fields[3].U32() != 0 {
 		t.Fatalf("invalid contact card: %+v", card)
@@ -370,8 +374,12 @@ func TestSocialMembersAllPlayersAndAssistantPinned(t *testing.T) {
 	s, db := newProgressSrv(t)
 	const caller int64 = 1000001
 	const offline int64 = 2000002 // 建档但从不建立会话 = 离线玩家
-	if _, err := db.EnsureProfile(t.Context(), caller); err != nil { t.Fatal(err) }
-	if _, err := db.EnsureProfile(t.Context(), offline); err != nil { t.Fatal(err) }
+	if _, err := db.EnsureProfile(t.Context(), caller); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EnsureProfile(t.Context(), offline); err != nil {
+		t.Fatal(err)
+	}
 	sess := newMailTestSession(t, s, 1, caller)
 	env := &dlineTestEnv{srv: s, db: db, sess: sess.sess}
 	members := env.invoke(t, 24, 4, proto.Args524(proto.U32(0), proto.StrVal("")))
@@ -384,8 +392,12 @@ func TestSocialMembersAllPlayersAndAssistantPinned(t *testing.T) {
 	}
 	seenCaller, seenOffline := false, false
 	for _, it := range members.Items {
-		if it.Num == uint64(caller) { seenCaller = true }
-		if it.Num == uint64(offline) { seenOffline = true }
+		if it.Num == uint64(caller) {
+			seenCaller = true
+		}
+		if it.Num == uint64(offline) {
+			seenOffline = true
+		}
 	}
 	if !seenCaller || !seenOffline {
 		t.Fatalf("联系人缺少玩家(含离线): caller=%v offline=%v members=%+v", seenCaller, seenOffline, members)

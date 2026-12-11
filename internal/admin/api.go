@@ -510,7 +510,7 @@ var boolTunableKeys = map[string]bool{
 	"marine_layer_enabled": true, "happy_hour_enabled": true,
 	"grade_ratio_enabled": true, "fish_hunt_enabled": true,
 	"two_stage_hunt_enabled": true, "hook_nibble_enabled": true,
-	"float_f19_force_one": true,
+	"float_f19_force_one":       true,
 	"event_anniversary_enabled": true, "event_newyear_enabled": true,
 	"condition_health_enabled": true, "condition_fishing_pause_enabled": true,
 	"bite_pace_enabled": true,

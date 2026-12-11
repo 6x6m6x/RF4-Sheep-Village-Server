@@ -202,9 +202,9 @@ func TestConsumableEffectStackingDoesNotAffectRestore(t *testing.T) {
 // 判定标准：配置启用时，isDrink / isConsumable / hasConfiguredEffect 至少一个为真。
 func TestConsumableEffectUsableCombinations(t *testing.T) {
 	cases := []struct {
-		name    string
-		cfg     store.ConsumableEffectConfig
-		item    string
+		name string
+		cfg  store.ConsumableEffectConfig
+		item string
 	}{
 		{"酒+经验+恢复", store.ConsumableEffectConfig{ItemID: "rd_red_vine", Category: "wine",
 			XPPeak: .2, DurationSec: 600, RestoreKind: "coffee", RestoreAmount: .3, Enabled: true}, "rd_red_vine"},

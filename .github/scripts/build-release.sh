@@ -115,65 +115,71 @@ with open(dst, "w", encoding="utf-8") as f:
     f.write("\n")
 PY
 
-cat > "${STAGE}/快速开始.txt" <<EOF
-RF4 Sheep Village Server ${VERSION} 快速开始
+cat > "${STAGE}/QUICKSTART.txt" <<EOF
+RF4 Sheep Village Server ${VERSION} - Quick Start
 
 Commit: ${COMMIT_SHA}
-支持客户端版本：4.0.25034
+Supported client: 4.0.25034
 
-1. 安装证书
-   双击 certs\server.crt，选择“安装证书”。
-   证书存储位置选择“当前用户”或“本地计算机”。
-   将证书放入“受信任的根证书颁发机构”。
-   本证书仅用于本机测试，请勿用于公网服务。
+This is a LAN server simulator. Trusted LAN clients can connect; do NOT expose
+it to the public Internet.
 
-2. 修改 hosts
-   以管理员权限编辑：
-   C:\Windows\System32\drivers\etc\hosts
-   添加：
+1. Install the certificate
+   Double-click certs\server.crt and choose "Install Certificate".
+   Store it in "Current User" or "Local Computer", then place it in
+   "Trusted Root Certification Authorities".
+   The bundled certificate is for private LAN use only.
+
+2. Edit hosts (on every client that connects)
+   Edit as Administrator:
+   C://Windows//System32//drivers//etc//hosts
+   Add:
    127.0.0.1 api.rf4game.ru
    127.0.0.1 api.rf4game.com
+   Use the server machine's LAN IP instead of 127.0.0.1 for remote clients.
 
-3. 启动
-   双击“启动服务器.cmd”，或运行 bin\launcher.exe。
-   统一控制中心：http://127.0.0.1:9500（运行控制 + 管理后台）
-   初始管理员：admin / admin123
+3. Start the server
+   Double-click "start-server.cmd", or run bin\launcher.exe.
+   Control center: http://127.0.0.1:9500 (service control + admin panel)
+   Default admin: admin / admin123
 
-4. 注意
-   - 首次启动会自动创建 data 目录并导入静态数据。
-   - 不要上传或分享 config.yaml、certs、data。
+4. Notes
+   - First start creates the data directory and imports static data.
+   - Never share config.yaml, certs, or data.
+
 EOF
 
-printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" "bin\\launcher.exe"\r\n' > "${STAGE}/启动服务器.cmd"
+printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" "bin\\launcher.exe"\r\n' > "${STAGE}/start-server.cmd"
 
 cat > "${RELEASE_NOTES}" <<EOF
 # RF4 Sheep Village Server ${VERSION}
 
-- Commit：${COMMIT_SHA}
-- 短 Commit ID：${SHORT_SHA}
-- 构建时间（UTC）：${BUILD_TS}
-- 构建方式：GitHub Actions
+- Branch: main
+- Commit: ${COMMIT_SHA}
+- Short commit: ${SHORT_SHA}
+- Build time (UTC): ${BUILD_TS}
+- Built by: GitHub Actions
 
-## 包内内容
+## Package contents
 
-- Windows x64 可执行程序与 launcher
-- config.yaml 和 config.example.yaml
-- server_data 静态资产
-- certs 本地开发证书
-- README、LICENSE、docs
-- 快速开始.txt、启动服务器.cmd
-- version.json（结构同仓库根：本次构建写进 stable 通道）
+- Windows x64 executables and launcher
+- config.yaml and config.example.yaml
+- server_data static assets
+- certs for private LAN use
+- README, LICENSE, NOTICE, docs
+- QUICKSTART.txt, start-server.cmd
+- version.json
 
-## 问题反馈
+## Feedback
 
-- 交流群：379233540、225460820、1128152596、1134665746、1135201674（1/2/3 群已满）
-- GitHub Issues：https://github.com/${GITHUB_REPOSITORY:-6x6m6x/RF4-Sheep-Village-Server}/issues
+- GitHub Issues: https://github.com/${GITHUB_REPOSITORY:-6x6m6x/RF4-Sheep-Village-Server}/issues
 
-## 最近提交
+## Recent commits
 
-$(git log --invert-grep --grep='^chore(release):' --format='- @%h %s')
+$(git log --invert-grep --grep='^chore(release):'  --format='- @%h %s')
 EOF
-cp "${RELEASE_NOTES}" "${STAGE}/发布说明.md"
+
+cp "${RELEASE_NOTES}" "${STAGE}/RELEASE_NOTES.md"
 
 if [[ -e "${STAGE}/bin/admin.exe" ]]; then
   echo "refusing to package standalone admin.exe; admin is embedded in launcher" >&2

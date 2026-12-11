@@ -22,11 +22,11 @@ func bandFor(tier CafeBountyTier) (int64, int64) {
 
 func TestCafeGoldBountyMatrix(t *testing.T) {
 	tests := []struct {
-		name                  string
-		rarity                float64
-		grade                 int64
-		weightG, baseG        int64
-		want                  CafeBountyTier
+		name           string
+		rarity         float64
+		grade          int64
+		weightG, baseG int64
+		want           CafeBountyTier
 	}{
 		// 普通/达标档
 		{"常见普通鱼刚过线", 0.0, 1, 0, 0, CafeTierCommon},

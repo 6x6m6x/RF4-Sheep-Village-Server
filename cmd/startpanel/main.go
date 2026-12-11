@@ -33,34 +33,34 @@ var (
 	user32   = windows.NewLazySystemDLL("user32.dll")
 	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
 
-	pRegisterClassEx = user32.NewProc("RegisterClassExW")
-	pCreateWindowEx  = user32.NewProc("CreateWindowExW")
-	pShowWindow      = user32.NewProc("ShowWindow")
-	pUpdateWindow    = user32.NewProc("UpdateWindow")
-	pGetMessage      = user32.NewProc("GetMessageW")
-	pTranslateMsg    = user32.NewProc("TranslateMessage")
-	pDispatchMsg     = user32.NewProc("DispatchMessageW")
-	pPostQuitMessage = user32.NewProc("PostQuitMessage")
-	pDefWindowProc   = user32.NewProc("DefWindowProcW")
-	pBeginPaint      = user32.NewProc("BeginPaint")
-	pEndPaint        = user32.NewProc("EndPaint")
-	pGetClientRect   = user32.NewProc("GetClientRect")
-	pSetTimer        = user32.NewProc("SetTimer")
-	pLoadCursor      = user32.NewProc("LoadCursorW")
-	pGetModuleHandle      = kernel32.NewProc("GetModuleHandleW")
-	pCreateToolhelpSnap   = kernel32.NewProc("CreateToolhelp32Snapshot")
-	pProcess32First       = kernel32.NewProc("Process32FirstW")
-	pProcess32Next        = kernel32.NewProc("Process32NextW")
-	pCloseHandle          = kernel32.NewProc("CloseHandle")
-	pInvalidateRect  = user32.NewProc("InvalidateRect")
-	pCreateBrush     = gdi32.NewProc("CreateSolidBrush")
-	pDeleteObject    = gdi32.NewProc("DeleteObject")
-	pFillRect        = gdi32.NewProc("FillRect")
-	pSetTextColor    = gdi32.NewProc("SetTextColor")
-	pSetBkMode       = gdi32.NewProc("SetBkMode")
-	pTextOut         = gdi32.NewProc("TextOutW")
-	pCreateFont      = gdi32.NewProc("CreateFontW")
-	pSelectObject    = gdi32.NewProc("SelectObject")
+	pRegisterClassEx    = user32.NewProc("RegisterClassExW")
+	pCreateWindowEx     = user32.NewProc("CreateWindowExW")
+	pShowWindow         = user32.NewProc("ShowWindow")
+	pUpdateWindow       = user32.NewProc("UpdateWindow")
+	pGetMessage         = user32.NewProc("GetMessageW")
+	pTranslateMsg       = user32.NewProc("TranslateMessage")
+	pDispatchMsg        = user32.NewProc("DispatchMessageW")
+	pPostQuitMessage    = user32.NewProc("PostQuitMessage")
+	pDefWindowProc      = user32.NewProc("DefWindowProcW")
+	pBeginPaint         = user32.NewProc("BeginPaint")
+	pEndPaint           = user32.NewProc("EndPaint")
+	pGetClientRect      = user32.NewProc("GetClientRect")
+	pSetTimer           = user32.NewProc("SetTimer")
+	pLoadCursor         = user32.NewProc("LoadCursorW")
+	pGetModuleHandle    = kernel32.NewProc("GetModuleHandleW")
+	pCreateToolhelpSnap = kernel32.NewProc("CreateToolhelp32Snapshot")
+	pProcess32First     = kernel32.NewProc("Process32FirstW")
+	pProcess32Next      = kernel32.NewProc("Process32NextW")
+	pCloseHandle        = kernel32.NewProc("CloseHandle")
+	pInvalidateRect     = user32.NewProc("InvalidateRect")
+	pCreateBrush        = gdi32.NewProc("CreateSolidBrush")
+	pDeleteObject       = gdi32.NewProc("DeleteObject")
+	pFillRect           = gdi32.NewProc("FillRect")
+	pSetTextColor       = gdi32.NewProc("SetTextColor")
+	pSetBkMode          = gdi32.NewProc("SetBkMode")
+	pTextOut            = gdi32.NewProc("TextOutW")
+	pCreateFont         = gdi32.NewProc("CreateFontW")
+	pSelectObject       = gdi32.NewProc("SelectObject")
 
 	mu         sync.Mutex
 	items      []item
@@ -100,28 +100,28 @@ type msgStruct struct {
 }
 
 type paintStruct struct {
-	hdc             windows.Handle
-	fErase          int32
-	rcLeft, rcTop, rcRight, rcBottom int32
+	hdc                                                          windows.Handle
+	fErase                                                       int32
+	rcLeft, rcTop, rcRight, rcBottom                             int32
 	rcRestoreLeft, rcRestoreTop, rcRestoreRight, rcRestoreBottom int32
-	fRestore, fIncUpdate int32
-	rgbReserved [32]byte
+	fRestore, fIncUpdate                                         int32
+	rgbReserved                                                  [32]byte
 }
 
 type rect struct{ left, top, right, bottom int32 }
 
 // PROCESSENTRY32W：进程枚举结构（thlpd 用不到，size 必须正确）。
 type processEntry32 struct {
-	Size              uint32
-	CntUsage          uint32
-	Th32ProcessID     uint32
-	Th32DefaultHeapID uintptr
-	Th32ModuleID      uint32
-	CntThreads        uint32
+	Size                uint32
+	CntUsage            uint32
+	Th32ProcessID       uint32
+	Th32DefaultHeapID   uintptr
+	Th32ModuleID        uint32
+	CntThreads          uint32
 	Th32ParentProcessID uint32
-	PriClassBase      int32
-	Flags             uint32
-	ExeFile           [260]uint16
+	PriClassBase        int32
+	Flags               uint32
+	ExeFile             [260]uint16
 }
 
 func main() {

@@ -2,8 +2,8 @@ package gateway
 
 import (
 	"bytes"
-	"crypto/tls"
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/binary"
 	"errors"
@@ -21,7 +21,6 @@ import (
 	"rf4server/internal/store"
 	"rf4server/internal/tunnel"
 )
-
 
 func insecureTLS() *http.Transport {
 	return &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} // #nosec G402 -- 测试用自签证书

@@ -36,8 +36,8 @@ Pour le détail des mécaniques, des interrupteurs et de la portée prise en cha
 **Vous n'avez pas besoin d'installer Go ni de compiler le projet vous-même.**
 
 1. Ouvrez [Releases](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases/latest), téléchargez l'archive Windows x64 dont le nom se termine par `windows-amd64.zip` et extrayez-la entièrement ; ne choisissez pas `Source code`.
-2. Préparez le client **4.0.25034** et suivez le fichier `快速开始.txt` fourni dans l'archive pour approuver le certificat local et configurer le fichier hosts. Voir le [guide du paquet Windows](docs/deploy.md#使用-windows-发布包) pour les détails.
-3. Double-cliquez sur `启动服务器.cmd` ou lancez `bin\launcher.exe`. Ouvrez le [centre de contrôle local](http://127.0.0.1:9500/) et attendez que les services du jeu soient prêts. Les données locales sont initialisées au premier lancement.
+2. Préparez le client **4.0.25034** et suivez le fichier `QUICKSTART.txt` fourni dans l'archive pour approuver le certificat local et configurer le fichier hosts. Voir le [guide du paquet Windows](docs/deploy.md#使用-windows-发布包) pour les détails.
+3. Double-cliquez sur `start-server.cmd` ou lancez `bin\launcher.exe`. Ouvrez le [centre de contrôle local](http://127.0.0.1:9500/) et attendez que les services du jeu soient prêts. Les données locales sont initialisées au premier lancement.
 4. Enregistrez le chemin de `rf4_x64.exe` dans le centre de contrôle, puis cliquez sur **Lancer le jeu**. Le même centre de contrôle donne accès à la console d'administration pour les personnages et les paramètres de jeu.
 
 Pour essayer les fonctionnalités récemment fusionnées, choisissez sur la page [toutes les versions](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases) une version marquée **Pre-release**. Les versions d'aperçu sont mises à jour plus souvent et peuvent contenir des changements moins largement validés. Sauvegardez vos données et votre configuration avant toute mise à jour ; voir [Données et sauvegardes](docs/deploy.md#数据).

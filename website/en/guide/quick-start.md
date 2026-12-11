@@ -17,7 +17,7 @@ Choose the built Windows ZIP, not `Source code`.
 
 ## 2. Prepare the client
 
-Prepare client version **4.0.25034** and read the included `快速开始.txt`.
+Prepare client version **4.0.25034** and read the included `QUICKSTART.txt`.
 
 The bundle contains a local test certificate at `certs/server.crt`. Follow the bundle instructions to install the public certificate under Trusted Root Certification Authorities. Do not share the private key.
 
@@ -34,7 +34,7 @@ The launcher can also switch these hosts entries. Automatic switching normally r
 
 ## 4. Start the services
 
-Run `启动服务器.cmd` or:
+Run `start-server.cmd` or:
 
 ```powershell
 bin\launcher.exe

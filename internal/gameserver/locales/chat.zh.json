@@ -89,5 +89,6 @@
   "chat.error.gear_break": "断件处理失败，请重新取竿后重试",
   "chat.error.card_album_read": "卡册记录读取失败",
   "chat.fish.escape.super_trophy": "超级稀有 ",
-  "chat.fish.escape.trophy": "稀有 "
+  "chat.fish.escape.trophy": "稀有 ",
+  "chat.happy_hour.started": "欢乐时光开始！经验、鱼口与熟练度加成已生效。"
 }

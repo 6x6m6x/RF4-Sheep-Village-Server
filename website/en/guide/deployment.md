@@ -11,8 +11,8 @@ Choose the Windows bundle for normal play, Docker for an isolated runtime, or a 
 
 1. Download the Windows ZIP from [Releases](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases/latest).
 2. Extract the full archive.
-3. Follow the included `快速开始.txt` to configure the certificate and hosts.
-4. Run `启动服务器.cmd` or `bin\launcher.exe`.
+3. Follow the included `QUICKSTART.txt` to configure the certificate and hosts.
+4. Run `start-server.cmd` or `bin\launcher.exe`.
 5. Open `http://127.0.0.1:9500/` and configure the game path.
 
 ## Docker Compose

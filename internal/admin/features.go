@@ -852,7 +852,7 @@ func (s *Server) handleRewardTrophyCatalog(w http.ResponseWriter, r *http.Reques
 	defer rows.Close()
 	type trophy struct {
 		ItemID string `json:"item_id"`
-		Name   string `json:"name"`     // 显示名：中文名优先，无中文名用原文名，都没有用 item_id
+		Name   string `json:"name"`    // 显示名：中文名优先，无中文名用原文名，都没有用 item_id
 		NameZh string `json:"name_zh"` // 中文名，可能为空
 		NameEn string `json:"name_en"` // 原文名，可能为空
 		Group  string `json:"group"`
@@ -912,7 +912,9 @@ func (s *Server) handleGrantRewardTrophies(w http.ResponseWriter, r *http.Reques
 	clean := make([]string, 0, len(req.ItemIDs))
 	seen := map[string]bool{}
 	for _, id := range req.ItemIDs {
-		if seen[id] { continue }
+		if seen[id] {
+			continue
+		}
 		var cat int64
 		if err := s.db.SQL.QueryRowContext(r.Context(), `SELECT category FROM item_def WHERE item_id=?`, id).Scan(&cat); err != nil || cat != 72 {
 			continue

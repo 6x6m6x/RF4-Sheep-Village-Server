@@ -89,5 +89,6 @@
   "chat.error.gear_break": "Could not process broken gear. Re-equip the rod and try again",
   "chat.error.card_album_read": "Could not read the card album record",
   "chat.fish.escape.super_trophy": "super trophy ",
-  "chat.fish.escape.trophy": "trophy "
+  "chat.fish.escape.trophy": "trophy ",
+  "chat.happy_hour.started": "Happy hour has started! XP, bite rate and skill bonuses are now active."
 }

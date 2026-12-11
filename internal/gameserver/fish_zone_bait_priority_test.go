@@ -40,7 +40,7 @@ func TestDistributionShareIgnoresBaitBoost(t *testing.T) {
 	setFishRaritySnapshot(map[string]int64{"rare_probe": 2})
 	defer setFishRaritySnapshot(nil)
 	keys := []string{"rare_probe", "common_probe"}
-	base := []float64{1, 30}    // rare share = 3.2% < 5% → 缺席线 0.10
+	base := []float64{1, 30}        // rare share = 3.2% < 5% → 缺席线 0.10
 	boosted := []float64{1.725, 30} // 用户饵满档后 share = 5.4% ≥ 5% → 缺席线 0.05
 	found := false
 	for period := int64(0); period < 200; period++ {

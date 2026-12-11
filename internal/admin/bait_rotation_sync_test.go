@@ -113,8 +113,8 @@ func TestActiveFishPageRendersBaitRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sub := range []string{
-		"row.bait_groups",                    // 用后端权威轮换组
-		"row.bait_rotate_sec",                // 轮换时间来自同一行
+		"row.bait_groups",      // 用后端权威轮换组
+		"row.bait_rotate_sec",  // 轮换时间来自同一行
 		"row.bait_rotate_mode", // 我方旧版 UI：钓场列表按鱼行读取后端轮换组/模式
 	} {
 		if !strings.Contains(string(waters), sub) {

@@ -12,9 +12,9 @@ import (
 func (s *Server) handleLevelXPList(w http.ResponseWriter, r *http.Request) {
 	rows := gameserver.LevelXPConfigRows(r.Context(), s.db)
 	writeJSON(w, map[string]any{
-		"items":      rows,
-		"max_level":  len(rows) + 1,
-		"total_xp":   sumLevelXP(rows),
+		"items":     rows,
+		"max_level": len(rows) + 1,
+		"total_xp":  sumLevelXP(rows),
 	})
 }
 
@@ -69,4 +69,3 @@ func (s *Server) handleLevelXPReset(w http.ResponseWriter, r *http.Request) {
 	_ = s.db.AuditLogWrite(r.Context(), adminOf(r), "level_xp_reset", strconv.FormatInt(level, 10), "")
 	writeJSON(w, map[string]any{"ok": true, "queued": true})
 }
-

@@ -54,7 +54,7 @@ func loadOfficialChatChannels(log *slog.Logger) []officialChatChannel {
 			return
 		}
 		if err := json.Unmarshal(buf.Bytes(), &officialChatChannels.list); err != nil {
-		officialChatChannels.err = err
+			officialChatChannels.err = err
 			return
 		}
 		if log != nil {

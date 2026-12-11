@@ -24,11 +24,11 @@ type CafeFish struct {
 
 // CafeSubsidy 巨物重量级补贴区间。
 type CafeSubsidy struct {
-	Grp       string `json:"grp"`
-	MinBlueG  int64  `json:"min_blue_g"`
-	LoCents   int64  `json:"lo_cents"`
-	HiCents   int64  `json:"hi_cents"`
-	Label     string `json:"label"`
+	Grp      string `json:"grp"`
+	MinBlueG int64  `json:"min_blue_g"`
+	LoCents  int64  `json:"lo_cents"`
+	HiCents  int64  `json:"hi_cents"`
+	Label    string `json:"label"`
 }
 
 // CafeOrderQuantity 一个「重量档 × 稀缺」组合的交单数量。

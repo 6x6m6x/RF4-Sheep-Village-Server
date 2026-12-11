@@ -97,12 +97,18 @@ func TestWeatherTemperaturesAreIntegers(t *testing.T) {
 		t.Skip("地图模板解析失败")
 	}
 	var days []irNode
-	irWalkObj(&root, func(n *irNode) { if n.Class == forecastClass { days = append(days, *n) } })
+	irWalkObj(&root, func(n *irNode) {
+		if n.Class == forecastClass {
+			days = append(days, *n)
+		}
+	})
 	if len(days) == 0 {
 		t.Skip("无预报节点")
 	}
 	realSlots := make([]weatherDaySlot, 8)
-	for i := range realSlots { realSlots[i] = weatherDaySlot{kind: 0, template: i % len(days)} }
+	for i := range realSlots {
+		realSlots[i] = weatherDaySlot{kind: 0, template: i % len(days)}
+	}
 	c := &weatherControlRuntime{enabled: true, tempBase: 20, tempSwing: 3}
 	assignWeatherTemperatures(days, realSlots, 42, c)
 	for _, s := range realSlots {

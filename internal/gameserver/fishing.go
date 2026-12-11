@@ -359,22 +359,22 @@ type RolledFish struct {
 	// 或奖杯保底跳过软匹配时，钩型从未参与筛选，抬竿端不得单边惩罚。
 	HookSpawnMatched bool
 	HookConfirmed    bool // 本尾鱼已经通过首次中钩确认，后续重放不再抽样/扣饵
-	HuntStage      int     // 发鱼时的鱼猎阶段；用于结算保底，不随入护时状态变化
-	HuntStageKnown bool
+	HuntStage        int  // 发鱼时的鱼猎阶段；用于结算保底，不随入护时状态变化
+	HuntStageKnown   bool
 
-	FishGUID   string
-	Species    string
-	Grade      int64
-	WeightG    int64
-	LengthM    float64
-	XP         int64
-	Silver     int64
-	LocLevel   string
-	LocChannel string  // 咬钩时的聊天区域，随鱼持久化（PR702 位置播报）
-	Stamina    float64 // obj27#05 搏鱼体力池；0=按体重和已验证兜底比例计算
-	Force      float64 // obj27#08 拉力；0=按体重和已验证比例计算
-	NamedID    string  // 明星居民稳定 GUID（首次命名时那尾鱼的 FishGUID）
-	Name       string
+	FishGUID    string
+	Species     string
+	Grade       int64
+	WeightG     int64
+	LengthM     float64
+	XP          int64
+	Silver      int64
+	LocLevel    string
+	LocChannel  string  // 咬钩时的聊天区域，随鱼持久化（PR702 位置播报）
+	Stamina     float64 // obj27#05 搏鱼体力池；0=按体重和已验证兜底比例计算
+	Force       float64 // obj27#08 拉力；0=按体重和已验证比例计算
+	NamedID     string  // 明星居民稳定 GUID（首次命名时那尾鱼的 FishGUID）
+	Name        string
 	StarRecatch bool // 本次是二次捕捞：放生走 NoteCatch、入护走 NoteKeep，且禁止改名
 	// DepthCM/OnBoat 是咬钩瞬间的钓深与船只状态，只供资格判定读取；随
 	// pending_json 持久化，重启恢复后仍按咬钩时条件判定。

@@ -574,6 +574,7 @@ func hRodCutLine(ctx *Ctx) ([]byte, bool) {
 // 也可能发数值 0/1（KindU32/U64）甚至浮点位模式。这里统一兼容：
 //   - KindBool 直接用；
 //   - 数值型且 Marker==0（非 F32），值为 0/1 时按 false/true 解析；
+//
 // 找不到任何可见性参数时返回 hasValue=false，handler 不写库（保持只读详情）。
 func firstBoolValue(v *proto.Value) (bool, bool) {
 	if v == nil {

@@ -7,9 +7,9 @@ import (
 // f8 编码严格对齐官服抓包 24/19：(branch<<16)|stage。
 func TestQualTitleValueEncoding(t *testing.T) {
 	quals := []profileQualification{
-		{branch: 1, stage: 7},  // 纺车竿 7 级 → 0x10007
-		{branch: 4, stage: 7},  // 手竿 7 级   → 0x40007
-		{branch: 6, stage: 2},  // 飞德 2 级   → 0x60002
+		{branch: 1, stage: 7}, // 纺车竿 7 级 → 0x10007
+		{branch: 4, stage: 7}, // 手竿 7 级   → 0x40007
+		{branch: 6, stage: 2}, // 飞德 2 级   → 0x60002
 	}
 	cases := []struct {
 		name   string

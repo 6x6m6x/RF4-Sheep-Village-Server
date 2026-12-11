@@ -89,5 +89,6 @@
   "chat.error.gear_break": "Не удалось обработать поломку. Возьмите удилище заново и повторите попытку",
   "chat.error.card_album_read": "Не удалось прочитать запись в альбоме карточек",
   "chat.fish.escape.super_trophy": "супертрофейная ",
-  "chat.fish.escape.trophy": "трофейная "
+  "chat.fish.escape.trophy": "трофейная ",
+  "chat.happy_hour.started": "Счастливый час начался! Бонусы к опыту, клёву и мастерству активны."
 }

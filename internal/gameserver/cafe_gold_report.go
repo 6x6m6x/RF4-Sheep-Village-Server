@@ -10,9 +10,9 @@ import (
 
 // CafeBountyGroup 单个咖啡厅（水域）的悬赏快照。
 type CafeBountyGroup struct {
-	Level    string
-	Loc      string
-	Slots    []CafeBountySlot
+	Level string
+	Loc   string
+	Slots []CafeBountySlot
 }
 
 // CafeBountySlot 一个订单槽位的可视化明细。

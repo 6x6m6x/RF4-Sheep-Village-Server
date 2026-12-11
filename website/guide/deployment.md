@@ -13,8 +13,8 @@ description: Windows、Docker 与源码部署
 
 1. 从 [Releases](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases/latest) 下载 Windows ZIP。
 2. 完整解压，不要直接在压缩包内运行。
-3. 阅读包内 `快速开始.txt`，完成证书和 hosts 配置。
-4. 运行 `启动服务器.cmd` 或 `bin\launcher.exe`。
+3. 阅读包内 `QUICKSTART.txt`，完成证书和 hosts 配置。
+4. 运行 `start-server.cmd` 或 `bin\launcher.exe`。
 5. 打开 `http://127.0.0.1:9500/` 完成游戏路径设置。
 
 ## Docker Compose

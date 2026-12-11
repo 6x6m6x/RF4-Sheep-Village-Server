@@ -302,12 +302,12 @@ func addPrivateChatSession(t *testing.T, srv *Server, sid uint64, uid int64, cha
 // 这是「聊天功能失败」的修复点——此前按频道名精确隔离，公共频道之间也互相看不到。
 func TestChatPeersPublicInterconnectPrivateIsolated(t *testing.T) {
 	srv := newChatTestServer(t)
-	cn := addChatSession(t, srv, 1, 1000001, "nav1_03")         // 中国频道（公共）
-	addChatSession(t, srv, 2, 1000002, "nav19_01[GL]")          // 国际频道（公共）
-	addChatSession(t, srv, 3, 1000003, "nav12_02")              // 其他地图公共频道
+	cn := addChatSession(t, srv, 1, 1000001, "nav1_03") // 中国频道（公共）
+	addChatSession(t, srv, 2, 1000002, "nav19_01[GL]")  // 国际频道（公共）
+	addChatSession(t, srv, 3, 1000003, "nav12_02")      // 其他地图公共频道
 	p1 := addPrivateChatSession(t, srv, 4, 1000004, "chat-1000004")
-	addPrivateChatSession(t, srv, 5, 1000005, "chat-1000005")   // 另一个自建私人频道
-	addPrivateChatSession(t, srv, 6, 1000006, "chat-1000004")   // 与 p1 同一个私人频道
+	addPrivateChatSession(t, srv, 5, 1000005, "chat-1000005") // 另一个自建私人频道
+	addPrivateChatSession(t, srv, 6, 1000006, "chat-1000004") // 与 p1 同一个私人频道
 
 	// 公共频道发言：三个公共频道玩家互通，私人频道不接收。
 	if got := len(srv.chatPeers(cn)); got != 3 {
@@ -322,13 +322,13 @@ func TestChatPeersPublicInterconnectPrivateIsolated(t *testing.T) {
 // 主频道 id 归一化规则：所有「中国频道」的形态都收敛到快照 nav19_01[CN]。
 func TestNormalizeChatChannelName(t *testing.T) {
 	cases := map[string]string{
-		"":              "nav19_01[CN]",
-		"nav1_03":       "nav19_01[CN]",
-		"nav1_03[CN]":   "nav19_01[CN]",
-		"nav19_01":      "nav19_01[CN]",
-		"nav19_01[CN]":  "nav19_01[CN]",
-		"nav19_01[GL]":  "nav19_01[GL]",
-		"nav12_02":      "nav12_02",
+		"":                                     "nav19_01[CN]",
+		"nav1_03":                              "nav19_01[CN]",
+		"nav1_03[CN]":                          "nav19_01[CN]",
+		"nav19_01":                             "nav19_01[CN]",
+		"nav19_01[CN]":                         "nav19_01[CN]",
+		"nav19_01[GL]":                         "nav19_01[GL]",
+		"nav12_02":                             "nav12_02",
 		"ade934f7-25ca-4f85-93d3-8d6e6c18d7b4": "ade934f7-25ca-4f85-93d3-8d6e6c18d7b4",
 	}
 	for in, want := range cases {

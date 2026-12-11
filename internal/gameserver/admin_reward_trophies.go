@@ -215,7 +215,10 @@ func (s *Server) grantAllTradingCardsForAdmin(uid int64) (cards, decks int) {
 	if err != nil {
 		return 0, 0
 	}
-	type row struct{ id string; cat int64 }
+	type row struct {
+		id  string
+		cat int64
+	}
 	list := make([]row, 0, 300)
 	for rows.Next() {
 		var r row

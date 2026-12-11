@@ -644,6 +644,7 @@ func weatherControlOf(p *mapWeatherProfile) *weatherControlRuntime {
 //   - tempBase>0：以基准线取代模板区间中值；
 //   - tempSwing>0：以 ±swing 取代模板区间半宽；
 //   - 所有最高温取整（°C），不再有小数。
+//
 // 保留原有的闭环限幅，避免相邻日跳变与漂移。
 func assignWeatherTemperatures(days []irNode, slots []weatherDaySlot, seed uint64, c *weatherControlRuntime) {
 	if c == nil || (c.tempBase <= 0 && c.tempSwing <= 0) {

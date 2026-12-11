@@ -334,10 +334,10 @@ func TestCafeQuantityMatrixAndPeriods(t *testing.T) {
 	// 缺省交单数量：普通鱼5 / 达标鱼3 / 稀有普通3 / 稀有达标2。
 	q := cafeQuantityDefaults()
 	cases := []struct {
-		grade  int64
-		rare   bool
-		key    string
-		want   int64
+		grade int64
+		rare  bool
+		key   string
+		want  int64
 	}{
 		{1, false, "common_normal", 5},
 		{2, false, "common_qualified", 3},

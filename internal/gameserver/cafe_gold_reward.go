@@ -25,12 +25,12 @@ const (
 	cafeRareRarity = 0.7 // 权重排名落在最稀疏的 30% 视为“稀有鱼种”
 
 	// 六档区间下限/上限（金币分）。
-	cafeBandCommonLo, cafeBandCommonHi     = 50, 500    // 0.5~5 金
-	cafeBandRareCommonLo, cafeBandRareCommonHi = 300, 800 // 3~8 金
-	cafeBandTrophyLo, cafeBandTrophyHi     = 500, 1500   // 5~15 金
+	cafeBandCommonLo, cafeBandCommonHi         = 50, 500    // 0.5~5 金
+	cafeBandRareCommonLo, cafeBandRareCommonHi = 300, 800   // 3~8 金
+	cafeBandTrophyLo, cafeBandTrophyHi         = 500, 1500  // 5~15 金
 	cafeBandRareTrophyLo, cafeBandRareTrophyHi = 2500, 4000 // 25~40 金
-	cafeBandBlueLo, cafeBandBlueHi         = 1200, 2500  // 12~25 金
-	cafeBandRareBlueLo, cafeBandRareBlueHi = 3500, 5000  // 35~50 金
+	cafeBandBlueLo, cafeBandBlueHi             = 1200, 2500 // 12~25 金
+	cafeBandRareBlueLo, cafeBandRareBlueHi     = 3500, 5000 // 35~50 金
 
 	// 双因子权重：稀有度为主（鱼种稀缺是用户核心诉求），重量比为加成。
 	cafeBountyRarityWeight = 0.65

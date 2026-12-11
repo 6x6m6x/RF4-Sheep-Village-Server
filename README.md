@@ -1,76 +1,76 @@
-# RF4 Sheep Village Server（羊村服）
+# RF4 Sheep Village Server
 
-[English](README.en.md)
+[中文](README.zh.md) · [Français](README.fr.md)
 
-**独立维护的 RF4 客户端 4.0.25034 本地服务端模拟器。**
+**An independently maintained LAN server simulator for the fishing game client 4.0.25034.**
 
-在自己的电脑上，体验从配竿、选饵、抛投和搏鱼，到成长、制作、任务与收藏的钓鱼生活。项目面向本地游玩、学习研究与可信局域网部署，由本仓库独立维护，不跟随任何上游仓库的发布节奏。
+Play a fishing life on your own computer, from rigging, bait selection, casting, and fighting fish to progression, crafting, quests, and collecting. The project is intended for LAN play, learning, research, and trusted-LAN deployment, and is maintained independently from any upstream release cycle.
 
-> 本项目从开源社区项目 `rf4_server_simulator`（MIT）派生，后续修改以 **GPLv3** 发布；上游版权声明按 MIT 许可要求保留在 [NOTICE](NOTICE)。项目免费开源，不售卖服务端、整合包或安装服务。
+> This project derives from the open-source project `rf4_server_simulator` (MIT); subsequent modifications are released under **GPLv3**, and the upstream copyright notice is retained in [NOTICE](NOTICE) as required by the MIT license. The project is free and open source; no server, bundle, or installation service is sold.
 >
-> 这是服务端模拟器，不包含游戏本体；当前适配客户端 **4.0.25034**。
+> This is a server simulator and does not include the game client. The current compatibility target is **4.0.25034**.
 
-## 版本与升级
+## Versioning and upgrades
 
-版本号格式 `RF4YC-YYYYMMDD-N`（日期 + 当天第 N 次构建）。当前版本 **RF4YC-20261211-2**。升级方式为**覆盖安装服务端包**，项目不联网检测更新、不提供自动下载入口，也不捆绑任何第三方启动器。
+Version format: `RF4YC-YYYYMMDD-N` (date plus the Nth build of that day). Current version: **RF4YC-20261211-2**. Upgrades are performed by **overwriting the server package**; the project does not phone home for update checks, does not offer automatic downloads, and does not bundle any third-party launcher.
 
-## 现在可以玩什么
+## What you can play today
 
-| 方向 | 已实现的玩法与功能 |
+| Area | Features |
 | --- | --- |
-| **钓鱼与探索** | 浮钓、底钓、路亚、海钓相关链路；地图旅行、租船、多竿与多钩钓组；抛投、咬钩、刺鱼、搏鱼、入护和放生。 |
-| **找鱼与诱鱼** | 鱼饵偏好、天气与昼夜鱼口、水层及落点环境、鱼群分布、窝料与 PVA、大鱼狩猎、海图声呐鱼群。部分规则需在后台开启或调整。 |
-| **钓具与制作** | 钓组装拆、拟饵换钩、自制引线与窝料、配方模板保存；装备载荷、耐久与搏鱼磨损，以及工坊诊断和修理。 |
-| **成长与挑战** | 等级经验、技能与装备加成、升级礼物、成就、资格任务与部分活动任务、欢乐时光。 |
-| **图鉴与收藏** | 渔获纪录、稀有鱼图鉴、水域奖杯、鱼种里程碑奖座；卡片掉落、卡册收集、售卡与塑封奖励。 |
-| **日常与交易** | 商店购买和退货、鱼市卖鱼、咖啡厅订单、食物饮品与状态恢复、篝火、制作加工、邮件附件、房屋仓储与战利品箱。 |
-| **游戏内助手** | 通过「查鱼助手」查询鱼种、鱼饵和区域建议；通过「钓具助手」选择满红不爆保护或耐力播报。 |
-| **本地管理** | 启动器统一启停服务、查看日志和启动游戏；Web 后台管理角色、背包、技能、商店、鱼口、饵料规则与邮件。 |
+| **Fishing and exploration** | Float, bottom, lure, and marine fishing; map travel, boat rental, multi-rod and multi-hook rigs; casting, bites, hooking, fighting, landing, and release. |
+| **Finding and attracting fish** | Bait preferences, weather and diel bite windows, water layers and spot environment, fish distribution, groundbait and PVA, big-game hunting, marine sonar schools. Some rules require admin tuning. |
+| **Tackle and crafting** | Rig assembly and disassembly, lure hook swaps, handmade leaders and groundbait, recipe templates; gear load, durability and fight wear, workshop diagnostics and repair. |
+| **Progression and challenges** | Levels, experience, skill and gear bonuses, level-up gifts, achievements, qualification quests and selected events, happy hour. |
+| **Collection** | Catch records, rare fish encyclopedia, water trophies, species milestones, card drops and albums, card selling and sealing rewards. |
+| **Daily life and trade** | Shop purchases and returns, fish market, cafe orders, food and drinks, campfire, crafting, mail attachments, house storage and loot boxes. |
+| **In-game assistants** | Fish query assistant for species, bait and area advice; gear assistant for no-break protection or stamina reporting. |
+| **Local management** | Launcher for service control, logs and game start; web admin for roles, inventory, skills, shop, bite rules, bait rules and mail. |
 
-想了解具体机制、开关和适用范围，可以继续阅读[钓鱼机制](docs/gameplay.md)、[管理控制台](docs/admin-console.md)和[文档中心](docs/README.md)。
+For mechanisms, switches, and scope, see [Fishing mechanics](docs/gameplay.md), [Admin console](docs/admin-console.md), and the [Documentation index](docs/README.md).
 
-## 快速开始
+## Quick start
 
-### Windows：覆盖安装服务端包
+### Windows: overwrite-install the server package
 
-**不需要安装 Go，也不需要自行编译。**
+**No Go installation or manual build required.**
 
-1. 取得本项目打包好的 `*_含补丁_4exe.zip`（随发布提供），完整解压到服务端目录。
-2. 准备 **4.0.25034** 客户端，按照包内说明完成本机证书信任与 hosts 设置。详细步骤见[发布包与客户端接入指南](docs/deploy.md#使用-windows-发布包)。
-3. 双击 `启动服务器.cmd`，或运行 `bin\launcher.exe`。打开[本地控制中心](http://127.0.0.1:9500/)，等待游戏服务就绪；首次运行会自动初始化本地数据。
-4. 在控制中心保存 `rf4_x64.exe` 的路径，然后点击「启动游戏」。角色和玩法参数可在同一控制中心的管理后台中调整。
+1. Obtain the packaged `*_含补丁_4exe.zip` from this project's releases and extract it fully into the server directory.
+2. Prepare the **4.0.25034** client and follow the in-package instructions for local certificate trust and hosts setup. Details: [Windows package and client setup](docs/deploy.md).
+3. Run `start-server.cmd` or `bin\launcher.exe`. Open the [local control center](http://127.0.0.1:9500/) and wait for the game services to be ready; local data is initialized on first run.
+4. Save the `rf4_x64.exe` path in the control center, then click "Start Game". Characters and gameplay parameters can be adjusted in the same admin console.
 
-覆盖包只更新 `bin/`、`server_data/static.sqlite3` 与 `ref/`，不改动 `certs/` 与 `config.yaml`。更新前请备份玩家存档，详见[数据与备份](docs/deploy.md#数据)。
+An overwrite package updates only `bin/`, `server_data/static.sqlite3`, and `ref/`; `certs/` and `config.yaml` are left untouched. Back up player saves before updating; see [Data and backups](docs/deploy.md).
 
-### Docker 或源码运行
+### Docker or source
 
-在仓库根目录，使用 Compose 启动服务端：
+From the repository root:
 
 ```sh
 docker compose -f docker/compose.yaml up -d --build --wait
 ```
 
-Docker 模式的管理后台为 `http://127.0.0.1:8080/`，客户端需另行配置和启动。平台要求、存档与接入步骤见 [Docker Compose 指南](docker/README.md)；另有 [Docker 单容器方案](DOCKER.md)，两种方案任选其一。
+The Docker admin console is at `http://127.0.0.1:8080/`; the client needs separate configuration. See the [Docker Compose guide](docker/README.md) or [single-container guide](DOCKER.md).
 
-自行编译、配置和手动启动，请阅读[部署指南](docs/deploy.md)与 [build.ps1](build.ps1)。
+For manual build, configuration, and startup, read the [Deployment guide](docs/deploy.md) and [build.ps1](build.ps1).
 
-## 当前进展
+## Current status
 
-- **已经打通**：本地登录、地图与角色、钓具装配、钓鱼结算、成长收藏、交易制作及管理后台，持续围绕实际游玩补齐细节。
-- **持续完善**：不同钓法和装备组合的手感、数值与兼容性，活动及其他非核心系统的覆盖，以及长时间游玩的稳定性。
-- **仍有边界**：部分规则采用本地模拟，未完整复刻原版的概率、生态、经济与全部活动；有协议响应也不代表对应玩法已经完整实现。其他客户端版本尚未验证。
+- **Working**: local login, maps and characters, gear assembly, fishing settlement, progression and collection, trade and crafting, admin console; details are refined continuously.
+- **Improving**: feel, balance and compatibility of gear/bait combinations, coverage of events and non-core systems, long-session stability.
+- **Known limits**: some rules are locally simulated and do not fully replicate the original probabilities, ecology, economy, or all events; a protocol response does not mean the corresponding gameplay is complete. Other client versions are unverified.
 
-问题反馈与讨论请到本仓库 Issues，欢迎帮助核对机制和补充回归测试。
+Report issues and discuss in this repository's Issues. Contributions to mechanism research and regression tests are welcome.
 
-## 文档导航
+## Documentation
 
-- **开始游玩与部署**：[部署指南](docs/deploy.md) · [Docker Compose](docker/README.md) · [Docker 单容器](DOCKER.md)
-- **玩法与管理**：[钓鱼机制](docs/gameplay.md) · [管理控制台](docs/admin-console.md) · [咖啡厅订单](docs/cafe_orders.md)
-- **开发与排查**：[架构概览](docs/architecture.md) · [机制代码索引](docs/mechanism-map.md) · [调试工作流](docs/debugging-workflow.md)
-- **完整目录**：[文档中心](docs/README.md)
+- **Play and deploy**: [Deployment guide](docs/deploy.md) · [Docker Compose](docker/README.md) · [Docker single container](DOCKER.md)
+- **Gameplay and admin**: [Fishing mechanics](docs/gameplay.md) · [Admin console](docs/admin-console.md) · [Cafe orders](docs/cafe_orders.md)
+- **Development and debugging**: [Architecture](docs/architecture.md) · [Mechanism index](docs/mechanism-map.md) · [Debugging workflow](docs/debugging-workflow.md)
+- **Full index**: [Documentation index](docs/README.md)
 
-## 许可与项目定位
+## License and scope
 
-本项目采用 [GNU GPL v3.0](LICENSE) 许可证开源。项目从 MIT 许可的开源项目派生，上游版权与许可声明按 MIT 要求完整保留在 [NOTICE](NOTICE)；技术文档中指向上游仓库的链接仅为证据引用，不构成对上游的依赖或绑定。
+This project is licensed under the [GNU GPL v3.0](LICENSE). It derives from an MIT-licensed open-source project, and the upstream copyright and permission notice is preserved in full in [NOTICE](NOTICE) as required by the MIT license. Links to the upstream repository in technical documents are evidence references only and do not imply any dependency on or binding to upstream.
 
-本项目仅用于本地游玩、学习研究与可信局域网交流，不以私服运营或商业服务为目标；不提供游戏本体或未经授权的客户端资源。请遵守适用的法律法规、游戏服务条款及相关权利人的要求。
+This project is for LAN play, learning, research, and trusted-LAN use. It is not a private-server operation or commercial service, and does not include the game client or unauthorized client assets. Please comply with applicable laws, game terms of service, and the rights of relevant copyright holders.

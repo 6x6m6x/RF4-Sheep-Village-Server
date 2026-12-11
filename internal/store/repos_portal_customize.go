@@ -99,7 +99,6 @@ func (d *DB) PortalCustomizeStatus(ctx context.Context, uid int64) (goldMinor, p
 	return
 }
 
-
 // 银币兑换金币费率（银分/100金分）。会员享受「倍率 +0.2」，即同样银币多换 20%。
 const (
 	// PortalExchangeSilverPer100Gold 非会员：2000000 银分 → 100 金分。
@@ -110,11 +109,11 @@ const (
 
 // PortalExchangeResult 兑换结果。
 type PortalExchangeResult struct {
-	GoldGained   int64 `json:"goldGained"`   // 本次获得金分
-	SilverSpent  int64 `json:"silverSpent"`  // 本次消耗银分
-	SilverMinor  int64 `json:"silverMinor"`  // 兑换后银分余额
-	GoldMinor    int64 `json:"goldMinor"`    // 兑换后金分余额
-	Premium      bool  `json:"premium"`      // 是否按会员费率
+	GoldGained  int64 `json:"goldGained"`  // 本次获得金分
+	SilverSpent int64 `json:"silverSpent"` // 本次消耗银分
+	SilverMinor int64 `json:"silverMinor"` // 兑换后银分余额
+	GoldMinor   int64 `json:"goldMinor"`   // 兑换后金分余额
+	Premium     bool  `json:"premium"`     // 是否按会员费率
 }
 
 // PortalSilverToGold 玩家在个人中心用银币兑换金币。

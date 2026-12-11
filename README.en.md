@@ -1,10 +1,10 @@
 # RF4 Sheep Village Server
 
-[中文](README.md)
+[中文](README.zh.md) · [Français](README.fr.md)
 
-**An independently maintained local server simulator for the fishing game client 4.0.25034.**
+**An independently maintained LAN server simulator for the fishing game client 4.0.25034.**
 
-Play a fishing life on your own computer, from rigging, bait selection, casting, and fighting fish to progression, crafting, quests, and collecting. The project is intended for local play, learning, research, and trusted-LAN deployment, and is maintained independently from any upstream release cycle.
+Play a fishing life on your own computer, from rigging, bait selection, casting, and fighting fish to progression, crafting, quests, and collecting. The project is intended for LAN play, learning, research, and trusted-LAN deployment, and is maintained independently from any upstream release cycle.
 
 > This project derives from the open-source project `rf4_server_simulator` (MIT); subsequent modifications are released under **GPLv3**, and the upstream copyright notice is retained in [NOTICE](NOTICE) as required by the MIT license. The project is free and open source; no server, bundle, or installation service is sold.
 >
@@ -36,11 +36,11 @@ For mechanisms, switches, and scope, see [Fishing mechanics](docs/gameplay.md), 
 **No Go installation or manual build required.**
 
 1. Obtain the packaged `*_含补丁_4exe.zip` from this project's releases and extract it fully into the server directory.
-2. Prepare the **4.0.25034** client and follow the in-package instructions for local certificate trust and hosts setup. Details: [Windows package and client setup](docs/deploy.md#使用-windows-发布包).
-3. Run `启动服务器.cmd` or `bin\launcher.exe`. Open the [local control center](http://127.0.0.1:9500/) and wait for the game services to be ready; local data is initialized on first run.
+2. Prepare the **4.0.25034** client and follow the in-package instructions for local certificate trust and hosts setup. Details: [Windows package and client setup](docs/deploy.md).
+3. Run `start-server.cmd` or `bin\launcher.exe`. Open the [local control center](http://127.0.0.1:9500/) and wait for the game services to be ready; local data is initialized on first run.
 4. Save the `rf4_x64.exe` path in the control center, then click "Start Game". Characters and gameplay parameters can be adjusted in the same admin console.
 
-An overwrite package updates only `bin/`, `server_data/static.sqlite3`, and `ref/`; `certs/` and `config.yaml` are left untouched. Back up player saves before updating; see [Data and backups](docs/deploy.md#数据).
+An overwrite package updates only `bin/`, `server_data/static.sqlite3`, and `ref/`; `certs/` and `config.yaml` are left untouched. Back up player saves before updating; see [Data and backups](docs/deploy.md).
 
 ### Docker or source
 
@@ -73,4 +73,4 @@ Report issues and discuss in this repository's Issues. Contributions to mechanis
 
 This project is licensed under the [GNU GPL v3.0](LICENSE). It derives from an MIT-licensed open-source project, and the upstream copyright and permission notice is preserved in full in [NOTICE](NOTICE) as required by the MIT license. Links to the upstream repository in technical documents are evidence references only and do not imply any dependency on or binding to upstream.
 
-This project is for local play, learning, research, and trusted-LAN use. It is not a private-server operation or commercial service, and does not include the game client or unauthorized client assets. Please comply with applicable laws, game terms of service, and the rights of relevant copyright holders.
+This project is for LAN play, learning, research, and trusted-LAN use. It is not a private-server operation or commercial service, and does not include the game client or unauthorized client assets. Please comply with applicable laws, game terms of service, and the rights of relevant copyright holders.

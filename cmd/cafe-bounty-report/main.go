@@ -75,9 +75,9 @@ func main() {
 }
 
 type reportData struct {
-	JSON        template.JS
-	Generated   string
-	WaterCount  int
+	JSON       template.JS
+	Generated  string
+	WaterCount int
 }
 
 var reportTmpl = template.Must(template.New("report").Parse(pageHTML))

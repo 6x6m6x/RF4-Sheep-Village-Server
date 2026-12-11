@@ -216,7 +216,7 @@ func TestAdminAPI(t *testing.T) {
 	var about struct {
 		Content string `json:"content"`
 	}
-	if err := json.Unmarshal([]byte(body), &about); err != nil || !strings.Contains(about.Content, "# rf4_server_simulator") {
+	if err := json.Unmarshal([]byte(body), &about); err != nil || !strings.Contains(about.Content, "# RF4 Sheep Village Server") {
 		t.Fatalf("README 内容异常: %v %s", err, body)
 	}
 

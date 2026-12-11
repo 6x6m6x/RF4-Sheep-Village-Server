@@ -38,13 +38,13 @@ type officialLeaderboardUser struct {
 }
 
 type officialLeaderboardRecord struct {
-	Skin     *string                   `json:"skin"`
-	Weight   int64                     `json:"weight"`
+	Skin     *string                     `json:"skin"`
+	Weight   int64                       `json:"weight"`
 	Location officialLeaderboardLocation `json:"location"`
-	BaitLure officialLeaderboardBait   `json:"bait_lure"`
-	Date     int64                     `json:"date"`
-	Exp      int64                     `json:"exp"`
-	User     officialLeaderboardUser   `json:"user"`
+	BaitLure officialLeaderboardBait     `json:"bait_lure"`
+	Date     int64                       `json:"date"`
+	Exp      int64                       `json:"exp"`
+	User     officialLeaderboardUser     `json:"user"`
 }
 
 type officialLeaderboardFish struct {
@@ -122,13 +122,13 @@ func (s *Server) serverOnlineUIDs() map[int64]bool {
 // buildAbsoluteRecordsPayload 生成 24/21 官服形状 JSON。
 func (s *Server) buildAbsoluteRecordsPayload(id, typ, locale string, regionCode int64) []byte {
 	payload := struct {
-		Success  bool                       `json:"success"`
-		ID       string                     `json:"id"`
-		Type     string                     `json:"type"`
-		Locale   string                     `json:"locale"`
-		Region   string                     `json:"region"`
-		Modified int64                      `json:"modified"`
-		Records  []officialLeaderboardFish  `json:"records"`
+		Success  bool                      `json:"success"`
+		ID       string                    `json:"id"`
+		Type     string                    `json:"type"`
+		Locale   string                    `json:"locale"`
+		Region   string                    `json:"region"`
+		Modified int64                     `json:"modified"`
+		Records  []officialLeaderboardFish `json:"records"`
 	}{
 		Success: true, ID: id, Type: typ, Locale: locale,
 		Region: regionNameByCode(regionCode), Modified: time.Now().Unix(),
@@ -177,10 +177,10 @@ func (s *Server) buildAbsoluteRecordsPayload(id, typ, locale string, regionCode 
 				user.Region = "CN"
 			}
 			entry.Records = append(entry.Records, officialLeaderboardRecord{
-				Weight: r.WeightG,
+				Weight:   r.WeightG,
 				Location: officialLeaderboardLocation{ID: locID, Name: locName},
 				BaitLure: officialLeaderboardBait{ID: r.Bait, Name: leaderboardBaitName(r.Bait, baits)},
-				Date: int64(r.TS), Exp: r.XP, User: user,
+				Date:     int64(r.TS), Exp: r.XP, User: user,
 			})
 		}
 		payload.Records = append(payload.Records, entry)
@@ -207,10 +207,10 @@ type officialNamedFishEntry struct {
 // buildNamedFishPayload 生成 24/24 官服形状 JSON（顶层 4 键）。
 func (s *Server) buildNamedFishPayload(place string) []byte {
 	payload := struct {
-		Success   bool                      `json:"success"`
-		Modified  int64                     `json:"modified"`
-		PlaceID   string                    `json:"placeid"`
-		NamedFish []officialNamedFishEntry  `json:"namedfish"`
+		Success   bool                     `json:"success"`
+		Modified  int64                    `json:"modified"`
+		PlaceID   string                   `json:"placeid"`
+		NamedFish []officialNamedFishEntry `json:"namedfish"`
 	}{
 		Success: true, Modified: time.Now().Unix(), PlaceID: place,
 		NamedFish: []officialNamedFishEntry{},
