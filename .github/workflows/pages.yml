@@ -52,7 +52,8 @@ jobs:
 
   deploy:
     name: Deploy to GitHub Pages
-    if: github.event_name != 'pull_request'
+    # 独立仓库默认无 Pages：仅在仓库 Variables 设 PAGES_ENABLED=true 后部署，未启用则跳过保持全绿。
+    if: github.event_name != 'pull_request' && vars.PAGES_ENABLED == 'true'
     needs: build
     runs-on: ubuntu-latest
     permissions:
