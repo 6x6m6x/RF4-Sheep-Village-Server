@@ -11,7 +11,7 @@ description: Windows、Docker 与源码部署
 
 适合大多数玩家，包含服务端和对应通道的 OFCL 客户端工具。
 
-1. 从 [Releases](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest) 下载 Windows ZIP。
+1. 从 [Releases](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases/latest) 下载 Windows ZIP。
 2. 完整解压，不要直接在压缩包内运行。
 3. 阅读包内 `快速开始.txt`，完成证书和 hosts 配置。
 4. 运行 `启动服务器.cmd` 或 `bin\launcher.exe`。
@@ -27,7 +27,7 @@ docker compose -f docker/compose.yaml up -d --build --wait
 
 Docker 模式的管理后台默认为 `http://127.0.0.1:8080/`。客户端需要单独配置并启动。
 
-详细说明见 [Docker Compose 指南](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docker/README.md)。
+详细说明见 [Docker Compose 指南](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docker/README.md)。
 
 ## 源码构建
 
@@ -81,4 +81,4 @@ bin\admin.exe -config config.yaml
 
 升级前先停止服务，再完整备份以上内容。不要上传或分享数据库、证书私钥、token 或个人路径。
 
-完整说明见 [部署指南](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/deploy.md)。
+完整说明见 [部署指南](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/deploy.md)。

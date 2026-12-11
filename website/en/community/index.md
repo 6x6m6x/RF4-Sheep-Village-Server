@@ -14,8 +14,8 @@ OpenFisherCommunity is maintained by players, developers, and mod authors. Contr
 | Discord | [Join OpenFisherCommunity](https://discord.gg/qaEQEG3TS) |
 | QQ group 4 | `1134665746` |
 | QQ group 5 | `1135201674` |
-| Bugs and suggestions | [GitHub Issues](https://github.com/OpenFisherCommunity/rf4_server_simulator/issues) |
-| Gameplay and project discussion | [GitHub Discussions](https://github.com/OpenFisherCommunity/rf4_server_simulator/discussions) |
+| Bugs and suggestions | [GitHub Issues](https://github.com/6x6m6x/RF4-Sheep-Village-Server/issues) |
+| Gameplay and project discussion | [GitHub Discussions](https://github.com/6x6m6x/RF4-Sheep-Village-Server/discussions) |
 
 ## Reporting an issue
 
@@ -36,7 +36,7 @@ Never publish databases, private keys, full captures, credentials, or logs conta
 - **Mod authors**: build with [OFCM](https://github.com/OpenFisherCommunity/OFCM) and submit entries to the community catalog.
 - **Writers and translators**: improve deployment, gameplay, and debugging documentation.
 
-Read the [contribution guide](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/CONTRIBUTING.md) and [repository constraints](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/CLAUDE.md) before making larger changes.
+Read the [contribution guide](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/CONTRIBUTING.md) and [repository constraints](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/CLAUDE.md) before making larger changes.
 
 ## Project scope
 

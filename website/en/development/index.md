@@ -46,8 +46,8 @@ website/             VitePress documentation site
 
 ## Contributing
 
-1. Read the [contribution guide](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/CONTRIBUTING.md).
-2. Read the [repository constraints](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/CLAUDE.md).
+1. Read the [contribution guide](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/CONTRIBUTING.md).
+2. Read the [repository constraints](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/CLAUDE.md).
 3. Start with an issue, a documentation correction, or a focused regression test.
 4. Keep the diff minimal and never commit runtime configuration, databases, certificates, or captured data.
 
@@ -55,4 +55,4 @@ website/             VitePress documentation site
 
 - [Architecture](./architecture.md)
 - [Debugging](./debugging.md)
-- [Mechanism map](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/mechanism-map.md)
+- [Mechanism map](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/mechanism-map.md)

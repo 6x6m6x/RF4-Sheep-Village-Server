@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢参与 `rf4_server_simulator`。本指南适用于所有人类作者和 AI Agent。提交 Issue、Pull Request 或代码即表示同意遵守本指南及仓库现有开源规范。
+感谢参与 `RF4 Sheep Village Server`。本指南适用于所有人类作者和 AI Agent。提交 Issue、Pull Request 或代码即表示同意遵守本指南及仓库现有开源规范。
 
 ## 项目边界
 

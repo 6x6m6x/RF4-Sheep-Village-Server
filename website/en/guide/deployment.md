@@ -9,7 +9,7 @@ Choose the Windows bundle for normal play, Docker for an isolated runtime, or a 
 
 ## Windows bundle
 
-1. Download the Windows ZIP from [Releases](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest).
+1. Download the Windows ZIP from [Releases](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases/latest).
 2. Extract the full archive.
 3. Follow the included `快速开始.txt` to configure the certificate and hosts.
 4. Run `启动服务器.cmd` or `bin\launcher.exe`.
@@ -25,7 +25,7 @@ docker compose -f docker/compose.yaml up -d --build --wait
 
 The Docker admin interface defaults to `http://127.0.0.1:8080/`. Configure and start the client separately.
 
-See the [Docker Compose guide](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docker/README.md).
+See the [Docker Compose guide](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docker/README.md).
 
 ## Build from source
 
@@ -77,4 +77,4 @@ The source build creates the `gateway`, `gameserver`, `admin`, and `seed` comman
 
 Stop the server before an upgrade and back up all three. Never upload databases, private keys, tokens, or personal paths.
 
-See the [full deployment guide](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/deploy.md).
+See the [full deployment guide](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/deploy.md).

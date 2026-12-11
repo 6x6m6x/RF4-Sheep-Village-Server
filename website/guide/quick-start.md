@@ -9,7 +9,7 @@ Windows 完整包不需要安装 Go，也不需要自行编译。它已经包含
 
 ## 1. 下载并解压
 
-前往 [Releases](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest)，下载文件名以 `windows-amd64.zip` 结尾的发布包，并完整解压。
+前往 [Releases](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases/latest)，下载文件名以 `windows-amd64.zip` 结尾的发布包，并完整解压。
 
 ::: warning 不要下载源码包
 请选择构建好的 Windows ZIP，不要选择 `Source code`。
@@ -66,4 +66,4 @@ bin\launcher.exe
 
 - [部署方式](./deployment.md)
 - [管理后台](../gameplay/admin.md)
-- [完整部署文档](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/deploy.md)
+- [完整部署文档](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/deploy.md)

@@ -9,7 +9,7 @@ The Windows bundle does not require Go or a local build. It includes the server 
 
 ## 1. Download and extract
 
-Open [Releases](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest) and download the ZIP ending in `windows-amd64.zip`. Extract the whole archive before running it.
+Open [Releases](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases/latest) and download the ZIP ending in `windows-amd64.zip`. Extract the whole archive before running it.
 
 ::: warning Do not download the source archive
 Choose the built Windows ZIP, not `Source code`.
@@ -66,4 +66,4 @@ Stop all services and restore `data/`, `config.yaml`, and `certs/` from backup. 
 
 - [Deployment](./deployment.md)
 - [Admin console](../gameplay/admin.md)
-- [Full deployment guide](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/deploy.md)
+- [Full deployment guide](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/deploy.md)

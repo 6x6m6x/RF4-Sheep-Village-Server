@@ -28,4 +28,4 @@ The current `main` branch connects login, maps, tackle, fishing, progression, tr
 
 - [Fishing mechanics](./fishing.md)
 - [Admin console](./admin.md)
-- [Full gameplay documentation](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/gameplay.md)
+- [Full gameplay documentation](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/gameplay.md)

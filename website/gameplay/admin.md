@@ -52,6 +52,6 @@ Windows 发布包的默认管理员为：
 
 ## 相关文档
 
-- [管理控制台说明](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/admin-console.md)
-- [部署与安全约束](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/deploy.md)
-- [配置模板](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/config.example.yaml)
+- [管理控制台说明](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/admin-console.md)
+- [部署与安全约束](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/deploy.md)
+- [配置模板](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/config.example.yaml)

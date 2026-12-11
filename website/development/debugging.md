@@ -52,6 +52,6 @@ description: 使用 trace、proto 和 clientlog 工具排查问题
 
 ## 相关文档
 
-- [完整调试工作流](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/debugging-workflow.md)
-- [客户端兼容检查清单](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/client-checklist.md)
-- [工程约束](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/specs/capabilities/engineering-quality.md)
+- [完整调试工作流](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/debugging-workflow.md)
+- [客户端兼容检查清单](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/client-checklist.md)
+- [工程约束](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/specs/capabilities/engineering-quality.md)

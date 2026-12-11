@@ -49,7 +49,7 @@ features:
 
 | 入口 | 说明 |
 | --- | --- |
-| [下载正式版](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest) | 获取 Windows 完整包 |
-| [查看全部发布](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases) | 获取标记为 Pre-release 的预览版 |
-| [GitHub Issues](https://github.com/OpenFisherCommunity/rf4_server_simulator/issues) | 报告 Bug、提出建议 |
-| [GitHub Discussions](https://github.com/OpenFisherCommunity/rf4_server_simulator/discussions) | 讨论玩法与项目方向 |
+| [下载正式版](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases/latest) | 获取 Windows 完整包 |
+| [查看全部发布](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases) | 获取标记为 Pre-release 的预览版 |
+| [GitHub Issues](https://github.com/6x6m6x/RF4-Sheep-Village-Server/issues) | 报告 Bug、提出建议 |
+| [GitHub Discussions](https://github.com/6x6m6x/RF4-Sheep-Village-Server/discussions) | 讨论玩法与项目方向 |

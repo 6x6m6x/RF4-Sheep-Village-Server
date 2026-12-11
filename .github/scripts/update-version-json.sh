@@ -23,7 +23,7 @@ import json, os, sys
 
 channel, version, build_ts, released_at, asset_name = sys.argv[1:6]
 assert channel in ("preview", "stable"), channel
-base = "https://github.com/" + os.environ.get("GITHUB_REPOSITORY", "OpenFisherCommunity/rf4_server_simulator")
+base = "https://github.com/" + os.environ.get("GITHUB_REPOSITORY", "6x6m6x/RF4-Sheep-Village-Server")
 with open("version.json", encoding="utf-8") as f:
     data = json.load(f)
 if data.get("schema") != 1:

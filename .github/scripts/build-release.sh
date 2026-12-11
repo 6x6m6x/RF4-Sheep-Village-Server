@@ -46,7 +46,7 @@ if [[ "${WITH_OFFLINE_TOOLS}" == "1" && "${OFFLINE_COUNT}" != "3" ]]; then
 fi
 
 DIST="${ROOT}/dist/release/${VERSION}"
-PACKAGE_NAME="rf4_server_simulator-${VERSION}-windows-amd64"
+PACKAGE_NAME="RF4-Sheep-Village-Server-${VERSION}-windows-amd64"
 STAGE="${DIST}/${PACKAGE_NAME}"
 ASSET_NAME="${PACKAGE_NAME}.zip"
 ASSET_PATH="${DIST}/${ASSET_NAME}"
@@ -94,7 +94,7 @@ import json, os, sys
 from datetime import datetime, timezone
 
 version, build_ts, asset_name, src, dst = sys.argv[1:6]
-base = "https://github.com/" + os.environ.get("GITHUB_REPOSITORY", "OpenFisherCommunity/rf4_server_simulator")
+base = "https://github.com/" + os.environ.get("GITHUB_REPOSITORY", "6x6m6x/RF4-Sheep-Village-Server")
 with open(src, encoding="utf-8") as f:
     data = json.load(f)
 if data.get("schema") != 1:
@@ -116,7 +116,7 @@ with open(dst, "w", encoding="utf-8") as f:
 PY
 
 cat > "${STAGE}/快速开始.txt" <<EOF
-rf4_server_simulator ${VERSION} 快速开始
+RF4 Sheep Village Server ${VERSION} 快速开始
 
 Commit: ${COMMIT_SHA}
 支持客户端版本：4.0.25034
@@ -147,7 +147,7 @@ EOF
 printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" "bin\\launcher.exe"\r\n' > "${STAGE}/启动服务器.cmd"
 
 cat > "${RELEASE_NOTES}" <<EOF
-# rf4_server_simulator ${VERSION}
+# RF4 Sheep Village Server ${VERSION}
 
 - Commit：${COMMIT_SHA}
 - 短 Commit ID：${SHORT_SHA}
@@ -167,7 +167,7 @@ cat > "${RELEASE_NOTES}" <<EOF
 ## 问题反馈
 
 - 交流群：379233540、225460820、1128152596、1134665746、1135201674（1/2/3 群已满）
-- GitHub Issues：https://github.com/${GITHUB_REPOSITORY:-OpenFisherCommunity/rf4_server_simulator}/issues
+- GitHub Issues：https://github.com/${GITHUB_REPOSITORY:-6x6m6x/RF4-Sheep-Village-Server}/issues
 
 ## 最近提交
 

@@ -46,8 +46,8 @@ website/             VitePress 文档站
 
 ## 开始贡献
 
-1. 阅读 [贡献指南](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/CONTRIBUTING.md)。
-2. 阅读 [仓库入口与硬约束](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/CLAUDE.md)。
+1. 阅读 [贡献指南](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/CONTRIBUTING.md)。
+2. 阅读 [仓库入口与硬约束](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/CLAUDE.md)。
 3. 从 Issue、文档修正或小型回归测试开始。
 4. 保持最小 diff，不提交运行配置、数据库、证书或抓包资料。
 
@@ -55,4 +55,4 @@ website/             VitePress 文档站
 
 - [架构](./architecture.md)
 - [调试与排查](./debugging.md)
-- [机制代码索引](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/mechanism-map.md)
+- [机制代码索引](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/mechanism-map.md)

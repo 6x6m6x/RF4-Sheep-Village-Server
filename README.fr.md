@@ -1,12 +1,12 @@
-# rf4_server_simulator
+# RF4 Sheep Village Server
 
-[中文](README.md) · [English](README.en.md) · [Русский](README.ru.md) · [日本語](README.ja.md) · [Français](README.fr.md)
+[中文](README.md) · [English](README.en.md) · [Français](README.fr.md)
 
-**Un simulateur de serveur local open source pour le jeu de pêche, maintenu par OpenFisherCommunity.**
+**Un simulateur de serveur local open source pour le jeu de pêche, maintenu indépendamment.**
 
 Vivez une vie de pêche sur votre propre ordinateur : montage des cannes, choix des appâts, lancers et combats avec les poissons, mais aussi progression, artisanat, quêtes et collections. Le projet est destiné au jeu local, à l'apprentissage, à la recherche et à la collaboration communautaire, et peut également fonctionner sur un réseau local de confiance.
 
-[Télécharger la version stable](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest) · [Essayer une version d'aperçu](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases) · [Démarrage rapide](#démarrage-rapide) · [Communauté](#communauté) · [Documentation](docs/README.md)
+[Télécharger la version stable](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases/latest) · [Essayer une version d'aperçu](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases) · [Démarrage rapide](#démarrage-rapide) · [Communauté](#communauté) · [Documentation](docs/README.md)
 
 > **Le projet est gratuit, open source et en développement actif.** Les mainteneurs ne facturent rien, ne vendent ni le serveur, ni des packs tout-en-un, ni des services d'installation, et n'acceptent ni paiements, ni dons, ni parrainages. Méfiez-vous de toute personne qui ferait payer en se réclamant du projet.
 >
@@ -35,12 +35,12 @@ Pour le détail des mécaniques, des interrupteurs et de la portée prise en cha
 
 **Vous n'avez pas besoin d'installer Go ni de compiler le projet vous-même.**
 
-1. Ouvrez [Releases](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest), téléchargez l'archive Windows x64 dont le nom se termine par `windows-amd64.zip` et extrayez-la entièrement ; ne choisissez pas `Source code`.
+1. Ouvrez [Releases](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases/latest), téléchargez l'archive Windows x64 dont le nom se termine par `windows-amd64.zip` et extrayez-la entièrement ; ne choisissez pas `Source code`.
 2. Préparez le client **4.0.25034** et suivez le fichier `快速开始.txt` fourni dans l'archive pour approuver le certificat local et configurer le fichier hosts. Voir le [guide du paquet Windows](docs/deploy.md#使用-windows-发布包) pour les détails.
 3. Double-cliquez sur `启动服务器.cmd` ou lancez `bin\launcher.exe`. Ouvrez le [centre de contrôle local](http://127.0.0.1:9500/) et attendez que les services du jeu soient prêts. Les données locales sont initialisées au premier lancement.
 4. Enregistrez le chemin de `rf4_x64.exe` dans le centre de contrôle, puis cliquez sur **Lancer le jeu**. Le même centre de contrôle donne accès à la console d'administration pour les personnages et les paramètres de jeu.
 
-Pour essayer les fonctionnalités récemment fusionnées, choisissez sur la page [toutes les versions](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases) une version marquée **Pre-release**. Les versions d'aperçu sont mises à jour plus souvent et peuvent contenir des changements moins largement validés. Sauvegardez vos données et votre configuration avant toute mise à jour ; voir [Données et sauvegardes](docs/deploy.md#数据).
+Pour essayer les fonctionnalités récemment fusionnées, choisissez sur la page [toutes les versions](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases) une version marquée **Pre-release**. Les versions d'aperçu sont mises à jour plus souvent et peuvent contenir des changements moins largement validés. Sauvegardez vos données et votre configuration avant toute mise à jour ; voir [Données et sauvegardes](docs/deploy.md#数据).
 
 ### Docker ou déploiement depuis les sources
 
@@ -60,7 +60,7 @@ Pour compiler, configurer et démarrer manuellement, lisez le [guide de déploie
 - **En cours d'amélioration** : la sensation, les valeurs et la compatibilité des différents styles de pêche et combinaisons d'équipement, la couverture des événements et des autres systèmes secondaires, ainsi que la stabilité sur de longues sessions.
 - **Limites connues** : certaines règles relèvent d'une simulation locale et ne reproduisent pas exactement les probabilités, l'écologie, l'économie ou l'ensemble des événements d'origine. Une réponse au niveau du protocole ne signifie pas que la mécanique correspondante est entièrement implémentée. Les autres versions de client n'ont pas été vérifiées.
 
-Consultez les [notes de version](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases) pour les changements récents et les [Issues](https://github.com/OpenFisherCommunity/rf4_server_simulator/issues) pour les problèmes et les discussions. Les retours sur le jeu réel, les vérifications de mécaniques et les tests de non-régression sont les bienvenus.
+Consultez les [notes de version](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases) pour les changements récents et les [Issues](https://github.com/6x6m6x/RF4-Sheep-Village-Server/issues) pour les problèmes et les discussions. Les retours sur le jeu réel, les vérifications de mécaniques et les tests de non-régression sont les bienvenus.
 
 ## Communauté
 
@@ -72,7 +72,7 @@ Consultez les [notes de version](https://github.com/OpenFisherCommunity/rf4_serv
 | Groupe QQ 1 | `379233540` (signalé comme complet dans les notes de version) |
 | Groupe QQ 2 | `225460820` (signalé comme complet dans les notes de version) |
 | Groupe QQ 3 | `1128152596` (signalé comme complet dans les notes de version) |
-| Bogues et suggestions | [GitHub Issues](https://github.com/OpenFisherCommunity/rf4_server_simulator/issues) |
+| Bogues et suggestions | [GitHub Issues](https://github.com/6x6m6x/RF4-Sheep-Village-Server/issues) |
 
 Les informations sur les groupes QQ proviennent des annonces de version du projet. Pour signaler un problème, indiquez la version du projet, la version du client et les étapes de reproduction, et joignez les journaux ou captures d'écran après avoir retiré les identifiants de compte, les jetons et les chemins personnels.
 
@@ -84,18 +84,6 @@ Les Pull Requests sont les bienvenues pour le code, la documentation et la couve
 - **Jeu et administration** : [Mécaniques de pêche](docs/gameplay.md) · [Console d'administration](docs/admin-console.md) · [Commandes du café](docs/cafe_orders.md)
 - **Développement et diagnostic** : [Architecture](docs/architecture.md) · [Index des mécaniques](docs/mechanism-map.md) · [Flux de débogage](docs/debugging-workflow.md)
 - **Index complet** : [Centre de documentation](docs/README.md)
-
-## Star History
-
-Si le projet vous est utile, pensez à lui donner une Star ou à le partager avec des personnes qui aiment la pêche et l'open source.
-
-<a href="https://www.star-history.com/#OpenFisherCommunity/rf4_server_simulator&amp;Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=OpenFisherCommunity/rf4_server_simulator&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=OpenFisherCommunity/rf4_server_simulator&amp;type=Date&amp;theme=light" />
-    <img alt="Courbe de croissance des Stars de rf4_server_simulator (style dessiné à la main)" src="https://api.star-history.com/svg?repos=OpenFisherCommunity/rf4_server_simulator&amp;type=Date&amp;theme=light" width="800" />
-  </picture>
-</a>
 
 ## Licence et portée du projet
 

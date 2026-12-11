@@ -52,6 +52,6 @@ Find the first type-conversion or deserialization error before working through d
 
 ## Related documentation
 
-- [Debugging workflow](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/debugging-workflow.md)
-- [Client checklist](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/client-checklist.md)
-- [Engineering quality](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/specs/capabilities/engineering-quality.md)
+- [Debugging workflow](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/debugging-workflow.md)
+- [Client checklist](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/client-checklist.md)
+- [Engineering quality](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/specs/capabilities/engineering-quality.md)

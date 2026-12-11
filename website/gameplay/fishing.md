@@ -39,6 +39,6 @@ description: 配竿、选饵、抛投、咬钩、搏鱼和结算链路
 
 完整资料：
 
-- [钓鱼机制](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/gameplay.md)
-- [机制代码索引](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/mechanism-map.md)
-- [工程能力契约](https://github.com/OpenFisherCommunity/rf4_server_simulator/tree/main/specs/capabilities)
+- [钓鱼机制](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/gameplay.md)
+- [机制代码索引](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/mechanism-map.md)
+- [工程能力契约](https://github.com/6x6m6x/RF4-Sheep-Village-Server/tree/main/specs/capabilities)

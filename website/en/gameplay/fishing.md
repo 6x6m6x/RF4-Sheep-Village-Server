@@ -39,6 +39,6 @@ Mechanics documentation describes the current implementation, not a complete rep
 
 ## Full documentation
 
-- [Gameplay mechanics](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/gameplay.md)
-- [Mechanism map](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/mechanism-map.md)
-- [Engineering capabilities](https://github.com/OpenFisherCommunity/rf4_server_simulator/tree/main/specs/capabilities)
+- [Gameplay mechanics](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/gameplay.md)
+- [Mechanism map](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/mechanism-map.md)
+- [Engineering capabilities](https://github.com/6x6m6x/RF4-Sheep-Village-Server/tree/main/specs/capabilities)

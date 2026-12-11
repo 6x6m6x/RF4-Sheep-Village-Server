@@ -50,6 +50,6 @@ OFCL launcher :9500
 
 ## Related documentation
 
-- [Full architecture](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/architecture.md)
-- [Protocol contract](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/specs/capabilities/protocol-contract.md)
-- [Storage and idempotency](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/specs/capabilities/store-and-idempotency.md)
+- [Full architecture](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/architecture.md)
+- [Protocol contract](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/specs/capabilities/protocol-contract.md)
+- [Storage and idempotency](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/specs/capabilities/store-and-idempotency.md)

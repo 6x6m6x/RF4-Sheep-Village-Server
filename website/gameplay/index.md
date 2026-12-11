@@ -28,4 +28,4 @@ description: RF4 单机模拟器当前已实现的主要玩法
 
 - [钓鱼机制](./fishing.md)
 - [管理后台](./admin.md)
-- [完整钓鱼机制文档](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/gameplay.md)
+- [完整钓鱼机制文档](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/gameplay.md)

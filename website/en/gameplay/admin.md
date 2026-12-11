@@ -52,6 +52,6 @@ The default password and `admin.jwt_secret` are only suitable for a local develo
 
 ## Related documentation
 
-- [Admin console reference](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/admin-console.md)
-- [Deployment and security](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/docs/deploy.md)
-- [Configuration template](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/config.example.yaml)
+- [Admin console reference](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/admin-console.md)
+- [Deployment and security](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/docs/deploy.md)
+- [Configuration template](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/config.example.yaml)

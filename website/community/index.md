@@ -14,8 +14,8 @@ OpenFisherCommunity 由玩家、开发者和 Mod 作者共同维护。欢迎反�
 | Discord | [加入 OpenFisherCommunity](https://discord.gg/qaEQEG3TS) |
 | QQ 交流群 4 | `1134665746` |
 | QQ 交流群 5 | `1135201674` |
-| Bug 与建议 | [GitHub Issues](https://github.com/OpenFisherCommunity/rf4_server_simulator/issues) |
-| 玩法与项目讨论 | [GitHub Discussions](https://github.com/OpenFisherCommunity/rf4_server_simulator/discussions) |
+| Bug 与建议 | [GitHub Issues](https://github.com/6x6m6x/RF4-Sheep-Village-Server/issues) |
+| 玩法与项目讨论 | [GitHub Discussions](https://github.com/6x6m6x/RF4-Sheep-Village-Server/discussions) |
 
 ## 反馈问题时
 
@@ -36,7 +36,7 @@ OpenFisherCommunity 由玩家、开发者和 Mod 作者共同维护。欢迎反�
 - **Mod 作者**：基于 [OFCM](https://github.com/OpenFisherCommunity/OFCM) 开发作品，并提交社区 Mod 名录。
 - **文档与翻译**：完善部署、玩法、调试说明，或参与多语言校对。
 
-开始开发前，请阅读 [贡献指南](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/CONTRIBUTING.md) 和 [仓库入口](https://github.com/OpenFisherCommunity/rf4_server_simulator/blob/main/CLAUDE.md)。
+开始开发前，请阅读 [贡献指南](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/CONTRIBUTING.md) 和 [仓库入口](https://github.com/6x6m6x/RF4-Sheep-Village-Server/blob/main/CLAUDE.md)。
 
 ## 项目边界
 

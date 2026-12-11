@@ -49,7 +49,7 @@ The project is free and open source. It is intended for local play, learning and
 
 | Destination | Description |
 | --- | --- |
-| [Latest release](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases/latest) | Download the Windows bundle |
-| [All releases](https://github.com/OpenFisherCommunity/rf4_server_simulator/releases) | Find Pre-release builds |
-| [GitHub Issues](https://github.com/OpenFisherCommunity/rf4_server_simulator/issues) | Report bugs and suggestions |
-| [GitHub Discussions](https://github.com/OpenFisherCommunity/rf4_server_simulator/discussions) | Discuss gameplay and project direction |
+| [Latest release](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases/latest) | Download the Windows bundle |
+| [All releases](https://github.com/6x6m6x/RF4-Sheep-Village-Server/releases) | Find Pre-release builds |
+| [GitHub Issues](https://github.com/6x6m6x/RF4-Sheep-Village-Server/issues) | Report bugs and suggestions |
+| [GitHub Discussions](https://github.com/6x6m6x/RF4-Sheep-Village-Server/discussions) | Discuss gameplay and project direction |

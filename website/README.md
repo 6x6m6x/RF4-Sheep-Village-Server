@@ -27,5 +27,5 @@ npm run docs:preview
 仓库设置中需要将 **Settings > Pages > Build and deployment > Source** 设为
 **GitHub Actions**。
 
-默认站点位于 `https://openfishercommunity.github.io/rf4_server_simulator/`。
+默认站点位于 `https://github.com/6x6m6x/RF4-Sheep-Village-Server/tree/main/docs/`。
 如果以后绑定自定义域名，可在仓库 Actions Variables 中把 `DOCS_BASE` 设置为 `/`。

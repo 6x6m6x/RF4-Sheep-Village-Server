@@ -2,7 +2,7 @@
 
 仓库根目录的 [README](../README.md) 是项目入口，本文档目录汇总部署、实现、玩法和开发资料。
 
-公开文档站：[中文](https://openfishercommunity.github.io/rf4_server_simulator/) · [English](https://openfishercommunity.github.io/rf4_server_simulator/en/)
+文档中心以本仓库 `docs/` 目录为准。
 
 ## 使用与部署
 
