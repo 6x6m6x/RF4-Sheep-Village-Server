@@ -486,7 +486,8 @@ var qualificationRules = []qualificationRuleDef{
 	// 柳叶亮片=rig 50，海洋汲钩=51/52，海洋底部=55，带响珠=56，链斗式=57，
 	// 天平=58，底部死鱼=59。文案「稀有鱼」= 奖杯个体（档位 >=3）；
 	// 8603 同时要求物种稀有度 >=1 和个体档位 >=3。
-	// 海钓深度取 17/12 设置的钓深（咬钩快照），未设置时深度任务不计数。
+	// 海钓深度取咬钩快照：14/7 f1 实测优先（路亚与底部钓组同口径），
+	// 17/12 钓棚设置只做无实测时的兜底。
 	// 阶段 1
 	{ID: 8001, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocNorthSea))},
 	{ID: 8002, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocNorthSea), qWeightAtLeast(7000))},

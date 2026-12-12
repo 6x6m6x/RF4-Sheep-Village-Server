@@ -231,6 +231,21 @@ func (st *FishState) effectiveBaitDepthCMLocked(now time.Time) int64 {
 	return depth
 }
 
+// marineCatchDepthCMLocked 返回海钓渔获的绝对深度：14/7 f1 实测优先，17/12
+// 设置值只做无实测时的兜底。非海钓保持调用方传入的原口径。调用方需持有 st.mu。
+func marineCatchDepthCMLocked(st *FishState, fallbackCM int64) int64 {
+	if st == nil || !marineRigType(st.RigType) {
+		return fallbackCM
+	}
+	if st.LureDepthCM > 0 {
+		return st.LureDepthCM
+	}
+	if st.DepthCM > 0 {
+		return st.DepthCM
+	}
+	return fallbackCM
+}
+
 func (st *FishState) recordLurePulseLocked(now time.Time) {
 	if st.LurePulseAt.IsZero() || now.Sub(st.LurePulseAt) > 1500*time.Millisecond {
 		st.LurePulseCount = 0
@@ -3598,15 +3613,9 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 		st.Armed = nil
 		f.LocLevel = s.currentLevel(uid)
 		f.LocChannel = sessChannel(sess).Name
-		f.DepthCM = st.effectiveBaitDepthCMLocked(now)
-		// 海钓的扬程优先由 17/12 设置的钓深（st.DepthCM）表达；未设置时才用上面
-		// 的有效饵深——P1-1 撤销海钓保护后，海钓路亚（50–54）同样消费 14/7 的
-		// f1/f10，effectiveBaitDepthCMLocked 可能返回真实深水实测值（挪威海 215 坑
-		// 抓包约 21524cm），不再受"模型最大 5m"限制；旧口径的 5m 只在无 f1 证据时
-		// 作为 LureLayer×500 的兜底刻度。
-		if marineRigType(st.RigType) && st.DepthCM > 0 {
-			f.DepthCM = st.DepthCM
-		}
+		f.DepthCM = marineCatchDepthCMLocked(st, st.effectiveBaitDepthCMLocked(now))
+		// 海钓绝对深度以 14/7 f1 实测为准；17/12 是钓棚设置，只做无实测时的
+		// 兜底。旧口径反过来用 st.DepthCM 覆盖实测，195m 渔获会被钓棚小值吃掉。
 		f.OnBoat, _ = st.onBoatLocked(now.Unix())
 		f.Drift = st.LureMotionMask&lureMotionDriftBit != 0
 		f.CastM = st.CastM
@@ -3749,12 +3758,8 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 	f.HappyHour, f.HappyHourKnown = sess.currentHappyHour().Active, true
 	f.LocLevel = s.currentLevel(uid)
 	f.LocChannel = sessChannel(sess).Name
-	f.DepthCM = baitDepthCM
-	// 海钓优先用 17/12 设置的钓深；未设置时保留上面的有效饵深（海钓路亚自 P1-1
-	// 起可能是 14/7 f1 的真实深水实测值，不再限于 5m 模型）。
-	if marineRigType(rigType) && st.DepthCM > 0 {
-		f.DepthCM = st.DepthCM
-	}
+	f.DepthCM = marineCatchDepthCMLocked(st, baitDepthCM)
+	// 海钓优先用 14/7 f1 实测绝对深度；17/12 钓棚设置只做无实测时的兜底。
 	f.OnBoat = boatOn
 	f.Drift = lureMask&lureMotionDriftBit != 0
 	f.CastM = st.CastM
