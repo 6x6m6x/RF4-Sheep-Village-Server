@@ -188,6 +188,7 @@ func rolledFishToStore(f *RolledFish) *store.FishingFish {
 		QualBaitLureType: f.QualBait.LureType,
 		QualBaitLenCM:    f.QualBait.LenCM,
 		QualBaitSizeMM:   f.QualBait.SizeMM,
+		QualBaitMounted:  mountedBaitToStore(f.QualBait.Mounted),
 		CastM:            f.CastM,
 		IsNight:          f.IsNight,
 		BiteUnix:         f.BiteUnix,
@@ -232,6 +233,7 @@ func rolledFishFromStore(f *store.FishingFish) *RolledFish {
 			LureType: f.QualBaitLureType,
 			LenCM:    f.QualBaitLenCM,
 			SizeMM:   f.QualBaitSizeMM,
+			Mounted:  mountedBaitFromStore(f.QualBaitMounted),
 		},
 		CastM:    f.CastM,
 		IsNight:  f.IsNight,
@@ -240,6 +242,28 @@ func rolledFishFromStore(f *store.FishingFish) *RolledFish {
 		OnBoat:   f.OnBoat,
 		Drift:    f.Drift,
 	}
+}
+
+func mountedBaitToStore(in []mountedBait) []store.QualBaitMount {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]store.QualBaitMount, 0, len(in))
+	for _, m := range in {
+		out = append(out, store.QualBaitMount{Cat: m.Cat, Class: m.Class, SizeMM: m.SizeMM})
+	}
+	return out
+}
+
+func mountedBaitFromStore(in []store.QualBaitMount) []mountedBait {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]mountedBait, 0, len(in))
+	for _, m := range in {
+		out = append(out, mountedBait{Cat: m.Cat, Class: m.Class, SizeMM: m.SizeMM})
+	}
+	return out
 }
 
 // resumeFishingState 在首次恢复或重连后的任意钓鱼类请求上重排 timer。

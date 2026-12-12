@@ -34,36 +34,37 @@ const (
 // qualificationEvent 只携带判断需要的本次事件数据。
 type qualificationEvent struct {
 	Kind           qualificationEventKind
-	Species        string  // 鱼种 key（去重计数用）
-	NameZh         string  // 中文名（鱼记录渲染用）
-	WeightG        int64   // 体重（克）
-	LengthM        float64 // 体长（米）
-	RigType        int64   // 本杆钓组类型（rigmeta.go:rigTypeNames）
-	RodType        int64   // 竿型（celffbjpmma）
-	RodPower       string  // 竿硬度档尾缀（UL/L/ML/…，rodPowerClass）
-	Bait           string  // 钩上饵/拟饵 item_id
-	BaitCat        int64   // 饵品类（17 拟饵 / 27 天然饵）
-	BaitClass      int64   // 天然饵饵类（item_def fopbhlmkcpe：2/7=昆虫，9=颗粒，13=面团）
-	BaitFlavor     int64   // item_def acclagajcdn：实为可用钩号上限（下限 kpopjffooed），不是味型；字段名沿用以兼容已存快照
-	LureType       int64   // 拟饵类型（item_def mbemakijdeh），拟饵族判定用
-	LureLenCM      float64 // 拟饵长度（厘米，item_def bbhhojphpfa）
-	BaitSizeMM     float64 // 饵尺寸/直径（毫米，item_def hkgndoipdlc）
-	Grade          int64   // 档位（1..4，4=蓝冠）
-	CatchGUID      string  // 本尾鱼 echo GUID
-	Rarity         int64   // 物种稀有度（species_rarity：0 普通 1 稀有 2 超稀有）
-	DepthCM        int64   // 钓深（厘米）
-	IsShore        bool    // 岸钓（非船上）
-	IsNight        bool    // 夜间（19:00–06:00，worldDayAndHour）
-	BiteUnix       int64   // 咬钩时间；精确时段任务不使用宽泛的 IsNight 代替。
-	Drift          bool    // 咬钩时钓组处于顺流移动（14/7 0x40 StreamMoving）
-	LocLevel       string  // 水域 key（地点过滤用）
-	XP             int64   // 本尾鱼结算总经验（含加成，settleCatchXP 写入）。
-	BaseXP         int64   // 结算基础经验，不含会员、装备、饮品和欢乐时光加成。
-	MainLine       int64   // 主线材质（1 尼龙 2 碳线 3 编织…）
-	LeaderMat      int64   // 前导线材质（1 尼龙 2 碳线…）
-	CastM          float64 // 本杆抛投距离（米）
-	RodTestMax     float64 // 竿测试上限（克，rodTestG）
-	LineStrengthKG float64 // 鱼线强度（公斤，主线/前导线已装配最小值，kngaaefkpka）
+	Species        string        // 鱼种 key（去重计数用）
+	NameZh         string        // 中文名（鱼记录渲染用）
+	WeightG        int64         // 体重（克）
+	LengthM        float64       // 体长（米）
+	RigType        int64         // 本杆钓组类型（rigmeta.go:rigTypeNames）
+	RodType        int64         // 竿型（celffbjpmma）
+	RodPower       string        // 竿硬度档尾缀（UL/L/ML/…，rodPowerClass）
+	Bait           string        // 钩上饵/拟饵 item_id
+	BaitCat        int64         // 饵品类（17 拟饵 / 27 天然饵）
+	BaitClass      int64         // 天然饵饵类（item_def fopbhlmkcpe：2/7=昆虫，9=颗粒，13=面团）
+	BaitFlavor     int64         // item_def acclagajcdn：实为可用钩号上限（下限 kpopjffooed），不是味型；字段名沿用以兼容已存快照
+	LureType       int64         // 拟饵类型（item_def mbemakijdeh），拟饵族判定用
+	LureLenCM      float64       // 拟饵长度（厘米，item_def bbhhojphpfa）
+	BaitSizeMM     float64       // 饵尺寸/直径（毫米，item_def hkgndoipdlc）
+	Grade          int64         // 档位（1..4，4=蓝冠）
+	CatchGUID      string        // 本尾鱼 echo GUID
+	Rarity         int64         // 物种稀有度（species_rarity：0 普通 1 稀有 2 超稀有）
+	DepthCM        int64         // 钓深（厘米）
+	IsShore        bool          // 岸钓（非船上）
+	IsNight        bool          // 夜间（19:00–06:00，worldDayAndHour）
+	BiteUnix       int64         // 咬钩时间；精确时段任务不使用宽泛的 IsNight 代替。
+	Drift          bool          // 咬钩时钓组处于顺流移动（14/7 0x40 StreamMoving）
+	LocLevel       string        // 水域 key（地点过滤用）
+	XP             int64         // 本尾鱼结算总经验（含加成，settleCatchXP 写入）。
+	BaseXP         int64         // 结算基础经验，不含会员、装备、饮品和欢乐时光加成。
+	MainLine       int64         // 主线材质（1 尼龙 2 碳线 3 编织…）
+	LeaderMat      int64         // 前导线材质（1 尼龙 2 碳线…）
+	CastM          float64       // 本杆抛投距离（米）
+	RodTestMax     float64       // 竿测试上限（克，rodTestG）
+	LineStrengthKG float64       // 鱼线强度（公斤，主线/前导线已装配最小值，kngaaefkpka）
+	MountedBait    []mountedBait // 咬钩时钩上挂载的全部饵组件（only 判定用）
 }
 
 type qualificationRuleDef struct {
@@ -382,7 +383,7 @@ var qualificationRules = []qualificationRuleDef{
 	// ---- 分支 5 博洛尼亚和赛竿（阶段 1-7）----
 	// 博洛尼亚竿=竿型 4，竞赛竿=竿型 5；博洛尼亚钓组=rig 2，竞赛钓组=rig 21。
 	// 「顺水漂流」按 14/7 StreamMoving(0x40) 咬钩快照判定。
-	// 幼虫饵=饵类 2；苍蝇饵=fly 前缀；昆虫饵=饵类 2/7。
+	// 幼虫饵=饵类 2；苍蝇饵=fly 前缀；昆虫饵=饵类 7（面板 F10=[7]）。
 	// 阶段 1
 	{ID: 5001, Event: qevFishLanded, Counted: qCountSpecies(qRigIn(2))},
 	{ID: 5002, Event: qevFishLanded, Counted: qCountSingle(qRigIn(2), qDrifting(), qWeightAtLeast(1000))},
@@ -393,7 +394,7 @@ var qualificationRules = []qualificationRuleDef{
 	{ID: 5103, Event: qevFishLanded, Counted: qCountSingle(qDrifting(), qSpeciesIn("c_bleak"), qGradeAtLeast(3))},
 	// 阶段 3
 	{ID: 5201, Event: qevFishLanded, Counted: qCountSingle(qDrifting(), qSpeciesIn("wa_bream"), qWeightAtLeast(500))},
-	{ID: 5202, Event: qevFishLanded, Counted: qCountSingle(qBaitClassIn(2, 7), qWeightAtLeast(3000))},
+	{ID: 5202, Event: qevFishLanded, Counted: qCountSingle(qBaitClassIn(7), qWeightAtLeast(3000))},
 	{ID: 5203, Event: qevFishLanded, Counted: qCountSpecies(qGradeAtLeast(3))},
 	// 阶段 4
 	{ID: 5301, Event: qevFishLanded, Counted: qCountSpecies(qDrifting())},
@@ -448,19 +449,20 @@ var qualificationRules = []qualificationRuleDef{
 	// 「任何发丝钓组」的名单逐字取自 5007.Idx9：{16,24,25,26,27,28,29,30,32,34}。
 	// 16 是 BottomMethod（底钓法式），31 是浮钓 PopUp；旧实现把这两项弄反了，
 	// 导致用 16 号发丝钓组钓的鱼不计数、而面板没写的 31 反而计数。
-	// 颗粒成饵=饵类 9，颗粒拟饵=饵类 17；尺寸取 hkgndoipdlc（毫米）；味道按饵 item_id 区分（qCountBaitFlavor）。
+	// 饵型（item_def fopbhlmkcpe）以面板 5007.Idx10 为准：8=Pop-up 煮饵（boils_*）、
+	// 9=颗粒（plt_*）、10=人造玉米（crn_*）。17 是 Zig Balls/Sticks，不是煮饵也不是颗粒。
+	// 尺寸取 hkgndoipdlc（毫米）；味道按饵 item_id 区分（qCountBaitFlavor）。
 	// 阶段 1
 	{ID: 7001, Event: qevFishLanded, Counted: qCountSpecies(qRigIn(hairRigTypes...))},
-	{ID: 7002, Event: qevFishLanded, Counted: qCountBaitFlavor(qBaitClassIn(9, 17))},
+	{ID: 7002, Event: qevFishLanded, Counted: qCountBaitFlavor(qBaitClassIn(8, 9))},
 	{ID: 7003, Event: qevFishLanded, Counted: qCountSingle(qRigIn(hairRigTypes...), qWeightAtLeast(10000))},
 	// 阶段 2
 	{ID: 7101, Event: qevFishLanded, Counted: qCountSpecies(qRigIn(hairRigTypes...))},
-	{ID: 7102, Event: qevFishLanded, Counted: qCountSingle(qBaitClassIn(9, 17), qBaitSizeAtLeast(25), qWeightAtLeast(20000))},
+	{ID: 7102, Event: qevFishLanded, Counted: qCountSingle(qBaitClassIn(8, 9), qBaitSizeAtLeast(25), qWeightAtLeast(20000))},
 	{ID: 7103, Event: qevFishLanded, Counted: qCountSingle(qRigIn(hairRigTypes...), qSpeciesIn("c_barbel"), qGradeAtLeast(3))},
 	// 阶段 3
-	{ID: 7201, Event: qevFishLanded, Counted: qCountSingle(qBaitClassIn(9, 17), qBaitSizeAtMost(10), qGradeAtLeast(3))},
-	// 7202 人造玉米=zbs 前缀（待实机核对）。
-	{ID: 7202, Event: qevFishLanded, Counted: qCountSingle(qBaitPrefix("zbs"), qWeightAtLeast(20000))},
+	{ID: 7201, Event: qevFishLanded, Counted: qCountSingle(qOnlyBait(8, 9), qOnlyBaitSizeAtMost(10), qGradeAtLeast(3))},
+	{ID: 7202, Event: qevFishLanded, Counted: qCountSingle(qOnlyBait(10), qWeightAtLeast(20000))},
 	{ID: 7203, Event: qevFishLanded, Counted: qCountSingle(qRigIn(hairRigTypes...), qSpeciesIn("carp", "m_carp"), qGradeAtLeast(3))},
 	// 阶段 4
 	{ID: 7301, Event: qevFishLanded, Counted: qCountSingle(qRigIn(29), qGradeAtLeast(3))},
@@ -653,6 +655,12 @@ func (s *Server) qualificationEventForCatch(ctx context.Context, f *RolledFish, 
 	ev.BaitClass, ev.BaitFlavor = bait.Class, bait.Flavor
 	ev.LureType = bait.LureType
 	ev.LureLenCM, ev.BaitSizeMM = bait.LenCM, bait.SizeMM
+	ev.MountedBait = bait.Mounted
+	// 旧存档的咬钩快照没有 qual_bait_mounted（后加字段）。升级窗口内已挂钩、
+	// 重启后才结算的鱼回落成主饵单元素，only 判定行为等于改动前。
+	if len(ev.MountedBait) == 0 && bait.ID != "" {
+		ev.MountedBait = []mountedBait{{Cat: bait.Cat, Class: bait.Class, SizeMM: bait.SizeMM}}
+	}
 	ev.DepthCM, ev.IsShore = f.DepthCM, !f.OnBoat
 	ev.IsNight, ev.Drift = f.IsNight, f.Drift
 	ev.BiteUnix = f.BiteUnix
@@ -673,6 +681,8 @@ func qualificationHasGUID(fish []store.QualificationFish, guid string) bool {
 }
 
 // qualificationBait 是从咬钩挂载快照解析出的饵信息。
+// ID..SizeMM 是主饵（拟饵优先、天然饵取第一个），供既有规则判定；
+// Mounted 是钩上挂载的全部组件，供「仅含某种饵」的 only 判定。
 type qualificationBait struct {
 	ID       string
 	Cat      int64
@@ -681,7 +691,18 @@ type qualificationBait struct {
 	LureType int64 // 拟饵类型（item_def mbemakijdeh），拟饵族判定的权威来源
 	LenCM    float64
 	SizeMM   float64
+	Mounted  []mountedBait
 }
+
+// mountedBait 是钩上单个挂载饵组件的快照。Cat 为 mountedBaitUnknown 表示咬钩后
+// 查不到定义的组件；拟饵与泡沫（品类 17）没有饵型字段，Class 恒为 0。
+type mountedBait struct {
+	Cat    int64
+	Class  int64
+	SizeMM float64
+}
+
+const mountedBaitUnknown = -1
 
 // lureAttrLengthCM / baitAttrSizeMM / baitAttrFlavor / lureAttrType 是饵定义属性键。
 // 拟饵长度与天然饵尺寸都是 F32 位型，钩号上限（baitAttrFlavor，历史命名）与拟饵类型是整型。
@@ -693,37 +714,55 @@ const (
 )
 
 // qualificationMountedBait 从咬钩时的挂载快照解析饵信息。
-// 拟饵（17）优先，天然饵（27）兜底；解析不到时返回零值。
+// 主饵仍是拟饵（17）优先、天然饵（27）兜底；Mounted 收集钩上全部组件，
+// 查不到定义的组件记为 mountedBaitUnknown，让 only 判定拒绝而不是静默忽略。
 func (s *Server) qualificationMountedBait(ctx context.Context, baitGUIDs string) qualificationBait {
 	var natural qualificationBait
+	var lure qualificationBait
+	hasLure := false
+	var mounted []mountedBait
 	for _, guid := range strings.Fields(baitGUIDs) {
 		row, err := s.DB.GetItemByGUID(ctx, guid)
 		if err != nil || row == nil {
+			mounted = append(mounted, mountedBait{Cat: mountedBaitUnknown})
 			continue
 		}
 		def, derr := s.DB.GetItemDef(ctx, row.NumericID)
 		if derr != nil || def == nil {
+			mounted = append(mounted, mountedBait{Cat: mountedBaitUnknown})
 			continue
 		}
 		switch def.Category {
 		case 17:
-			return qualificationBait{
-				ID: def.ItemID, Cat: 17,
-				LureType: itemDefInt(def, lureAttrType),
-				LenCM:    itemDefF32(def, lureAttrLengthCM),
+			mounted = append(mounted, mountedBait{Cat: 17})
+			if !hasLure {
+				hasLure = true
+				lure = qualificationBait{
+					ID: def.ItemID, Cat: 17,
+					LureType: itemDefInt(def, lureAttrType),
+					LenCM:    itemDefF32(def, lureAttrLengthCM),
+				}
 			}
 		case 27:
+			class := itemDefInt(def, "fopbhlmkcpe")
+			sizeMM := itemDefF32(def, baitAttrSizeMM)
+			mounted = append(mounted, mountedBait{Cat: 27, Class: class, SizeMM: sizeMM})
 			if natural.ID == "" {
 				natural = qualificationBait{
 					ID: def.ItemID, Cat: 27,
-					Class:  itemDefInt(def, "fopbhlmkcpe"),
+					Class:  class,
 					Flavor: itemDefInt(def, baitAttrFlavor),
-					SizeMM: itemDefF32(def, baitAttrSizeMM),
+					SizeMM: sizeMM,
 				}
 			}
 		}
 	}
-	return natural
+	out := natural
+	if hasLure {
+		out = lure
+	}
+	out.Mounted = mounted
+	return out
 }
 
 // qualificationRod 返回本竿的竿型、硬度档尾缀与测试上限，供竿型/轻型判定。

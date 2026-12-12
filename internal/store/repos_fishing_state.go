@@ -8,6 +8,14 @@ import (
 	"time"
 )
 
+// QualBaitMount 是咬钩瞬间钩上单个挂载饵组件的快照，用于「仅含某种饵」的判定。
+// Cat 为 -1 表示咬钩后查不到定义的组件（天然饵会在搏鱼终局被消耗删除）。
+type QualBaitMount struct {
+	Cat    int64   `json:"cat"`
+	Class  int64   `json:"class,omitempty"`
+	SizeMM float64 `json:"size_mm,omitempty"`
+}
+
 // FishingFish 是 RolledFish 的可持久化快照。恢复 pending 时必须复用原 GUID、
 // 重量与曲线输入，禁止重启后重新 roll。
 type FishingFish struct {
@@ -37,19 +45,20 @@ type FishingFish struct {
 	Name           string  `json:"name"`
 	StarRecatch    bool    `json:"star_recatch,omitempty"`
 	// 咬钩快照：天然饵在 14/11 被消耗删除，重启后也不能再按 GUID 反查。
-	QualBaitID       string  `json:"qual_bait_id,omitempty"`
-	QualBaitCat      int64   `json:"qual_bait_cat,omitempty"`
-	QualBaitClass    int64   `json:"qual_bait_class,omitempty"`
-	QualBaitFlavor   int64   `json:"qual_bait_flavor,omitempty"`
-	QualBaitLureType int64   `json:"qual_bait_lure_type,omitempty"`
-	QualBaitLenCM    float64 `json:"qual_bait_len_cm,omitempty"`
-	QualBaitSizeMM   float64 `json:"qual_bait_size_mm,omitempty"`
-	CastM            float64 `json:"cast_m,omitempty"`
-	IsNight          bool    `json:"is_night,omitempty"`
-	BiteUnix         int64   `json:"bite_unix,omitempty"`
-	DepthCM          int64   `json:"depth_cm,omitempty"`
-	OnBoat           bool    `json:"on_boat,omitempty"`
-	Drift            bool    `json:"drift,omitempty"`
+	QualBaitID       string          `json:"qual_bait_id,omitempty"`
+	QualBaitCat      int64           `json:"qual_bait_cat,omitempty"`
+	QualBaitClass    int64           `json:"qual_bait_class,omitempty"`
+	QualBaitFlavor   int64           `json:"qual_bait_flavor,omitempty"`
+	QualBaitLureType int64           `json:"qual_bait_lure_type,omitempty"`
+	QualBaitLenCM    float64         `json:"qual_bait_len_cm,omitempty"`
+	QualBaitSizeMM   float64         `json:"qual_bait_size_mm,omitempty"`
+	QualBaitMounted  []QualBaitMount `json:"qual_bait_mounted,omitempty"`
+	CastM            float64         `json:"cast_m,omitempty"`
+	IsNight          bool            `json:"is_night,omitempty"`
+	BiteUnix         int64           `json:"bite_unix,omitempty"`
+	DepthCM          int64           `json:"depth_cm,omitempty"`
+	OnBoat           bool            `json:"on_boat,omitempty"`
+	Drift            bool            `json:"drift,omitempty"`
 }
 
 // FishingState 是 FishState 的可持久化子集。Keepnet 是 DB 权威缓存，

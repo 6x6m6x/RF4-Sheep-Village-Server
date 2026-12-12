@@ -2,6 +2,7 @@ package gameserver
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -114,7 +115,7 @@ func TestFishingStateRestorePendingNoReroll(t *testing.T) {
 	if got.Pending == nil {
 		t.Fatal("重启后 pending 丢失")
 	}
-	if *got.Pending != *want {
+	if !reflect.DeepEqual(got.Pending, want) {
 		t.Fatalf("重启后 pending 被重 roll:\n got=%+v\nwant=%+v", *got.Pending, *want)
 	}
 	if !got.CastActive || !got.Hooked || !got.PushSent || got.Resolved {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -190,7 +191,7 @@ func TestCompletedCatchFullKeepnetBlocksCastUntilSpaceFreed(t *testing.T) {
 		t.Fatal("direct scheduler overwrote the pending catch")
 	}
 	persisted, _ := db.LoadFishingState(context.Background(), recoveryUID)
-	if persisted.Pending == nil || *persisted.Pending != *saved.Pending || persisted.CastActive {
+	if persisted.Pending == nil || !reflect.DeepEqual(persisted.Pending, saved.Pending) || persisted.CastActive {
 		t.Fatal("full keepnet changed the waiting fish")
 	}
 	if _, handled := hItemRemove(&Ctx{Sess: sess, Tree: proto.Args524(proto.Guid(occupied.EchoGUID)), Log: logging.Discard()}); !handled {
@@ -221,7 +222,7 @@ func TestCompletedCatchRecoveryFailurePreservesPendingAndRetries(t *testing.T) {
 	next := recoveryLogin(t, srv, 832)
 	persisted, _ := db.LoadFishingState(context.Background(), recoveryUID)
 	list, _ := db.KeepnetList(context.Background(), recoveryUID)
-	if persisted.Pending == nil || *persisted.Pending != *saved.Pending || len(list) != 0 {
+	if persisted.Pending == nil || !reflect.DeepEqual(persisted.Pending, saved.Pending) || len(list) != 0 {
 		t.Fatal("failed recovery lost the original fish or partially kept it")
 	}
 	for _, name := range []string{"fail_recovered_catch_insert", "fail_recovered_catch_update"} {

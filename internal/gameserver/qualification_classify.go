@@ -273,6 +273,44 @@ func qBaitClassIn(classes ...int64) qFilter {
 	}
 }
 
+// qOnlyBait 「仅含某种饵」：钩上挂载的全部组件都属于给定饵型，且至少挂了一个。
+// 查不到定义的组件（Cat=-1）与拟饵/泡沫（品类 17 无饵型字段）都不在集合里，因此被拒绝。
+func qOnlyBait(classes ...int64) qFilter {
+	return func(ev qualificationEvent) bool {
+		if len(ev.MountedBait) == 0 {
+			return false
+		}
+		for _, m := range ev.MountedBait {
+			matched := false
+			for _, c := range classes {
+				if m.Class == c {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// qOnlyBaitSizeAtMost 「仅含不超过 mm 毫米的饵」：钩上全部组件都有尺寸且都不超过上限。
+func qOnlyBaitSizeAtMost(mm float64) qFilter {
+	return func(ev qualificationEvent) bool {
+		if len(ev.MountedBait) == 0 {
+			return false
+		}
+		for _, m := range ev.MountedBait {
+			if m.SizeMM <= 0 || m.SizeMM > mm {
+				return false
+			}
+		}
+		return true
+	}
+}
+
 func qXPAtLeast(xp int64) qFilter {
 	return func(ev qualificationEvent) bool { return ev.XP >= xp }
 }

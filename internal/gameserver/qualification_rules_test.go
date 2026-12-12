@@ -711,8 +711,12 @@ func TestQualificationBranches56Filters(t *testing.T) {
 		t.Fatalf("5003 应为 2/未完成，实得 %d/%g", n, ts)
 	}
 
-	// 5202 博洛尼亚竿(4) + 昆虫饵 + 3kg。
+	// 5202 博洛尼亚竿(4) + 昆虫饵(class 7，面板 F10=[7]) + 3kg；幼虫(class 2)不算。
 	catch(qualificationEvent{Species: "carp", WeightG: 3000, RodType: 4, Bait: "maggot", BaitCat: 27, BaitClass: 2})
+	if n, ts := state(5202); n != 0 || ts != 0 {
+		t.Fatalf("幼虫饵不应计入 5202，实得 %d/%g", n, ts)
+	}
+	catch(qualificationEvent{Species: "carp", WeightG: 3000, RodType: 4, Bait: "cricket", BaitCat: 27, BaitClass: 7})
 	if n, ts := state(5202); n != 1 || ts == 0 {
 		t.Fatalf("5202 应达标，实得 %d/%g", n, ts)
 	}
@@ -837,7 +841,7 @@ func TestQualificationBranches78Filters(t *testing.T) {
 		t.Fatalf("7002 十种味道应达标，实得 %d/%g", n, ts)
 	}
 
-	// 7102 颗粒 ≥25mm + ≥20kg；7201 ≤10mm + 稀有。
+	// 7102 颗粒 ≥25mm + ≥20kg；7201 仅含 ≤10mm 煮饵/颗粒（面板 F10=[8,9]）。
 	catch(qualificationEvent{Species: "carp", WeightG: 20000, Bait: "plt_x", BaitCat: 27, BaitClass: 9, BaitSizeMM: 24})
 	if n, ts := state(7102); n != 0 || ts != 0 {
 		t.Fatalf("24mm 不应计入 7102，实得 %d/%g", n, ts)
@@ -846,11 +850,19 @@ func TestQualificationBranches78Filters(t *testing.T) {
 	if n, ts := state(7102); n != 1 || ts == 0 {
 		t.Fatalf("7102 应达标，实得 %d/%g", n, ts)
 	}
-	catch(qualificationEvent{Species: "carp", Grade: 3, Bait: "zbb_x", BaitCat: 27, BaitClass: 17, BaitSizeMM: 11})
+	// 7201 的「仅含」按钩上全部组件判：Zig(17) 不算煮饵/颗粒，混挂玉米也不算。
+	catch(qualificationEvent{Species: "carp", Grade: 3, Bait: "zbb_x", BaitCat: 27, BaitClass: 17, BaitSizeMM: 10,
+		MountedBait: []mountedBait{{Cat: 27, Class: 17, SizeMM: 10}}})
 	if n, ts := state(7201); n != 0 || ts != 0 {
-		t.Fatalf("11mm 不应计入 7201，实得 %d/%g", n, ts)
+		t.Fatalf("Zig 饵不应计入 7201，实得 %d/%g", n, ts)
 	}
-	catch(qualificationEvent{Species: "carp", Grade: 3, Bait: "zbb_x", BaitCat: 27, BaitClass: 17, BaitSizeMM: 10})
+	catch(qualificationEvent{Species: "carp", Grade: 3, Bait: "plt_x", BaitCat: 27, BaitClass: 9, BaitSizeMM: 10,
+		MountedBait: []mountedBait{{Cat: 27, Class: 9, SizeMM: 10}, {Cat: 27, Class: 10, SizeMM: 8}}})
+	if n, ts := state(7201); n != 0 || ts != 0 {
+		t.Fatalf("混挂玉米不应计入 7201，实得 %d/%g", n, ts)
+	}
+	catch(qualificationEvent{Species: "carp", Grade: 3, Bait: "plt_x", BaitCat: 27, BaitClass: 9, BaitSizeMM: 10,
+		MountedBait: []mountedBait{{Cat: 27, Class: 9, SizeMM: 10}, {Cat: 27, Class: 9, SizeMM: 6}}})
 	if n, ts := state(7201); n != 1 || ts == 0 {
 		t.Fatalf("7201 应达标，实得 %d/%g", n, ts)
 	}

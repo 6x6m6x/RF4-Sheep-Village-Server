@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"rf4server/internal/config"
@@ -229,7 +230,7 @@ func TestAdminFishUsesRealWeightAndSurvivesRestart(t *testing.T) {
 		}
 	}
 	restarted := newFishingRecoveryServer(t, db)
-	if got := restarted.stateFor(uid).Armed; got == nil || *got != *s.stateFor(uid).Armed {
+	if got := restarted.stateFor(uid).Armed; got == nil || !reflect.DeepEqual(got, s.stateFor(uid).Armed) {
 		t.Fatalf("restart changed armed fish: %+v", got)
 	}
 }
