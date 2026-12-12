@@ -692,7 +692,7 @@ func (s *Server) rosterSonarSchools(ctx context.Context, systemID string, grid s
 
 	var hunt *fishHuntState
 	if c.uid > 0 {
-		hunt = s.loadFishHuntState(ctx, c.uid, systemID, c.spot)
+		hunt = s.huntForRoll(ctx, c)
 	}
 	cols, rows := sonarGridDimensions(grid)
 	depthLow, depthHigh := sonarDepthRangeForContext(profile, c)

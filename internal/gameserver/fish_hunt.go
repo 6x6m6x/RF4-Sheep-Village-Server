@@ -132,6 +132,66 @@ func (s *Server) fishHuntEnabled() bool {
 	return s != nil && s.DB != nil && s.tunableF("fish_hunt_enabled", 1) != 0
 }
 
+// 多竿、投窝和结算都在同一把锁内完成定位、读取和写回。声呐只读。
+func (s *Server) lockHunt(uid int64) func() {
+	mu := &s.huntLocks[uint8(uid)]
+	mu.Lock()
+	return mu.Unlock
+}
+
+// 14/2 的原始 spot 是随抛竿变化的 U32，鱼猎使用互不重叠的更高键空间。
+// 海图按连续搜索段，其余落点就近复用固定锚点，不随每次抛投漂移。
+func (s *Server) huntForRoll(ctx context.Context, c fishRollContext) *fishHuntState {
+	mode := fishHuntModeFreshwater
+	if marineHuntContext(c) {
+		mode = fishHuntModeMarine
+	} else if rigTypeLureFamily[c.rigType] {
+		mode = fishHuntModeLure
+	}
+	const zoneBase = 1 << 32
+	if mode == fishHuntModeMarine && c.runtime != nil && (c.runtime.chartKnown || c.runtime.zoneKnown) {
+		// 最新段按键而非更新时间确定，旧鱼的延迟结算不会切回旧段。
+		var spot uint64
+		err := s.DB.SQL.QueryRowContext(ctx, `SELECT COALESCE(MAX(spot),?) FROM fish_hunt_state
+			WHERE uid=? AND loc=? AND spot>=? AND spot<?`,
+			int64(zoneBase), c.uid, c.loc, int64(zoneBase), int64(2*zoneBase)).Scan(&spot)
+		if err != nil {
+			s.log.Warn("鱼猎海区查询失败", "uid", c.uid, "loc", c.loc, "err", err)
+			return &fishHuntState{}
+		}
+		h := s.loadFishHuntState(ctx, c.uid, c.loc, spot)
+		if c.runtime.zoneKnown && h.ZoneKnown && h.Zone != int64(c.runtime.zone) {
+			return &fishHuntState{UID: c.uid, Loc: c.loc, Spot: spot + 1}
+		}
+		return h
+	}
+	if !c.hasPos || c.playerPosOnly {
+		// 无可靠落点时独立记账，不把人物位置当成饵落点。
+		return s.loadFishHuntState(ctx, c.uid, c.loc, 2*zoneBase+uint64(mode))
+	}
+	return s.huntAtAnchor(ctx, c.uid, c.loc, mode, c.x, c.z)
+}
+
+func (s *Server) huntAtAnchor(ctx context.Context, uid int64, loc string, mode int, x, z float64) *fishHuntState {
+	var spot uint64
+	var distanceSquared float64
+	err := s.DB.SQL.QueryRowContext(ctx, `SELECT spot, (anchor_x-?1)*(anchor_x-?1)+(anchor_z-?2)*(anchor_z-?2) AS d2
+		 FROM fish_hunt_state WHERE uid=?3 AND loc=?4 AND hunt_mode=?5 AND anchor_known=1
+		 AND spot>=?6 AND d2<=?7 ORDER BY d2,spot LIMIT 1`,
+		x, z, uid, loc, mode, int64(1)<<48, fishHuntSpotResetM*fishHuntSpotResetM).Scan(&spot, &distanceSquared)
+	if err == nil {
+		return s.loadFishHuntState(ctx, uid, loc, spot)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		s.log.Warn("鱼猎锚点查询失败", "uid", uid, "loc", loc, "err", err)
+		return &fishHuntState{}
+	}
+	// 每轴 24 位有符号米坐标，模式另占高位。取整只用于分配新键，半径按原坐标判断。
+	meter := func(v float64) uint64 { return uint64(math.Floor(v)) & 0xffffff }
+	spot = uint64(mode+1)<<48 | meter(x)<<24 | meter(z)
+	return &fishHuntState{UID: uid, Loc: loc, Spot: spot, Mode: int64(mode), AnchorX: x, AnchorZ: z, AnchorKnown: true}
+}
+
 func (s *Server) loadFishHuntState(ctx context.Context, uid int64, loc string, spot uint64) *fishHuntState {
 	h := &fishHuntState{UID: uid, Loc: loc, Spot: spot}
 	if !s.huntStateEnabled() || uid == 0 || loc == "" {
@@ -186,19 +246,16 @@ func (s *Server) saveFishHuntState(ctx context.Context, h *fishHuntState) {
 	}
 }
 
-// huntAnchorGroundbait 只在超过 20 米的新窝点时重置狩猎进程。
-// 同一窝点补料只刷新窝账，不清空发窝度。
-func (s *Server) huntAnchorGroundbait(ctx context.Context, uid int64, loc string, spot uint64, x, z float64) {
+// 投窝完成去重并提交后才创建锚点；20 米内补窝不重置既有进度。
+func (s *Server) huntAnchorGroundbait(ctx context.Context, uid int64, loc string, x, z float64) {
 	if !s.huntStateEnabled() {
 		return
 	}
-	h := s.loadFishHuntState(ctx, uid, loc, spot)
-	if h.AnchorKnown && math.Hypot(x-h.AnchorX, z-h.AnchorZ) <= fishHuntSpotResetM {
+	defer s.lockHunt(uid)()
+	h := s.huntAtAnchor(ctx, uid, loc, fishHuntModeFreshwater, x, z)
+	if h.UpdatedTS != 0 {
 		return
 	}
-	h.AnchorX, h.AnchorZ, h.AnchorKnown = x, z, true
-	h.ActiveSeconds, h.ValidBites, h.Pity = 0, 0, 0
-	h.BigMiss, h.CompFish, h.CompGrade, h.CompUntil = 0, 0, 0, 0
 	h.LastActiveTS = float64(time.Now().Unix())
 	s.saveFishHuntState(ctx, h)
 }
@@ -660,7 +717,7 @@ func (s *Server) fishFreshwaterHuntReadiness(ctx context.Context, key string, c 
 	}
 	h.Mode = fishHuntModeFreshwater
 	s.huntTouch(h)
-	gb := s.groundbaitSpotAt(ctx, h.UID, h.Loc, c.x, c.z, c.hasPos, h.Spot)
+	gb := s.groundbaitSpotAt(ctx, h.UID, h.Loc, c.x, c.z, c.hasPos, c.spot)
 	if gb.units <= 0 {
 		return out
 	}
@@ -943,12 +1000,21 @@ func (s *Server) recordHuntBite(ctx context.Context, h *fishHuntState) {
 	s.saveFishHuntState(ctx, h)
 }
 
+// 有发鱼快照时按鱼的原始钓点入账，旧快照沿用原来的竿位。
+func (s *Server) huntForFish(ctx context.Context, uid int64, loc string, spot uint64, f *RolledFish) *fishHuntState {
+	if f.HuntLoc != "" {
+		loc, spot = f.HuntLoc, f.HuntSpot
+	}
+	return s.loadFishHuntState(ctx, uid, loc, spot)
+}
+
 // recordHuntCatch 只对同一 FishGUID 计一次，避免 14/4 重放重复推进保底。
 func (s *Server) recordHuntCatch(ctx context.Context, uid int64, loc string, spot uint64, f *RolledFish) {
 	if f == nil || !s.huntStateEnabled() {
 		return
 	}
-	h := s.loadFishHuntState(ctx, uid, loc, spot)
+	defer s.lockHunt(uid)()
+	h := s.huntForFish(ctx, uid, loc, spot, f)
 	if h.LastCatchGUID == f.FishGUID {
 		return
 	}
@@ -974,7 +1040,8 @@ func (s *Server) recordHuntEscape(ctx context.Context, uid int64, loc string, sp
 	if f == nil || f.Grade < 3 || !s.huntStateEnabled() {
 		return
 	}
-	h := s.loadFishHuntState(ctx, uid, loc, spot)
+	defer s.lockHunt(uid)()
+	h := s.huntForFish(ctx, uid, loc, spot, f)
 	h.BigMiss++
 	h.CompFish = 3
 	h.CompGrade = f.Grade
@@ -983,7 +1050,7 @@ func (s *Server) recordHuntEscape(ctx context.Context, uid int64, loc string, sp
 		h.CompFish = 4
 	}
 	s.saveFishHuntState(ctx, h)
-	s.log.Info("大鱼脱钩补偿", "uid", uid, "loc", loc, "spot", spot,
+	s.log.Info("大鱼脱钩补偿", "uid", uid, "loc", h.Loc, "spot", h.Spot,
 		"grade", f.Grade, "big_miss", h.BigMiss, "until", h.CompUntil)
 }
 

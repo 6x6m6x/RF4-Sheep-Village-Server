@@ -345,7 +345,7 @@ func (s *Server) groundbaitDeposit(ctx context.Context, uid int64, loc string, x
 		return
 	}
 	if hasPos {
-		s.huntAnchorGroundbait(ctx, uid, loc, spot, x, z)
+		s.huntAnchorGroundbait(ctx, uid, loc, x, z)
 	}
 	s.log.Info("窝料投放", "uid", uid, "loc", loc, "cell", fmt.Sprintf("%d,%d", bx, bz),
 		"item", itemID, "channel", channel, "portions", portions, "hours", hours,

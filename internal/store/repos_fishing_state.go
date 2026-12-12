@@ -32,6 +32,8 @@ type FishingFish struct {
 	HookConfirmed  bool    `json:"hook_confirmed,omitempty"`
 	HuntStage      int     `json:"hunt_stage,omitempty"`
 	HuntStageKnown bool    `json:"hunt_stage_known,omitempty"`
+	HuntLoc        string  `json:"hunt_loc,omitempty"`
+	HuntSpot       uint64  `json:"hunt_spot,omitempty"`
 	FishGUID       string  `json:"fish_guid"`
 	Species        string  `json:"species"`
 	Grade          int64   `json:"grade"`

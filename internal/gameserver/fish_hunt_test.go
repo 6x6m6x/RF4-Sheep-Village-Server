@@ -966,19 +966,36 @@ func TestFishHuntNewSpotResetsAfterTwentyMeters(t *testing.T) {
 	)
 	s.groundbaitDeposit(ctx, uid, loc, 100, 100, true, spot,
 		"feed_dry", 1, "catapult", "anchor:1", "")
-	h := s.loadFishHuntState(ctx, uid, loc, spot)
+	at := func(x int) *fishHuntState {
+		t.Helper()
+		var key uint64
+		if err := s.DB.SQL.QueryRowContext(ctx,
+			"SELECT spot FROM fish_hunt_state WHERE uid=? AND loc=? AND anchor_known=1 AND anchor_x=? AND anchor_z=100",
+			uid, loc, x).Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		return s.loadFishHuntState(ctx, uid, loc, key)
+	}
+	h := at(100)
 	h.ValidBites = 7
 	s.saveFishHuntState(ctx, h)
 
-	s.groundbaitDeposit(ctx, uid, loc, 115, 100, true, spot,
+	s.groundbaitDeposit(ctx, uid, loc, 115, 100, true, spot+1,
 		"feed_dry", 1, "catapult", "anchor:2", "")
-	if got := s.loadFishHuntState(ctx, uid, loc, spot).ValidBites; got != 7 {
+	if got := at(100).ValidBites; got != 7 {
 		t.Fatalf("20 米内的补窝不应重置发窝进度，实得 %d", got)
 	}
 
 	s.groundbaitDeposit(ctx, uid, loc, 125, 100, true, spot,
 		"feed_dry", 1, "catapult", "anchor:3", "")
-	if got := s.loadFishHuntState(ctx, uid, loc, spot).ValidBites; got != 0 {
+	if got := at(125).ValidBites; got != 0 {
 		t.Fatalf("超过 20 米的新窝应重置发窝进度，实得 %d", got)
+	}
+	if got := at(100).ValidBites; got != 7 {
+		t.Fatalf("换窝后旧窝进度应保留，实得 %d", got)
+	}
+	var rows int
+	if err := s.DB.SQL.QueryRowContext(ctx, "SELECT count(*) FROM fish_hunt_state WHERE uid=? AND loc=?", uid, loc).Scan(&rows); err != nil || rows != 2 {
+		t.Fatalf("应只有两个窝点，实得 %d: %v", rows, err)
 	}
 }

@@ -361,6 +361,8 @@ type RolledFish struct {
 	HookConfirmed    bool // 本尾鱼已经通过首次中钩确认，后续重放不再抽样/扣饵
 	HuntStage        int  // 发鱼时的鱼猎阶段；用于结算保底，不随入护时状态变化
 	HuntStageKnown   bool
+	HuntLoc          string
+	HuntSpot         uint64
 
 	FishGUID    string
 	Species     string
@@ -1831,14 +1833,18 @@ func (s *Server) rollFishFromDBWithRules(loc, bait string, gearCapKg float64, bo
 		key := weightedChoice(keys, wts)
 		var w, grade int64
 		var huntReady fishHuntReadiness
+		var hunt *fishHuntState
 		hookMatched := false
 		if s.huntStateEnabled() && c.uid > 0 {
-			h := s.loadFishHuntState(cctx, c.uid, c.loc, c.spot)
-			w, grade, huntReady, hookMatched = s.sampleHuntWeight(cctx, key,
-				s.baitWeightModeForRoll(key, c.baits, c), scale, capG, c, h)
-			if w > 0 {
-				s.recordHuntBite(cctx, h)
-			}
+			func() {
+				defer s.lockHunt(c.uid)()
+				hunt = s.huntForRoll(cctx, c)
+				w, grade, huntReady, hookMatched = s.sampleHuntWeight(cctx, key,
+					s.baitWeightModeForRoll(key, c.baits, c), scale, capG, c, hunt)
+				if w > 0 {
+					s.recordHuntBite(cctx, hunt)
+				}
+			}()
 		} else {
 			sample := func() float64 {
 				return float64(s.sampleWeightDB(cctx, key, s.baitWeightModeForRoll(key, c.baits, c), scale, capG, c))
@@ -1876,7 +1882,8 @@ func (s *Server) rollFishFromDBWithRules(loc, bait string, gearCapKg float64, bo
 			LengthM:          length,
 			HookSpawnMatched: hookMatched,
 		}
-		if s.huntStateEnabled() && c.uid > 0 {
+		if hunt != nil {
+			f.HuntLoc, f.HuntSpot = hunt.Loc, hunt.Spot
 			f.HuntStage = huntReady.Stage
 			f.HuntStageKnown = true
 		}
@@ -1889,8 +1896,8 @@ func (s *Server) rollFishFromDBWithRules(loc, bait string, gearCapKg float64, bo
 		s.log.Info("咬钩落点", "鱼种", key, "x", math.Round(c.x), "z", math.Round(c.z),
 			"网格", fishArea(statLoc, c), "名册区域", zoneHitNote(s.fishZonesFor(cctx, statLoc), c),
 			"海图区号", c.runtime.chartZoneLabel(), "攻略标深", c.runtime.guideSpotLabel())
-		if s.huntStateEnabled() && c.uid > 0 {
-			s.log.Info("发鱼阶段", "uid", c.uid, "loc", c.loc, "spot", c.spot,
+		if hunt != nil {
+			s.log.Info("发鱼阶段", "uid", c.uid, "loc", hunt.Loc, "spot", hunt.Spot,
 				"stage", s.fishHuntStageName(huntReady.Mode, huntReady.Stage), "A", roundTo(huntReady.A, 3),
 				"E", roundTo(huntReady.E, 3), "G", roundTo(huntReady.G, 3),
 				"P", roundTo(huntReady.P, 3), "Q", roundTo(huntReady.Q, 3),
@@ -2416,13 +2423,24 @@ func (s *Server) rollFishPoolsWithRules(loc string, gearCapKg float64, bonus fis
 	length := speciesLengthM(e.species, lp[0], lp[1], float64(weightG))
 	length = math.Round(length*100000) / 100000
 
-	return &RolledFish{
+	f := &RolledFish{
 		FishGUID: newFishGUID(),
 		Species:  e.species,
 		Grade:    grade,
 		WeightG:  weightG,
 		LengthM:  length,
 	}
+	// 备用池保留原有重量与判档方式，只补齐鱼猎记账和发鱼快照。
+	if s.huntStateEnabled() && c.uid > 0 {
+		defer s.lockHunt(c.uid)()
+		ctx := s.dbCtx()
+		h := s.huntForRoll(ctx, c)
+		ready := s.fishHuntReadiness(ctx, f.Species, c, h)
+		s.recordHuntBite(ctx, h)
+		f.HuntLoc, f.HuntSpot = h.Loc, h.Spot
+		f.HuntStage, f.HuntStageKnown = ready.Stage, true
+	}
+	return f
 }
 
 func poolWeightCapG(gearCapKg, fightTolerance float64) float64 {

@@ -67,6 +67,7 @@ type Server struct {
 	fishStates             map[int64]map[string]*FishState
 	heldFishingRods        map[int64]string
 	fishMu                 sync.Mutex
+	huntLocks              [256]sync.Mutex  // 同一玩家的多竿共享鱼猎状态，不能仅靠单竿锁。
 	overloadProtectionMu   sync.RWMutex     // 在线开关与断件/负载判定同步
 	gearMenuMu             sync.Mutex       // 钓具助手二级菜单状态同步
 	gearMenuState          map[int64]string // 钓具助手二级菜单：""=一级，"overload"/"stamina"=二级

@@ -159,6 +159,7 @@ func rolledFishToStore(f *RolledFish) *store.FishingFish {
 		return nil
 	}
 	return &store.FishingFish{
+		HuntLoc: f.HuntLoc, HuntSpot: f.HuntSpot,
 		GearGUID:    f.GearGUID,
 		HookGUID:    f.HookGUID,
 		BaitGUIDs:   f.BaitGUIDs,
@@ -203,6 +204,7 @@ func rolledFishFromStore(f *store.FishingFish) *RolledFish {
 		return nil
 	}
 	return &RolledFish{
+		HuntLoc: f.HuntLoc, HuntSpot: f.HuntSpot,
 		GearGUID:    f.GearGUID,
 		HookGUID:    f.HookGUID,
 		BaitGUIDs:   f.BaitGUIDs,
