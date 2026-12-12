@@ -45,6 +45,7 @@ type fishQueryRegions struct {
 	areas                             []string
 	bounds                            []FishQueryRegion
 	now                               time.Time
+	distributionSeconds               int64
 	enabled                           bool
 	factors                           map[string][]float64
 	scanned                           int
@@ -128,12 +129,13 @@ func (g *fishQueryRegions) distributionFactors(ctx context.Context, key string, 
 	if factors, ok := g.factors[cacheKey]; ok {
 		return factors, nil
 	}
+	period := distributionPeriod(g.now, g.distributionSeconds)
 	factors := make([]float64, len(g.areas))
 	for i, area := range g.areas {
 		if i%64 == 0 && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		factors[i] = distributionMultiplier(area, key, g.now, share)
+		factors[i] = distributionMultiplierEx(area, key, g.now, share, period)
 		if len(g.zones) > 0 && i < len(g.cells) {
 			factors[i] *= fishZoneFactorForPoint(g.zones, g.cells[i][0], g.cells[i][1], key)
 		}

@@ -564,7 +564,11 @@ func (s *Server) filterFishBaitSet(loc string, ids []string, keys []string, weig
 	}
 	outKeys := make([]string, 0, len(keys))
 	outWeights := make([]float64, 0, len(keys))
-	period := (now.Unix() - worldDayEpochUnix) / (distributionPeriodRealHours * 3600)
+	// 单独查询饵效时没有经过 prepareFishRollRuntime。
+	if c.distributionSeconds == 0 {
+		c.distributionSeconds = s.distributionPeriodSeconds()
+	}
+	period := distributionPeriod(now, c.distributionSeconds)
 	// 阈值与总开关按一次判鱼读取，循环内不再重复取 tunable。
 	// bait_share_strong/medium/tail 任一 <=0 时回到旧行为（>0 即满分）。
 	strong := s.tunableF("bait_share_strong", 5)

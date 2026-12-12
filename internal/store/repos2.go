@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -801,6 +802,34 @@ func (d *DB) TunableGet(ctx context.Context, key string) (string, bool, error) {
 		return "", false, err
 	}
 	return v, true, nil
+}
+
+const FishDistributionPeriodKey = "fish_distribution_period_real_hours"
+
+// ParseFishDistributionHours 让后台写入和主服读取采用同一套现实小时范围。
+func ParseFishDistributionHours(raw string) (float64, bool) {
+	h, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	return h, err == nil && h >= 0.5 && h <= 168
+}
+
+// FishDistributionPeriodSeconds 把现实小时配置换算成整秒（四舍五入）。
+// 走十进制精确运算：0.53375 小时在 float64 里乘 3600 得到 1921.4999999999998，
+// 直接 math.Round 会少算一秒，与「折算到最近一秒」的约定不符。
+func FishDistributionPeriodSeconds(raw string) (int64, bool) {
+	if _, ok := ParseFishDistributionHours(raw); !ok {
+		return 0, false
+	}
+	r, ok := new(big.Rat).SetString(strings.TrimSpace(raw))
+	if !ok {
+		h, _ := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+		return int64(math.Round(h * 3600)), true
+	}
+	secs := new(big.Rat).Mul(r, big.NewRat(3600, 1))
+	whole, rem := new(big.Int).QuoRem(secs.Num(), secs.Denom(), new(big.Int))
+	if new(big.Int).Mul(rem, big.NewInt(2)).Cmp(secs.Denom()) >= 0 {
+		whole.Add(whole, big.NewInt(1))
+	}
+	return whole.Int64(), true
 }
 
 // TunableSet 写参数。

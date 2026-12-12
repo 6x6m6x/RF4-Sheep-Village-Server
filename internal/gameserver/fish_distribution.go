@@ -5,16 +5,28 @@ import (
 	"math"
 	"sync/atomic"
 	"time"
+
+	"rf4server/internal/store"
 )
 
-// distributionPeriodRealHours 是鱼群聚散（以及饵效抖动）的重排周期，单位是
-// 真实小时：每 12 真实小时重排一次。周期内同一格子同一鱼种的结果
-// 固定，不因玩家移动或换饵重抽。
+// 默认值保留旧服的重排边界及哈希结果。鱼群聚散和饵效抖动共享周期。
 const distributionPeriodRealHours = 12
 
-// 鱼群聚散里的「今天这条鱼完全不出现」只留给少数鱼：图内权重份额越高的鱼
-// 越不容易被刷掉，份额达到 distributionAlwaysPresentShare 的鱼永不缺席。
-// 否则会出现「这张图的主打鱼整整一天一条都钓不到」，与基础权重的语义矛盾。
+func (s *Server) distributionPeriodSeconds() int64 {
+	if seconds, ok := store.FishDistributionPeriodSeconds(s.tunableS(store.FishDistributionPeriodKey, "")); ok {
+		return seconds
+	}
+	return distributionPeriodRealHours * 3600
+}
+
+func distributionPeriod(now time.Time, seconds int64) int64 {
+	if seconds <= 0 {
+		seconds = distributionPeriodRealHours * 3600
+	}
+	return (now.Unix() - worldDayEpochUnix) / seconds
+}
+
+// 普通鱼常驻；稀有鱼的缺席概率按稀有度和权重份额计算。
 const (
 	distributionBaseZeroFloor      = 0.10
 	distributionAlwaysPresentShare = 0.05
@@ -38,11 +50,7 @@ func fishRarityOf(key string) int64 {
 	return 0
 }
 
-// distributionZeroFloor 返回该鱼在该图的缺席判定线：散布值低于这条线就整天不出现。
-// 只有稀有鱼才会整天缺席，普通鱼（rarity 0）永不缺席——它们是这个水域的常驻鱼，
-// 「某天一条都钓不到」只会让玩家以为鱼没刷出来。稀有度每高一级抬 5 个百分点；
-// 份额 ≥ distributionAlwaysPresentShare 的稀有鱼打对折，避免热门稀有鱼被蹲成常驻。
-// 上限 distributionZeroFloorCap，防止超稀有鱼变成整天钓不到。
+// 散布值低于判定线时本期缺席。高份额稀有鱼的判定线减半。
 func distributionZeroFloor(share float64, rarity int64) float64 {
 	if rarity <= 0 {
 		return 0
@@ -81,14 +89,14 @@ func activityMultiplier(species string, hour int64) float64 {
 }
 
 func distributionMultiplier(area, species string, now time.Time, share float64) float64 {
+	return distributionMultiplierEx(area, species, now, share, distributionPeriod(now, 0))
+}
+
+// distributionMultiplierEx 计算鱼群散布。baitFirst 时跳过硬编码昼夜档，
+// 昼夜已由饵优先候选表的 baitFirstDielWeight 统一作用一次。
+func distributionMultiplierEx(area, species string, now time.Time, share float64, period int64) float64 {
 	_, hour := worldDayAndHour(now.Unix())
-	period := (now.Unix() - worldDayEpochUnix) / (distributionPeriodRealHours * 3600)
 	v := fishVariation(fmt.Sprintf("%s/%s/%d", area, species, period))
-	// 鱼群聚散只留一档「明显不来」（v<0.10，约十分之一的格子），其余时刻
-	// 只做 0.64~1.45 的强弱区分。原来的 v<0.30 + 0.15+3.85v² 会让同一期
-	// 三成鱼种直接归零、非零跨度 26 倍，实测单图单期有效鱼种中位只有 7.5、
-	// 单饵最高占比 25.5%（90 分位 42%），体感就是「一款饵只上个别几种鱼」。
-	// 改后同口径 10.2 / 19.8%（90 分位 31%）。
 	if v < distributionZeroFloor(share, fishRarityOf(species)) {
 		return 0
 	}
@@ -107,6 +115,7 @@ func applyFishDistribution(loc string, keys []string, weights []float64, c fishR
 // 不决定「这条鱼今天来不来」。base==weights 时行为与原版完全一致。
 func applyFishDistributionWithBase(loc string, keys []string, weights, base []float64, c fishRollContext) {
 	area := fishArea(loc, c)
+	period := distributionPeriod(c.now, c.distributionSeconds)
 	total := 0.0
 	for _, w := range base {
 		if w > 0 {
@@ -118,7 +127,7 @@ func applyFishDistributionWithBase(loc string, keys []string, weights, base []fl
 		if i < len(base) && total > 0 && base[i] > 0 {
 			share = base[i] / total
 		}
-		m := distributionMultiplier(area, key, c.now, share)
+		m := distributionMultiplierEx(area, key, c.now, share, period)
 		// 保底杂口：本时段本格散布为 0 的鱼保底 0.15，避免连续空杆死寂；
 		// 仅 pityEnv 重掷路径生效，正常判鱼不动。
 		if m == 0 && c.pityEnv {

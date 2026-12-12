@@ -127,7 +127,7 @@ func (s *Server) QueryFish(ctx context.Context, req FishQueryRequest) (*FishQuer
 		return nil, fmt.Errorf("玩家不存在")
 	}
 	cache := newFishingRollCache()
-	base := fishRollContext{cache: cache, now: started}
+	base := fishRollContext{cache: cache, now: started, distributionSeconds: s.distributionPeriodSeconds()}
 	response := &FishQueryResponse{Fish: req.Fish, Grade: req.Grade, AsOf: started.UTC().Format(time.RFC3339), Flags: map[string]float64{}, Plans: []FishQueryPlan{}, Complete: true}
 	for key, def := range map[string]float64{"fish_bait_rules_enabled": 0, "fish_distribution_enabled": 0, "fish_weather_enabled": 0, "fish_ecology_enabled": 0, "bait_pref_scale": 1, "bait_pref_weight_shift": 1, "fish_weight_scale": 1, "fish_weight_cap": 0, "hook_entry_cap": 0, "bite_probability": 1} {
 		response.Flags[key] = s.tunableF(key, def)

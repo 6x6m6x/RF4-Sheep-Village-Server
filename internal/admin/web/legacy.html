@@ -1551,7 +1551,7 @@ const FISH_RULE_SWITCHES={
   gate:{key:'bite_gate_enabled',prefix:'biteGate',enabled:null,on:'硬性资格门：拟饵不再被非掠食鱼（泥鳅、鲤族）攻击；水层超界只保留约1%极小杂口。推荐与吃饵偏好/生态/天气/分布一起开启。',off:'不做硬性约束，任何鱼都可能咬任何饵（旧版手感）。'},
   ecology:{key:'fish_ecology_enabled',prefix:'fishEcology',enabled:null,on:'启用 252 种鱼的水层/昼夜/季节/天气/底质/拟饵动作等生态权重，影响吃口与候选鱼种。',off:'生态因子全部中性，不影响判鱼。'},
   weather:{key:'fish_weather_enabled',prefix:'fishWeather',enabled:null,on:'按游戏内温度、天气和鱼种习性影响吃口；底钓、浮钓会间歇试口。',off:'关闭天气鱼口修正，沿用原来的一次判鱼流程。'},
-  distribution:{key:'fish_distribution_enabled',prefix:'fishDistribution',enabled:null,on:'按地图鱼种、所在区域和游戏昼夜变化鱼口，每四个游戏小时重新分布。',off:'沿用现有分布，各处水域可出鱼，不增加点位限制。'},
+  distribution:{key:'fish_distribution_enabled',prefix:'fishDistribution',enabled:null,on:'按区域调整鱼种权重，默认每 12 个现实小时重排。周期可在新版后台「玩法规则」中调整，昼夜活跃度另计。',off:'沿用现有分布，各处水域可出鱼，不增加点位限制。'},
   bait:{key:'fish_bait_rules_enabled',prefix:'fishRules',enabled:null,on:'根据钩上饵料筛选鱼种。',off:'沿用现有吃饵逻辑，不增加吃饵限制。'},
   happy:{key:'happy_hour_enabled',prefix:'happyHour',default:true,enabled:null,on:'会员每日在线钓鱼累计 1 小时：经验额外50%、鱼口提高10%、熟练度增长触发率提高25%；普通玩家无欢乐时光。',off:'暂停欢乐时光加成，会员资格与到期时间不受影响。'}
 };

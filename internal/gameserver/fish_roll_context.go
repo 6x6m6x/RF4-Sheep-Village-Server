@@ -8,6 +8,9 @@ import (
 
 // fishRollContext 只传递本次判鱼的区域和钩上饵，不改动存档格式。
 type fishRollContext struct {
+	// 一次判鱼或查鱼固定一个刷新周期，避免热更新时不同步骤错期。
+	distributionSeconds int64
+
 	x, z   float64
 	hasPos bool
 	// playerPosOnly 表示坐标来自人物，缺少本竿饵落点。

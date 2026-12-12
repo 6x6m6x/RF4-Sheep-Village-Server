@@ -66,6 +66,9 @@ func (s *Server) prepareFishRollRuntime(ctx context.Context, c *fishRollContext,
 	if c == nil {
 		return
 	}
+	if c.distributionSeconds == 0 {
+		c.distributionSeconds = s.distributionPeriodSeconds()
+	}
 	if c.runtime == nil {
 		c.runtime = &fishRollRuntime{}
 	}

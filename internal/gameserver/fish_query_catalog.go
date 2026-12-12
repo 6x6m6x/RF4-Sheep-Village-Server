@@ -213,6 +213,7 @@ func (s *Server) fishQueryMaps(ctx context.Context, req FishQueryRequest, c fish
 			if err != nil {
 				return nil, err
 			}
+			loc.regions.distributionSeconds = c.distributionSeconds
 			if loc.regions.enabled {
 				water, err := loadFishQueryWater()
 				if err != nil {

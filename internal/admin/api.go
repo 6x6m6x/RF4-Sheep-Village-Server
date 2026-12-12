@@ -576,6 +576,14 @@ func (s *Server) handleTunableSet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.Key == store.FishDistributionPeriodKey {
+		hours, ok := store.ParseFishDistributionHours(req.Value)
+		if !ok {
+			httpError(w, 400, "鱼群重排周期须在 0.5~168 现实小时之间")
+			return
+		}
+		req.Value = strconv.FormatFloat(hours, 'f', -1, 64)
+	}
 	if req.Key == "hook_spawn_match_strength" {
 		v, err := strconv.ParseFloat(req.Value, 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 2 {
