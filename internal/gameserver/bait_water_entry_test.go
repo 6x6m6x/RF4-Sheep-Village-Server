@@ -49,7 +49,7 @@ func TestGroundbaitAndPvaConsumeOnWaterEntryOnly(t *testing.T) {
 				t.Helper()
 				fields := make([]proto.Field, 7)
 				fields[5] = proto.Field{Op: "U32", Num: ptrU64(anim)}
-				fields[6] = proto.Field{Op: "STR", Str: strPtr("loc12_01")}
+				fields[3] = proto.Field{Op: "STR", Str: strPtr("loc12_01")} // 真实协议 f3=STR；f6 是 U32 浮点
 				if _, ok := hFishingStep(&Ctx{Sess: sess, Main: 14, Sub: 7,
 					Tree:     proto.Args524(proto.Obj("lobemkloehp", 0, fields...)),
 					DecodeOK: true, Log: logging.Discard()}); !ok {

@@ -78,8 +78,9 @@ func TestFishingTickRepairKeepsPendingFish(t *testing.T) {
 	for i := range fields {
 		fields[i] = proto.Field{Op: "U32", Num: ptrU64(0)}
 	}
+	fields[1].Num = nil // f1 缺失：无深度证据，走运动位推导
 	fields[5] = proto.Field{Op: "U32", Num: ptrU64(0x400)}
-	fields[6] = proto.Field{Op: "STR", Str: strPtr("loc1_02")}
+	fields[3] = proto.Field{Op: "STR", Str: strPtr("loc1_02")} // 真实协议 f3=STR 地点；f6 是 U32 浮点
 	tree := proto.Args524(proto.Obj("lobemkloehp", 0, fields...))
 	if _, ok := hFishingStep(&Ctx{Sess: sess, Main: 14, Sub: 7, Tree: tree, DecodeOK: true, Log: logging.Discard()}); !ok {
 		t.Fatal("14/7 未处理")
@@ -129,7 +130,7 @@ func TestFishingTickRecomputesSettledAndLocation(t *testing.T) {
 	makeTick := func(anim uint64, loc string) *proto.Value {
 		fields := make([]proto.Field, 7)
 		fields[5] = proto.Field{Op: "U32", Num: ptrU64(anim)}
-		fields[6] = proto.Field{Op: "STR", Str: strPtr(loc)}
+		fields[3] = proto.Field{Op: "STR", Str: strPtr(loc)} // 真实协议 f3=STR 地点；f6 是 U32 浮点
 		return proto.Args524(proto.Obj("lobemkloehp", 0, fields...))
 	}
 	st := srv.stateFor(sess.Userid)
@@ -658,14 +659,17 @@ func TestFishingLeftStatus2KeepsInWaterCastAndSchedulesNextFish(t *testing.T) {
 	st.biteTimer = nil
 }
 
-// makeStepTree 构造 14/7 假帧（f5=动画位，f6=地点），与官方客户端帧同构。
+// makeStepTree 构造 14/7 假帧（f3=地点 STR，f5=动画位），与官方客户端帧同构。
+// 依据 internal/wiregen/tables.go 的 lobemkloehp 字段表：f0/f1/f2=U32、f3=STR、
+// f4~f10=U32（f6 是 U32 浮点，不是地点）。f1 留空表示无深度证据，走运动位推导。
 func makeStepTree(anim uint64, loc string) *proto.Value {
 	fields := make([]proto.Field, 7)
 	for i := range fields {
 		fields[i] = proto.Field{Op: "U32", Num: ptrU64(0)}
 	}
+	fields[1].Num = nil
 	fields[5] = proto.Field{Op: "U32", Num: ptrU64(anim)}
-	fields[6] = proto.Field{Op: "STR", Str: strPtr(loc)}
+	fields[3] = proto.Field{Op: "STR", Str: strPtr(loc)}
 	return proto.Args524(proto.Obj("lobemkloehp", 0, fields...))
 }
 

@@ -266,6 +266,7 @@ func (s *Server) clearFishingStateRefs(ctx context.Context, uid int64, removed [
 			st.Pending, st.Armed, st.pushing = nil, nil, nil
 			st.persist.recoverPending, st.persist.recoverCompleted = false, false
 			st.BiteAt = time.Time{}
+			resetLureRuntimeLocked(st) // P1-2：收竿/回收路径同步清实测饵深，避免残留被读到
 			resetMarineLayerLocked(st)
 		}
 		st.mu.Unlock()

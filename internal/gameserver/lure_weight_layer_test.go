@@ -96,3 +96,60 @@ func TestLureTypeDefaultColorFallback(t *testing.T) {
 		t.Fatalf("饵型默认色系未生效: 偏好=%f 厌恶=%f", hi, lo)
 	}
 }
+
+// P2-1（相对水层口径）：fishLureWeight 的 targetLayer 直接取
+// effectiveLureLayer（14/7 的 f1/f10 实测相对水层），与 DiveDepth 同为
+// 0~1 相对比例、同量纲，可直接比较。"5m 满刻度"只是比例的刻度约定，
+// 不是可跨水域比较的米数。
+//
+// 修复前用 c.depthCM/500 覆盖：路亚路径 c.depthCM 恒 >0（最小 250cm），
+// 会让 effectiveLureLayer 在判鱼权重里形同虚设——本 PR 的实测证据被丢弃；
+// 且 215m 深水 clamp 到 1.0 后所有深水饵水层无法区分。
+func TestFishLureWeightUsesEffectiveLureLayer(t *testing.T) {
+	srv := &Server{}
+	profile := fishEcologyProfile{Aggression: 1} // 中性，weight 只随 depthMatch 变化
+	lure := lureAttributes{
+		Type: "spinner", Reflectivity: .5, Vibration: .45,
+		SizeClass: 2, WeightG: 10, DiveDepth: .4,
+	}
+	water := fishWaterConditions{Light: .5, Clarity: .5, Turbulence: .5}
+	// lureLayer = -f1/f10 相对水层；depthCM 是真实绝对饵深（cm）。
+	// 两者刻意错开：10.4m 水中相对水层 .4 对应实际深度 4.16m（416cm）。
+	mkCtx := func(layer float64, depthCM int64) fishRollContext {
+		return fishRollContext{
+			rigType: 5, depthCM: depthCM,
+			lureLayer: layer,
+			runtime:   &fishRollRuntime{lureKnown: true, lure: lure},
+		}
+	}
+	// 相对水层 .4 == DiveDepth .4：权重最高。
+	atNominal := srv.fishLureWeight(profile, mkCtx(.4, 416), water)
+	// 相对水层 .192（10.4m 水中的 2m）：偏离 .4，权重应更低。
+	offNominal := srv.fishLureWeight(profile, mkCtx(.192, 200), water)
+	if !(atNominal > offNominal) {
+		t.Fatalf("相对水层 .4 匹配 DiveDepth 的权重应高于 .192：匹配=%f 偏离=%f", atNominal, offNominal)
+	}
+	// 核心回归：相同 lureLayer 但不同绝对深度，权重必须一致——
+	// 修复前 c.depthCM/500 覆盖会让 416cm 得 .832、21524cm（215m 深水）
+	// 被钳到 1.0，产生两个不同权重；修复后都只取 lureLayer .4。
+	deepSameLayer := srv.fishLureWeight(profile, mkCtx(.4, 21524), water)
+	if math.Abs(deepSameLayer-atNominal) > 1e-9 {
+		t.Fatalf("相同相对水层不得因绝对深度不同而改变权重：浅水=%f 深水=%f", atNominal, deepSameLayer)
+	}
+}
+
+// P2-1：LureLayer==0 保留作"无证据"态，所有证据路径必须严格 >0。
+// lureLayerFromMotion 的上升分支 previous-.08 在 previous 是表层哨兵 .01
+// 时会压到 0，修复后钳到 lureSurfaceLayer，不再被 effectiveLureLayer
+// 当成未知回退到名义泳层/中层。
+func TestLureLayerFromMotionNeverZero(t *testing.T) {
+	if got := lureLayerFromMotion(0x200000, lureSurfaceLayer, 0); got <= 0 {
+		t.Fatalf("上升分支不得产出 0（未知态），得到 %f", got)
+	}
+	if got := effectiveLureLayer(fishRollContext{
+		lureLayer: lureLayerFromMotion(0x200000, lureSurfaceLayer, 0),
+		runtime:   &fishRollRuntime{lureKnown: true, lure: lureAttributes{DiveDepth: .8}},
+	}); got >= .5 {
+		t.Fatalf("表层证据不得被回退到中层/名义泳层，得到 %f", got)
+	}
+}

@@ -254,9 +254,13 @@ func normalizeWaterLayer(v float64) float64 {
 }
 
 // effectiveLureLayer 返回判鱼用的路亚实时水层（评审 P3 统一口径）：
-// 14/7 运动证据优先；无证据按 runtime 拟饵名义泳层兜底；再兜底中层 .5。
+// 14/7 证据优先；无证据按 runtime 拟饵名义泳层兜底；再兜底中层 .5。
 // 三处消费者（rigWaterLayer / effectiveBaitDepthCMLocked / fishLureWeight）
 // 必须同口径，避免 LureLayer=0 的"未知"态被各处解释成不同泳层。
+//
+// P2-1 契约：0 唯一表示"无证据"（14/1 主动清零）；所有产出 LureLayer 的
+// 证据路径（lureLayerFromDepth / lureLayerFromMotion / 表层哨兵）已钳到
+// >= lureSurfaceLayer(0.01)，故下面的 >0 判断不会再误伤"证据态的水面层"。
 func effectiveLureLayer(c fishRollContext) float64 {
 	if c.lureLayer > 0 {
 		return normalizeWaterLayer(c.lureLayer)
@@ -676,5 +680,130 @@ func lureLayerFromMotion(mask uint32, previous, dive float64) float64 {
 	if dive > 0 {
 		layer = math.Min(layer, dive+.15)
 	}
-	return normalizeWaterLayer(layer)
+	layer = normalizeWaterLayer(layer)
+	// P2-1：上升分支 previous-.08（previous 可能在表层哨兵 .01）会把结果
+	// 压到 0，而 effectiveLureLayer 以 c.lureLayer>0 判断有无证据——0 会被
+	// 当成未知回退名义泳层/中层。深度证据路径 lureLayerFromDepth 已钳到
+	// lureSurfaceLayer，这里同样钳制，保证"有证据"的 LureLayer 严格 > 0；
+	// 只有 14/1 主动清零才是未知态。
+	if layer < lureSurfaceLayer {
+		layer = lureSurfaceLayer
+	}
+	return layer
+}
+
+// lureWaterDepthValid 判断 14/7 f10 是否是可靠的钩位水深归一化基准。
+// LureLayer 语义是从水面(0)到水底(1)的相对位置，必须用实测 f10 归一化。
+// f10 缺失/非有限/过浅时不能拿固定 5m 兜底分母：海钓 100m+ 场景若用 5m
+// 分母，下沉 5m 的铁板会被钳成 LureLayer=1.0（贴底），与真实水层严重不符
+// （评审 P1-1）。这类帧应回退运动位，而不是伪造一个水层。
+func lureWaterDepthValid(waterDepthM float64) bool {
+	return !math.IsNaN(waterDepthM) && !math.IsInf(waterDepthM, 0) && waterDepthM > 0.05
+}
+
+// lureSurfaceLayer 是表层哨兵。LureLayer=0 会被 effectiveLureLayer 当成"未知"
+// 回退到 .5，所以实测 y=0 或离水态必须给一个极小正值。
+const lureSurfaceLayer = 0.01
+
+// lureSurfaceBandM 是 f1 零点之上的表层容差带。表水饵（topwater，如白河表水饵
+// 抓包）正常浮在水面时 f1 是微小正值（实测 0.006~0.105m），属正常浮态而非离水；
+// 只有明显超过该带（如高点收回时的 +3.19m）才算真正离水。两者都写表层哨兵，
+// 但只在真正离水时打日志，避免把表水饵误报成 P0-2 的跨地图零点异常。
+const lureSurfaceBandM = 0.15
+
+// lureLayerFromDepth 把 14/7 f1（钩体垂直坐标，y<=0 表示在水下或恰在水面）
+// 与 f10（当前钩位水深）换算成 LureLayer = -f1/f10，表示从水面(0)到水底(1)
+// 的相对位置；层值钳到 lureSurfaceLayer 以上，避免被当成未知水层。
+//
+// 返回 false 有两类语义，调用方必须区分（P3-3）：
+//   - 字段缺失/非有限值/f10 无效：没有可信深度证据，回退运动位；绝不用
+//     固定 5m 分母伪造贴底，海钓 100m+ 铁板因此不会被钳成 1.0（P1-1）。
+//   - y>0（水面之上，含表水饵微小正值与高点收回的离水态）：并非"缺少证据"，
+//     调用方写表层哨兵并清 LureDepthCM，绝不用运动位覆盖（P0-1）。
+//
+// f1/f10 都是实测值，不再套名义泳层 dive+.15。
+func lureLayerFromDepth(y, waterDepthM float64) (float64, bool) {
+	if math.IsNaN(y) || math.IsInf(y, 0) || y > 0 || !lureWaterDepthValid(waterDepthM) {
+		return 0, false
+	}
+	layer := normalizeWaterLayer(-y / waterDepthM)
+	if layer < lureSurfaceLayer {
+		layer = lureSurfaceLayer
+	}
+	return layer, true
+}
+
+// 实测深度明显超过当前钩位水深时，认为 f1 的零点不是水面（或帧异常），
+// 不能拿它算饵深。5% 相对容差 + 10cm 绝对容差覆盖波浪与浮点精度。
+const (
+	lureDepthAnomalyRatio = 0.05
+	lureDepthAnomalyAbsM  = 0.10
+)
+
+func lureDepthAnomalous(y, waterDepthM float64) bool {
+	if math.IsNaN(waterDepthM) || math.IsInf(waterDepthM, 0) || waterDepthM <= 0 {
+		return false
+	}
+	if math.IsNaN(y) || math.IsInf(y, 0) || y > 0 {
+		return false
+	}
+	return -y > waterDepthM*(1+lureDepthAnomalyRatio)+lureDepthAnomalyAbsM
+}
+
+// lureDepthMaxM 是 14/7 f1 换算绝对饵深的安全上限（500m / 50000cm）。
+// 客户端 float32 极端负值（如 -1e30）乘 100 后若直接转 int64 会溢出成负数或
+// 极小值，穿模下坠也会污染 >=120m 的深水资格判定；钳到上限后再转换。
+const lureDepthMaxM = 500.0
+
+// lureDepthCMFromY 把 14/7 f1（钩体垂直坐标，y<=0 在水下）换算成绝对饵深 cm。
+// 只在调用方已判定 y<=0 且非异常帧后调用；这里再做三层防御：
+//  1. f10 有效（有限且 >0.05）时先按当前钩位水深 + 同一容差钳制，防穿模下坠；
+//  2. 全局 500m 上限兜住 f10 缺失/异常时的极端上报；
+//  3. int64 边界检查，避免 float64→int64 溢出污染状态。
+//
+// 非水下坐标返回 0，让调用方按“无实测证据”退旧口径。
+func lureDepthCMFromY(y, waterDepthM float64) int64 {
+	if math.IsNaN(y) || math.IsInf(y, 0) || y >= 0 {
+		return 0
+	}
+	depthM := -y
+	if !math.IsNaN(waterDepthM) && !math.IsInf(waterDepthM, 0) && waterDepthM > 0.05 {
+		limit := waterDepthM*(1+lureDepthAnomalyRatio) + lureDepthAnomalyAbsM
+		if depthM > limit {
+			depthM = limit
+		}
+	}
+	if depthM > lureDepthMaxM {
+		depthM = lureDepthMaxM
+	}
+	cm := math.Round(depthM * 100)
+	// 500m 上限下 cm<=50000，这里只是防止未来改动上限时越界。
+	if cm >= float64(math.MaxInt64) || cm <= float64(math.MinInt64) {
+		return 0
+	}
+	return int64(cm)
+}
+
+// resetLureRuntimeLocked 清空一杆的拟饵运行态，调用方需持有 st.mu。
+// 14/1 新抛竿、14/4 收竿、装备移除/回收都必须走这里，避免上一杆的
+// LureDepthCM/LureLayer 等残留被 effectiveBaitDepthCMLocked 或声呐上下文读到。
+// LureWorkAt/LureVoid/LureTickAt 由 resetCast 单独管理（重排咬钩沿用本杆结论），
+// 不在这里清。
+func resetLureRuntimeLocked(st *FishState) {
+	if st == nil {
+		return
+	}
+	st.LureMotionMask = 0
+	st.LureAction = ""
+	st.LureLayer = 0 // 0=未知：无运动证据时判鱼走 runtime DiveDepth 兜底
+	st.LureDive = 0
+	st.LureDepthCM = 0
+	st.LureType = ""
+	st.LurePulseCount = 0
+	st.LurePulseAt = time.Time{}
+	st.LureToggleCount = 0
+	st.LureToggleAt = time.Time{}
+	st.LureStateAt = time.Time{}
+	st.LureLayerAt = time.Time{}
+	st.LureTelemetryLogAt = time.Time{}
 }

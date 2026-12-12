@@ -161,6 +161,7 @@ func (s *Server) removeItemsAndRepairRigs(ctx context.Context, uid int64, guids 
 		st.FallSeen, st.RigSettled, st.TickSeen = false, false, false
 		st.TickSeq, st.LastAnim = 0, 0
 		st.PushSent, st.Hooked, st.Resolved, st.Pending = false, false, true, nil
+		resetLureRuntimeLocked(st) // P1-2：收竿/回收路径同步清实测饵深，避免残留被读到
 		resetMarineLayerLocked(st)
 	}
 	return removed, fish, nil

@@ -783,8 +783,19 @@ func (s *Server) fishLureWeight(profile fishEcologyProfile, c fishRollContext, w
 	diveDepth := normalizeWaterLayer(lure.DiveDepth)
 	targetLayer := effectiveLureLayer(c)
 	if c.marineLayerKnown {
+		// 海钓有自己的水层状态机，DiveDepth 不再作海钓起点。
 		targetLayer = normalizeWaterLayer(c.marineLayer)
 	}
+	// 淡水路亚直接用 effectiveLureLayer：14/7 的 f1/f10 实测相对水层
+	// （0=水面、1=贴底）优先，无证据时退运动位/名义泳层，再退中层 .5。
+	// LureLayer 与 DiveDepth 同为 0~1 相对水层比例——"5m 满刻度"只是这个
+	// 比例的刻度约定（比例 1.0 对应 5m），不是可跨水域直接比较的米数。
+	// 因此两者同量纲，可直接比。
+	//
+	// 不用 c.depthCM/500 覆盖：路亚路径 c.depthCM 恒 >0（最小 250cm），
+	// 无条件覆盖会让 effectiveLureLayer 在判鱼权重里形同虚设，本 PR 的
+	// 14/7 实测证据被作废；且真实绝对深度/500 在深水（如 215m）恒钳到
+	// 1.0，失去水层分辨力。绝对饵深只用于资格判定/鱼获尺寸，不参与水层比。
 	depthDistance := math.Abs(targetLayer - diveDepth)
 	depthMatch := .72 + .28*math.Exp(-depthDistance*depthDistance*6)
 	colorWeight := 1.0

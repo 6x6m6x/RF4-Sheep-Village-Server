@@ -856,20 +856,10 @@ func hCastPrepare(ctx *Ctx) ([]byte, bool) {
 	rodRow, tipRepaired, _ := srv.prepareCastRodLocked(ctx, st, gear)
 	st.GearGuid = gear
 	st.ReelSetting = reelSpeed
-	// 新一杆无条件清上一杆拟饵状态：换竿/换饵/同竿换钓组后旧 LureDive 不得
-	// 钳制新饵，旧 LureLayer 不得压过 runtime DiveDepth 兜底，旧 LureAction/
-	// LureMotionMask/LureType 也不得漏进非路亚判鱼（评审 P1/P2-1）。
-	st.LureMotionMask = 0
-	st.LureAction = ""
-	st.LureLayer = 0 // 0=未知：无运动证据时判鱼走 runtime DiveDepth 兜底，不再恒走 .5
-	st.LureDive = 0
-	st.LureType = ""
-	st.LurePulseCount = 0
-	st.LurePulseAt = time.Time{}
-	st.LureToggleCount = 0
-	st.LureToggleAt = time.Time{}
-	st.LureStateAt = time.Time{}
-	st.LureLayerAt = time.Time{}
+	// 新一杆无条件清上一杆拟饵状态（14/1、14/4、装备移除/回收共用同一 helper，
+	// P1-2）：换竿/换饵/同竿换钓组后旧 LureDive 不得钳制新饵，旧 LureLayer 不得
+	// 压过 runtime DiveDepth 兜底，旧 LureDepthCM 不得漏进下一杆的判鱼/声呐。
+	resetLureRuntimeLocked(st)
 	resetMarineLayerLocked(st)
 	depthCM := st.DepthCM
 	rigType := st.RigType
@@ -1228,6 +1218,28 @@ func findObj(root *proto.Value, class string) *proto.Value {
 	return nil
 }
 
+// 14/7 lobemkloehp 中以 U32 承载 float32 位型的两列（见 wiregen.ClassMeta）。
+const (
+	stepTelemetryFieldY      = "bjgjacahgkn" // f1：钩体垂直坐标，<=0 在水下或恰在水面
+	stepTelemetryFieldWaterM = "halihhfpmih" // f10：当前钩位水深
+)
+
+// stepTelemetryF32 按 CS 名读取 14/7 的深度遥测列。用字段属性名代替 f1/f10
+// 魔数索引，并校验 Op==U32 / Num 非空 / 值有限，口径与 findObjNthU32、
+// castLandingPosition 一致：非有限值按“无证据”处理，但仍把原值返回给日志。
+func stepTelemetryF32(obj *proto.Value, csName string) (float64, bool) {
+	idx := fieldIdxByCS("lobemkloehp", csName)
+	if idx < 0 || idx >= obj.FieldCount() {
+		return 0, false
+	}
+	f := obj.Field(idx)
+	if f.Op != "U32" || f.Num == nil {
+		return 0, false
+	}
+	v := float64(proto.F32FromBits(uint32(u64Of(f.Num))))
+	return v, !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 // fireAndForget14 客户端上报族：只记录不回包。
 func hFishingStep(ctx *Ctx) ([]byte, bool) {
 	// 14/7：obj lobemkloehp f5=anim 位掩码；0x200=MotionlessInWaterColumn（水中静止）
@@ -1264,12 +1276,72 @@ func hFishingStep(ctx *Ctx) ([]byte, bool) {
 			if marineRigType(st.RigType) {
 				ctx.Sess.Srv.updateMarineLayerLocked(st, anim, now)
 			}
+			// 挪威海 215 坑抓包已给出海钓 14/7 实证：f10 稳定 214.78~215.93m、
+			// 触底 -f1/f10=1.002、226 帧 0 异常，f1/f10 在海图深水下同样成立。
+			// 因此海钓路亚（50–54 等）与淡水路亚统一消费 f1/f10；f10 缺失时
+			// 不再用 5m 兜底分母钳成贴底，而是回退运动位（见 lureLayerFromDepth）。
+			depthFromTelemetry := isLure
+			// 原值（含 NaN/Inf）留给日志核对；只有有限值才作为深度证据。
+			depthY, yFinite := stepTelemetryF32(o, stepTelemetryFieldY)
+			waterDepthM, waterFinite := stepTelemetryF32(o, stepTelemetryFieldWaterM)
+			hasDepthY := depthFromTelemetry && yFinite
 			if isLure {
-				if anim != previousMask || st.LureLayerAt.IsZero() || now.Sub(st.LureLayerAt) >= 1500*time.Millisecond {
+				logEligible := anim != previousMask || st.LureLayerAt.IsZero() || now.Sub(st.LureLayerAt) >= 1500*time.Millisecond
+				anomalous := hasDepthY && depthY <= 0 && lureDepthAnomalous(depthY, waterDepthM)
+				// f10 无效（缺失/非有限/过浅）时 lureLayerFromDepth 返回 false：
+				// 回退运动位而非用 5m 分母伪造贴底，海钓 100m+ 铁板因此不会被钳成 1.0。
+				layer, layerOK := float64(0), false
+				if hasDepthY && depthY <= 0 && !anomalous {
+					layer, layerOK = lureLayerFromDepth(depthY, waterDepthM)
+				}
+				switch {
+				case hasDepthY && depthY <= 0 && !anomalous:
+					// 有效水下/表层坐标：深度证据优先，绝不被动画位覆盖。
+					// 绝对饵深只依赖 f1（×100，含 500m 上限防溢出，P1-2），f10 缺失也能写；
+					// 相对水层才需 f10 归一化，f10 无效时回退运动位（P1-1）。
+					st.LureDepthCM = lureDepthCMFromY(depthY, waterDepthM)
+					if layerOK {
+						st.LureLayer = layer
+						st.LureLayerAt = now
+					} else if logEligible {
+						st.LureLayer = lureLayerFromMotion(anim, st.LureLayer, st.LureDive)
+						st.LureLayerAt = now
+					}
+				case hasDepthY && depthY > 0:
+					// f1 略高于零点（<=lureSurfaceBandM）是表水饵正常浮态，按表层哨兵处理；
+					// 明显更高（如高点收回的 +3.19m）才是真正离水态。两者都清绝对饵深、
+					// 不回退运动位；只有后者打日志，避免表水饵每帧误报成跨地图零点异常。
+					if logEligible && depthY > lureSurfaceBandM {
+						ctx.Log.Warn("14/7 f1 高于水面基准，按离水态处理", "f1", depthY, "f10", waterDepthM)
+					}
+					st.LureLayer = lureSurfaceLayer
+					st.LureDepthCM = 0
+					st.LureLayerAt = now
+				case logEligible:
+					// f1 缺失/非有限、f10 无效或实测深度明显超过 f10 时，才走运动位推导；
+					// 同时清掉旧的实测饵深，避免 LureLayer 与 LureDepthCM 分裂。
+					if anomalous {
+						ctx.Log.Warn("14/7 实测深度超过当前水域深度，忽略本帧 f1", "f1", depthY, "f10", waterDepthM)
+					}
 					st.LureLayer = lureLayerFromMotion(anim, st.LureLayer, st.LureDive)
+					st.LureDepthCM = 0
 					st.LureLayerAt = now
 				}
 				st.updateLureActionLocked(now, previousMask, anim)
+				// 自然下沉时 f5 可能长时间不变（勺子抓包 f5=0），changed 日志不会打；
+				// 这里按独立节流戳补一条实测坐标，供跨地图抓包直接核对 f1/f10 语义。
+				// 不能用 logEligible/LureLayerAt：深度证据帧每帧都刷新 LureLayerAt，
+				// 1.5s 窗口永远打不开，下沉段就只剩首帧一条。changed 帧由下方动画位
+				// 日志承担（已带 y/water_m），避免重复刷屏。
+				telemetryLogEligible := st.LureTelemetryLogAt.IsZero() ||
+					now.Sub(st.LureTelemetryLogAt) >= 1500*time.Millisecond
+				if telemetryLogEligible && !changed && (hasDepthY || waterFinite) {
+					st.LureTelemetryLogAt = now
+					ctx.Log.Info("14/7 实测深度坐标", "rod", shortGUID(st.GearGuid),
+						"f5", fmt.Sprintf("0x%X", anim),
+						"y", depthY, "water_m", waterDepthM,
+						"layer", st.LureLayer, "layer_cm", st.LureDepthCM)
+				}
 				// 路亚"操竿才给口"：抛投时玩家还没收线就不排咬钩 timer，
 				// 这里等第一次出现 0x400 收线位（官方抓包：静置六秒不派鱼，
 				// 收线后才 14/14），把等待时间的起点记成收线那一刻，再排 timer。
@@ -1294,6 +1366,18 @@ func hFishingStep(ctx *Ctx) ([]byte, bool) {
 					needBite = true
 				}
 			}
+			// P1-3：解锁后一律只读局部快照，不再触碰 st 字段。14/7 每帧并发、
+			// 定时器回调与 14/1 并行时，解锁后直接读 st 会触发 data race。
+			// effectiveBaitDepthCMLocked 方法名明确约定持锁调用（它读
+			// LureDepthCM/LureLayer/LureDive/RigType），必须在解锁前算好。
+			gear := st.GearGuid
+			castActive, resolved, lureVoid := st.CastActive, st.Resolved, st.LureVoid
+			rigType := st.RigType
+			lureStateAt := st.LureStateAt
+			lureAction, lureLayer := st.LureAction, st.LureLayer
+			layerCM := st.effectiveBaitDepthCMLocked(now)
+			marineState, marineLayer := st.MarineState, st.MarineLayer
+			reelSetting := st.ReelSetting
 			st.mu.Unlock()
 			if enterWater {
 				if err := ctx.Sess.Srv.consumeCastBait(ctx.Sess, st); err != nil {
@@ -1306,15 +1390,15 @@ func hFishingStep(ctx *Ctx) ([]byte, bool) {
 				}
 			}
 			if needBite {
-				ctx.Log.Info("钓组在水中，补排咬钩", "rod", shortGUID(st.GearGuid), "f5", fmt.Sprintf("0x%X", anim))
+				ctx.Log.Info("钓组在水中，补排咬钩", "rod", shortGUID(gear), "f5", fmt.Sprintf("0x%X", anim))
 				ctx.Sess.Srv.scheduleBiteForHooked(ctx.Sess, st)
-			} else if workStarted && st.CastActive && !st.Resolved && !st.LureVoid {
+			} else if workStarted && castActive && !resolved && !lureVoid {
 				// 玩家刚开始收线：按官方口径从这一刻起算等待时间，排上第一口。
-				ctx.Log.Info("路亚开始收线，排第一口", "rod", shortGUID(st.GearGuid),
-					"rig_type", st.RigType, "f5", fmt.Sprintf("0x%X", anim))
+				ctx.Log.Info("路亚开始收线，排第一口", "rod", shortGUID(gear),
+					"rig_type", rigType, "f5", fmt.Sprintf("0x%X", anim))
 				ctx.Sess.Srv.scheduleBiteForHooked(ctx.Sess, st)
 			} else if enterWater {
-				ctx.Log.Info("钓组在水中", "rod", shortGUID(st.GearGuid), "f5", fmt.Sprintf("0x%X", anim))
+				ctx.Log.Info("钓组在水中", "rod", shortGUID(gear), "f5", fmt.Sprintf("0x%X", anim))
 			}
 			// pace 开启时动作复合档位升高 → 立即按新档重排咬钩（只升不降，
 			// 内部自持锁与守卫复核；好动作一出来即进对应等待窗，见
@@ -1322,15 +1406,22 @@ func hFishingStep(ctx *Ctx) ([]byte, bool) {
 			if isLure {
 				ctx.Sess.Srv.paceLureActionRearm(ctx.Sess, st)
 			}
-			// 14/7 每帧都会发送，仅在动画位变化时记录日志。
+			// 14/7 每帧都会发送，仅在动画位变化时记录日志；路亚帧顺带带上
+			// 服务端实际读到的 f1(y) / f10(water_m)，便于核对各水体语义。
 			if changed {
-				stateAgeMS := time.Since(st.LureStateAt).Milliseconds()
-				ctx.Log.Info("14/7 钓组动画位", "rod", shortGUID(st.GearGuid), "f5", fmt.Sprintf("0x%X", anim),
+				stateAgeMS := time.Since(lureStateAt).Milliseconds()
+				args := []any{
+					"rod", shortGUID(gear), "f5", fmt.Sprintf("0x%X", anim),
 					"mask", fmt.Sprintf("0x%X", anim&lureMotionStatusMask),
-					"action", st.LureAction, "layer", st.LureLayer,
-					"layer_cm", st.effectiveBaitDepthCMLocked(time.Now()),
-					"marine_state", st.MarineState, "marine_layer", st.MarineLayer,
-					"speed", st.ReelSetting, "state_age_ms", stateAgeMS)
+					"action", lureAction, "layer", lureLayer,
+					"layer_cm", layerCM,
+					"marine_state", marineState, "marine_layer", marineLayer,
+					"speed", reelSetting, "state_age_ms", stateAgeMS,
+				}
+				if isLure {
+					args = append(args, "y", depthY, "water_m", waterDepthM)
+				}
+				ctx.Log.Info("14/7 钓组动画位", args...)
 			}
 		}
 	}
@@ -1888,6 +1979,7 @@ func hFishingEnd(ctx *Ctx) ([]byte, bool) {
 	st.mu.Lock()
 	st.InWater = false
 	st.NeedBite = false
+	resetLureRuntimeLocked(st)
 	resetMarineLayerLocked(st)
 	st.mu.Unlock()
 	body, ok := ctx.Sess.Srv.fishingEndSettle(ctx)

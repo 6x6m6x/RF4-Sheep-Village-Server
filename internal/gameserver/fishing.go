@@ -50,26 +50,31 @@ type FishState struct {
 	BoatUntil int64
 	// BoatBoardAt / BoatOffAt 是客户端 3/10 boat_use 上报的上船、下船 unix。
 	// 3/10 只差请求体尾字节，已用实机样本对位（0x0e 上船、0x0f 下船）。
-	BoatBoardAt     int64
-	BoatOffAt       int64
-	CastTs          time.Time
-	FallTs          time.Time
-	FallSeen        bool
-	RigSettled      bool
-	TickSeen        bool
-	TickSeq         uint64  // 14/7 f14 客户端 tick 序号（诊断/恢复）
-	LastAnim        uint32  // 14/7 f5 上一次的动画位（仅在变更时打日志）
-	LureMotionMask  uint32  // 14/7 f5 原始拟饵运动位，保留给完整状态映射
-	LureAction      string  // 已识别的运动状态；未知时为空
-	LureLayer       float64 // 0=水面，1=水底；路亚实时水层
-	LureDive        float64 // 仅进程内：当前拟饵名义泳层（loadLureAttributes 的 DiveDepth），0=未知；钳制运动推导值并作抛竿种子
-	LureType        string  // 仅进程内：当前拟饵类型名（loadLureAttributes 的 Type，如 jerkbait/pilker），pace 复合分用；随 14/1 播种，换饵不刷新（与 PaceScore 同口径）
-	LureStateAt     time.Time
-	LureLayerAt     time.Time
-	LurePulseAt     time.Time
-	LurePulseCount  int
-	LureToggleAt    time.Time
-	LureToggleCount int
+	BoatBoardAt    int64
+	BoatOffAt      int64
+	CastTs         time.Time
+	FallTs         time.Time
+	FallSeen       bool
+	RigSettled     bool
+	TickSeen       bool
+	TickSeq        uint64  // 14/7 f14 客户端 tick 序号（诊断/恢复）
+	LastAnim       uint32  // 14/7 f5 上一次的动画位（仅在变更时打日志）
+	LureMotionMask uint32  // 14/7 f5 原始拟饵运动位，保留给完整状态映射
+	LureAction     string  // 已识别的运动状态；未知时为空
+	LureLayer      float64 // 0=水面，1=水底；路亚实时水层
+	LureDive       float64 // 仅进程内：当前拟饵名义泳层（loadLureAttributes 的 DiveDepth），0=未知；钳制运动推导值并作抛竿种子
+	LureDepthCM    int64   // 14/7 f1 实测绝对饵深（cm），0=未知；每帧覆盖，新一杆清零
+	LureType       string  // 仅进程内：当前拟饵类型名（loadLureAttributes 的 Type，如 jerkbait/pilker），pace 复合分用；随 14/1 播种，换饵不刷新（与 PaceScore 同口径）
+	LureStateAt    time.Time
+	LureLayerAt    time.Time
+	// LureTelemetryLogAt 仅进程内：14/7 实测坐标（f1/f10）调试日志的独立节流戳。
+	// 不能复用 LureLayerAt——深度证据帧每帧都会刷新它，1.5s 窗口永远打不开，
+	// 自然下沉（f5 恒 0）时就会只剩首帧一条坐标日志。
+	LureTelemetryLogAt time.Time
+	LurePulseAt        time.Time
+	LurePulseCount     int
+	LureToggleAt       time.Time
+	LureToggleCount    int
 
 	// LureVoid 表示本杆的路亚已经没有下一口了：抛投时掷空了，或者这一杆
 	// 已经出过一条鱼。此后不再排咬钩，必须收线重抛（lure_cast_hit_percent
@@ -187,8 +192,12 @@ func (st *FishState) effectiveBaitDepthCMLocked(now time.Time) int64 {
 		return 0
 	}
 	if rigTypeLureFamily[st.RigType] {
-		// LureLayer=0 为"未知"态（复审 P3）：按种子 LureDive 兜底，再退旧中层 250cm，
-		// 避免无证据饵落库 0cm 污染 qualification 深度判定。
+		// 14/7 f10 是当帧钩位的水深，不是整片水域常量；14/7 处理器当场用
+		// f1 算出绝对饵深存 LureDepthCM，这里只消费结果，不存 f10 本身。
+		if st.LureDepthCM > 0 {
+			return st.LureDepthCM
+		}
+		// 无 f1 证据时退回旧口径：相对水层 × 5m 模型上限，或名义泳层。
 		if st.LureLayer > 0 {
 			return int64(math.Round(normalizeWaterLayer(st.LureLayer) * 500))
 		}
@@ -3590,7 +3599,11 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 		f.LocLevel = s.currentLevel(uid)
 		f.LocChannel = sessChannel(sess).Name
 		f.DepthCM = st.effectiveBaitDepthCMLocked(now)
-		// 海钓的扬程由 17/12 设置的钓深表达，LureLayer 模型最大只有 5m。
+		// 海钓的扬程优先由 17/12 设置的钓深（st.DepthCM）表达；未设置时才用上面
+		// 的有效饵深——P1-1 撤销海钓保护后，海钓路亚（50–54）同样消费 14/7 的
+		// f1/f10，effectiveBaitDepthCMLocked 可能返回真实深水实测值（挪威海 215 坑
+		// 抓包约 21524cm），不再受"模型最大 5m"限制；旧口径的 5m 只在无 f1 证据时
+		// 作为 LureLayer×500 的兜底刻度。
 		if marineRigType(st.RigType) && st.DepthCM > 0 {
 			f.DepthCM = st.DepthCM
 		}
@@ -3737,6 +3750,8 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 	f.LocLevel = s.currentLevel(uid)
 	f.LocChannel = sessChannel(sess).Name
 	f.DepthCM = baitDepthCM
+	// 海钓优先用 17/12 设置的钓深；未设置时保留上面的有效饵深（海钓路亚自 P1-1
+	// 起可能是 14/7 f1 的真实深水实测值，不再限于 5m 模型）。
 	if marineRigType(rigType) && st.DepthCM > 0 {
 		f.DepthCM = st.DepthCM
 	}
