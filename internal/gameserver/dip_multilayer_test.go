@@ -6,8 +6,9 @@ import (
 	"testing"
 )
 
-// 小药挂在水底钓组（多层中间节点）下时，上鱼确认仍应扣 1 份。
+// 小药挂在水底钓组（多层中间节点）下时，入水仍应扣 1 份。
 // 回归：旧逻辑要求 row.RigGUID == rod 精确相等，多层挂载被误跳过。
+// PR743 口径：小药只按入水消耗，不进咬钩快照；consumeCastBait 递归收集整棵组件树。
 func TestDipConsumeMultiLayerMount(t *testing.T) {
 	srv, db := newRigTestServer(t)
 	ctx := context.Background()
@@ -47,20 +48,17 @@ func TestDipConsumeMultiLayerMount(t *testing.T) {
 	if !known {
 		t.Fatal("快照未知")
 	}
-	found := false
 	for _, g := range strings.Fields(snapshot) {
 		if g == leaf {
-			found = true
+			t.Fatalf("小药只按入水消耗，不应进咬钩快照: %q", snapshot)
 		}
 	}
-	if !found {
-		t.Fatalf("快照缺多层小药 %s: %q", leaf, snapshot)
-	}
-	change, err := srv.consumeBaitEvent(ctx, 1000001, rod, "dip-multilayer", []string{leaf}, false)
+	// 入水按多层挂载链向上回溯到竿，仍应扣减。
+	change, err := srv.consumeBaitEvent(ctx, 1000001, rod, "dip-multilayer", []string{leaf}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(change.Removed) == 0 && len(change.Updated) == 0 {
-		t.Fatalf("多层小药未扣减: %+v", change)
+		t.Fatalf("多层小药入水未扣减: %+v", change)
 	}
 }

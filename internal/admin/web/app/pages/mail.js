@@ -82,7 +82,7 @@ export default async function mail(params) {
     pv.replaceChildren(h('div', { class: 'card', style: { padding: '18px', background: 'var(--surface-2)' } },
       h('div', { class: 'muted small', text: '收件人：' + who }),
       h('div', { style: { margin: '12px 0', whiteSpace: 'pre-wrap', minHeight: '60px', color: lines ? 'var(--text)' : 'var(--faint)' }, text: lines || '（没有正文）' }),
-      attach.length ? h('div', { class: 'row', style: { gap: '10px', borderTop: '1px solid var(--line)', paddingTop: '12px' } }, attach.map((a) => h('div', { class: 'row', style: { gap: '6px' } }, itemIcon(a.item_id, 28), h('span', { class: 'small', text: `${a.name} ×${a.qty}` })))) : null));
+      attach.length ? h('div', { class: 'row', style: { gap: '10px', borderTop: '1px solid var(--line)', paddingTop: '12px' } }, attach.map((a) => h('div', { class: 'row', style: { gap: '6px' } }, itemIcon(a.item_id, 28), h('span', { class: 'small', text: `${a.name} (${a.item_id}) ×${a.qty}` })))) : null));
   }
   preview();
 
@@ -165,7 +165,7 @@ export default async function mail(params) {
     if (!recipients.length) { toast('请先选择收件人', 'bad'); return; }
     if (!text.value.trim() && !attach.length) { toast('正文和附件不能都为空', 'bad'); return; }
     const title = recipients.length === 1 ? `发给「${recipients[0].name || ('玩家' + recipients[0].uid)}」？` : `发给 ${recipients.length} 位玩家？`;
-    const desc = (attach.length ? `附带 ${attach.length} 种物品。` : '') + '发出后不能撤回。';
+    const desc = (attach.length ? '附带物品：' + attach.map((a) => `${a.name} (${a.item_id}) ×${a.qty}`).join('、') + '。' : '') + '发出后不能撤回。';
     if (!(await confirmDialog({ title, desc, confirm: '发送' }))) return;
     send.disabled = true;
     try {

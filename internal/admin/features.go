@@ -613,6 +613,39 @@ func (s *Server) handlePlayerSkillPoints(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, map[string]any{"ok": true, "available_points": avail})
 }
 
+func (s *Server) handlePlayerItemQuantity(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		UID  int64  `json:"uid"`
+		GUID string `json:"guid"`
+		Qty  int64  `json:"qty"`
+	}
+	if err := readJSON(r, &req); err != nil || req.UID == 0 || strings.TrimSpace(req.GUID) == "" || req.Qty < 1 || req.Qty > 1000000000 {
+		httpError(w, 400, "参数错误")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	row, err := s.db.GetItemByGUID(ctx, strings.TrimSpace(req.GUID))
+	if err != nil || row == nil || row.UID != req.UID || row.Container == "rig" || row.RigGUID != "" {
+		httpError(w, 400, "只能修改玩家背包里可堆叠的物品数量")
+		return
+	}
+	def, err := s.db.GetItemDef(ctx, row.NumericID)
+	if err != nil || def == nil || !store.IsCountableItemCategory(def.Category) {
+		httpError(w, 400, "只能修改玩家背包里可堆叠的物品数量")
+		return
+	}
+	aw := adminWrite{admin: adminOf(r)}
+	aw.push(mustJSON(map[string]any{
+		"op": "set_item_qty", "uid": req.UID, "guids": []string{req.GUID}, "qty": req.Qty,
+		"admin": adminOf(r),
+	}))
+	aw.audit("item_quantity", strconv.FormatInt(req.UID, 10), fmt.Sprintf("%s=%d", req.GUID, req.Qty))
+	if !s.commitAdmin(r.Context(), w, aw) {
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "queued": true})
+}
 func (s *Server) handlePlayerItemDelete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		UID   int64    `json:"uid"`

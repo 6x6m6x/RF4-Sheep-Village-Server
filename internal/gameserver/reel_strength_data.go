@@ -4,7 +4,7 @@ package gameserver
 // root_spec 是出厂满耐久轮根——渔轮实例 nlmnpekipjc(csStrength) 的标称值；
 // 官方 4/22 实抓验证：实例轮根 = root_spec × 轴承子件耐久
 // （Turion SW 30000: 127.94×0.98779≈126.35；Tagara II 6000: 45.89×0.9756≈44.77）。
-// 表里没有的 ItemID 回退旧口径（摩擦片值），canon 时打一次性警告。
+// 未收录时用定义额定泄力乘工艺和轴承耐久计算轮根，并打一次性警告。
 //
 // 注意区分：root_spec 不是摩擦片额定（base_drag，官方语义里两者独立，比值 2.2~3.6×）。
 
@@ -49,7 +49,7 @@ func loadReelStrengthTable() {
 }
 
 // reelRootSpec 返回该轮子的出厂满耐久轮根规格。
-// found=false 表示表里没有该 ItemID，调用方回退旧口径。
+// found=false 表示表里没有该 ItemID。
 func reelRootSpec(itemID string) (float64, bool) {
 	loadReelStrengthTable()
 	e, ok := reelStrengthTable[itemID]
@@ -80,5 +80,5 @@ func reelRootMissOnce(logf func(msg string, keys ...any), itemID string) {
 		return
 	}
 	reelStrengthMissed[itemID] = true
-	logf("轮根规格表未收录该轮子，回退摩擦片值口径", "item_id", itemID)
+	logf("轮根规格表未收录该轮子，按定义额定泄力和轴承耐久计算轮根强度", "item_id", itemID)
 }

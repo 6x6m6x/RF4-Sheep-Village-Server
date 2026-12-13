@@ -134,7 +134,7 @@ func TestAdminMailAttachmentListAndClaim(t *testing.T) {
 	}
 	first := newMailTestSession(t, srv, 1, uid)
 	srv.execAdminCmd(&AdminCommand{
-		Op: "send_mail", UID: uid, Text: "管理员补偿",
+		Op: "send_mail", UID: uid,
 		Items: []store.MailItem{{ItemID: itemID, Qty: 1}},
 	})
 	mails, err := db.MailList(ctx, uid, true)
@@ -218,11 +218,11 @@ func TestAdminMailInsertFailureDoesNotNotify(t *testing.T) {
 	srv, db := newEconomyTxTestServer(t)
 	const uid = int64(1000001)
 	h := newMailTestSession(t, srv, 1, uid)
-	if _, err := db.SQL.Exec(`CREATE TRIGGER mail_notification_fail BEFORE INSERT ON mail
+	if _, err := db.SQL.Exec(`CREATE TRIGGER mail_notification_fail BEFORE INSERT ON mail WHEN NEW.kind=1
 		BEGIN SELECT RAISE(ABORT,'mail insert failed'); END`); err != nil {
 		t.Fatal(err)
 	}
-	srv.execAdminCmd(&AdminCommand{Op: "send_mail", UID: uid, Text: "failed"})
+	srv.execAdminCmd(&AdminCommand{Op: "send_mail", UID: uid, Text: "failed", Items: []store.MailItem{{ItemID: "mix_cornflour", Qty: 1}}})
 	mails, err := db.MailList(context.Background(), uid, false)
 	if err != nil || len(mails) != 0 {
 		t.Fatalf("投递失败不应留下邮件: mails=%+v err=%v", mails, err)
@@ -427,5 +427,80 @@ func TestParseMailIDArgDistinguishesGUIDAndDecimal(t *testing.T) {
 		if got := parseMailIDArg(c.in); got != c.want {
 			t.Errorf("parseMailIDArg(%q)=%d，期望 %d", c.in, got, c.want)
 		}
+	}
+}
+
+func TestAdminMailSeparateTextAndItems(t *testing.T) {
+	srv, db := newEconomyTxTestServer(t)
+	ctx := context.Background()
+	const uid = int64(1000001)
+	if _, err := db.EnsureProfile(ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	seedEconomyItemDef(t, db, 9092, "mix_cornflour", 18)
+	seedEconomyItemDef(t, db, 9094, "mix_groundcrackers", 18)
+	h := newMailTestSession(t, srv, 1, uid)
+	items := []store.MailItem{{ItemID: "mix_cornflour", Qty: 2}, {ItemID: "mix_groundcrackers", Qty: 1}}
+	srv.execAdminCmd(&AdminCommand{Op: "send_mail", UID: uid, Text: "致歉", Items: items})
+	mails, err := db.MailList(ctx, uid, true)
+	if err != nil || len(mails) != 3 || mails[2].Text != "致歉" || mails[2].ItemsJSON != "" {
+		t.Fatalf("分条投递失败: %+v %v", mails, err)
+	}
+	assertMailTestNotification(t, h, mails[2])
+	for i, want := range items {
+		m := mails[1-i]
+		assertMailTestNotification(t, h, m)
+		attachments := srv.buildMail11062(ctx, m).Fields[1].Val.Items
+		if m.Text != "" || len(attachments) != 1 || attachments[0].Fields[2].StrOr() != want.ItemID || attachments[0].Fields[6].U32() != uint32(want.Qty) {
+			t.Fatalf("附件不符: %+v", m)
+		}
+	}
+	for i, want := range items {
+		id := mails[1-i].ID
+		_, granted, err := srv.acceptMails(economyTestCtx(srv, uid, nil), []int64{id})
+		if err != nil || len(granted) != 1 || granted[0].ItemID != want.ItemID || granted[0].Qty != want.Qty {
+			t.Fatalf("独立领取失败: %+v %v", granted, err)
+		}
+	}
+}
+
+func TestMailShopIconMetadata(t *testing.T) {
+	srv, db := newEconomyTxTestServer(t)
+	const uid = 1000001
+	h := newMailTestSession(t, srv, 1, uid)
+	for _, tc := range []struct {
+		id                  int64
+		item, asset, family string
+		category            uint32
+	}{
+		{5503, "feedadds_cookies", "hvz_sup_009", "hvz_feed_adds", 19},
+		{9092, "mix_cornflour", "hvz_base_003", "hvz_feed_mix", 18},
+		{9094, "mix_groundcrackers", "hvz_base_001", "hvz_feed_mix", 18},
+	} {
+		t.Run(tc.item, func(t *testing.T) {
+			_, err := db.SQL.Exec(`INSERT OR REPLACE INTO item_def(numeric_id,item_id,category,kind,brand,attrs_json)
+				VALUES(?,?,?,'van_zandt',?,?)`, tc.id, tc.item, tc.category, tc.family, `{"icjbboidfga":"`+tc.asset+`"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv.execAdminCmd(&AdminCommand{Op: "send_mail", UID: uid, Items: []store.MailItem{{ItemID: tc.item, Qty: 1}}})
+			push := nextMailTestPush(t, h, 19, 10)
+			guid := push.Items[0].Fields[2].Hex
+			body, ok := hMailGet(&Ctx{Sess: h.sess, Tree: proto.Args524(proto.Guid(guid)), Log: srv.log})
+			read, n, err := proto.DecodeValue(body, 0, srv.Table())
+			if !ok || err != nil || n != len(body) {
+				t.Fatalf("19/7 decode: %v", err)
+			}
+			for route, msg := range map[string]*proto.Value{"19/10": push, "19/7": read} {
+				list := msg.Items[0].Fields[1].Val
+				if list.ArgCodeStr() != "308" || len(list.Items) != 1 || list.Items[0].TypeID != 11063 {
+					t.Fatalf("%s 附件结构错误", route)
+				}
+				f := list.Items[0].Fields
+				if f[1].U32() != tc.category || f[2].StrOr() != tc.item || f[3].StrOr() != tc.asset || f[4].StrOr() != "van_zandt" || f[5].StrOr() != tc.family || f[6].U32() != 1 {
+					t.Fatalf("%s 附件展示信息错误: %+v", route, f)
+				}
+			}
+		})
 	}
 }

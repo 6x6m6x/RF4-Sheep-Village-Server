@@ -68,18 +68,18 @@ func TestDipStackMergeRepro(t *testing.T) {
 	}
 }
 
-// cat58 小药：咬钩上鱼消耗 1 份，抛竿不消耗。
+// cat58 小药（PR743 口径）：入水消耗 1 份，咬钩不消耗。
 func TestDipConsumeOnCatchOnly(t *testing.T) {
 	def := &store.ItemDef{Category: 58, ItemID: "dip_hvz_b", AttrsJSON: `{"ljnnpokapig":100}`}
-	if consumed, wear := baitUseRule(def, true); consumed || wear != 0 {
-		t.Fatalf("抛竿不应消耗小药: consumed=%v wear=%v", consumed, wear)
+	if consumed, wear := baitUseRule(def, true); !consumed || wear != 0 {
+		t.Fatalf("入水应消耗小药1份: consumed=%v wear=%v", consumed, wear)
 	}
-	if consumed, wear := baitUseRule(def, false); !consumed || wear != 0 {
-		t.Fatalf("上鱼应消耗小药1份: consumed=%v wear=%v", consumed, wear)
+	if consumed, wear := baitUseRule(def, false); consumed || wear != 0 {
+		t.Fatalf("咬钩不应消耗小药: consumed=%v wear=%v", consumed, wear)
 	}
 }
 
-// 完整链路：小药挂在钓组上 → 咬钩快照包含 → 上鱼确认扣1份。
+// 完整链路（PR743 入水口径）：小药挂在钓组上 → 入水扣1份 → 咬钩快照不再含小药。
 func TestDipConsumeFullChain(t *testing.T) {
 	srv, db := newRigTestServer(t)
 	ctx := context.Background()
@@ -97,35 +97,30 @@ func TestDipConsumeFullChain(t *testing.T) {
 	if !known {
 		t.Fatal("咬钩快照未知")
 	}
-	found := false
 	for _, g := range strings.Fields(snapshot) {
 		if g == mounted {
-			found = true
+			t.Fatalf("小药只按入水消耗，不应进咬钩快照: %q", snapshot)
 		}
-	}
-	if !found {
-		t.Fatalf("咬钩快照缺少小药 GUID %s: %q", mounted, snapshot)
 	}
 	before, err := db.GetItemByGUID(ctx, mounted)
 	if err != nil || before == nil {
 		t.Fatal(err)
 	}
 	beforeQty, _ := itemStackQtyValue(before.WireClass, mustFields(t, before.FieldsJSON))
-	change, err := srv.consumeBaitEvent(ctx, 1000001, rod, "dip-full-chain", []string{mounted}, false)
+	change, err := srv.consumeBaitEvent(ctx, 1000001, rod, "dip-full-chain", []string{mounted}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(change.Removed) == 0 && len(change.Updated) == 0 {
-		t.Fatalf("小药未被扣减: %+v", change)
+		t.Fatalf("入水小药未被扣减: %+v", change)
 	}
-	// 扣减后可能删行（挂载实例 1 份）或更新数量；两者都算生效。
 	after, _ := db.GetItemByGUID(ctx, mounted)
 	var afterQty uint64
 	if after != nil {
 		afterQty, _ = itemStackQtyValue(after.WireClass, mustFields(t, after.FieldsJSON))
 	}
 	if afterQty != beforeQty-1 && !(after == nil && beforeQty == 1) {
-		t.Fatalf("小药应扣1份: before=%d after=%d removed=%v", beforeQty, afterQty, change.Removed)
+		t.Fatalf("小药入水应扣1份: before=%d after=%d removed=%v", beforeQty, afterQty, change.Removed)
 	}
 }
 

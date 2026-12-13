@@ -61,6 +61,7 @@ func TestIncompleteReelMaterializesAndWearsFrictionParts(t *testing.T) {
 	if rated, ok := srv.reelWasherRatedFromRow(ctx, reel); !ok || rated <= 0 {
 		t.Fatalf("占位轮型摩擦片额定制动力无效: rated=%v ok=%v", rated, ok)
 	}
+	rootBefore := snapshotFloat(fields, reel.WireClass, csStrength)
 	before := srv.reelBaseDragFromRow(ctx, reel)
 	if before <= 0 {
 		t.Fatalf("占位轮型基础制动力无效: %v", before)
@@ -78,8 +79,8 @@ func TestIncompleteReelMaterializesAndWearsFrictionParts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strength := snapshotFloat(tree.Fields, tree.Class, csStrength); strength <= 0 {
-		t.Fatalf("占位轮型下发树没有有效制动力: %v", strength)
+	if strength := snapshotFloat(tree.Fields, tree.Class, csStrength); strength <= 0 || strength != rootBefore {
+		t.Fatalf("占位轮型磨损摩擦片前后轮根应保持有效且一致: %v -> %v", rootBefore, strength)
 	}
 	if perf, err := srv.syncReelPerformance(ctx, fresh); err != nil || perf == nil || perf.BaseDragKg <= 0 || perf.LockedDragKg <= 0 {
 		t.Fatalf("占位轮型性能表未建立: perf=%+v err=%v", perf, err)

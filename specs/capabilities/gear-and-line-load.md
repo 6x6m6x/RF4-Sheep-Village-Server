@@ -60,10 +60,11 @@
   （见 `specs/changes/gear-assistant-protection`）。
   - ❌ 顺手接成"免磨损" → 玩家可以无限钓不修。
 
-## 8. 承力上限的口径
+## 8. 断件强度与承力上限
 
-- ✅ 竿、主线、前导、轮各自的承力上限各算各的，取最小值判定（`gearWeightCapKg`、
-  `gearWeightCapForRig`、`fishWeightCapKg`）。
+- ✅ 断竿按手柄（f1）耐久计算，炸轮按轴承耐久计算；整体耐久只表达综合磨损。
+  - ❌ 把其他部件磨损摊入断竿/炸轮强度 → 非关键部件磨损会改变断件门槛。
+- ✅ 竿、主线、前导、轮各自的承力上限取最小值（`gearWeightCapKg`、`gearWeightCapForRig`、`fishWeightCapKg`）。
   - ❌ 只按竿或只按线算 → 换轮后爆线阈值不变，或反之。
 
 ## 提交前快速自检

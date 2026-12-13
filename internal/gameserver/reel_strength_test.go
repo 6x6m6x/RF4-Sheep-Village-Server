@@ -162,8 +162,7 @@ func TestReelRootNotCollapsedByWornWasher(t *testing.T) {
 	}
 }
 
-// TestReelRootFallbackForUnlistedReel 规格表未收录的轮子回退旧口径（摩擦片值），
-// 行为与改动前一致。
+// 未收录轮型按定义额定泄力计算，摩擦片磨穿不影响轮根。
 func TestReelRootFallbackForUnlistedReel(t *testing.T) {
 	t.Parallel()
 	srv, db := newRigTestServer(t)
@@ -176,13 +175,28 @@ func TestReelRootFallbackForUnlistedReel(t *testing.T) {
 	if _, ok := reelRootSpec(row.ItemID); ok {
 		t.Skipf("%s 已进入规格表，回退用例失效", row.ItemID)
 	}
-	want := srv.reelBaseDragFromRow(context.Background(), row)
-	if want <= 0 {
-		t.Fatal("回退轮缺少可信摩擦片值")
+	ctx := t.Context()
+	def, err := srv.itemDefForRow(ctx, row)
+	if err != nil || def == nil {
+		t.Fatalf("读轮定义失败: %v", err)
 	}
+	want := reelDragMaxKg(def) * row.Workmanship
+	if worn, found := srv.degradeFrictionWasherFields(ctx, row, fields, 1); !worn || !found {
+		t.Fatal("未能磨穿摩擦片")
+	}
+	row.Durability = 0.1
+	if bearing, _, _, found := srv.selectedReelPart(ctx, fields, reelPartCatBearing); found {
+		setReelChildDurability(bearing, 0.5)
+		want *= 0.5
+	}
+	row.FieldsJSON, err = FieldsToJSON(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.canonicalizeReelStrength(ctx, row, fields)
 	root := reelRootStrengthForTest(t, fields, row.WireClass)
 	if math.Abs(root-want) > 0.02 {
-		t.Fatalf("未收录轮根=%f，期望旧口径 %f", root, want)
+		t.Fatalf("未收录轮根=%f，期望 %f", root, want)
 	}
 }
 

@@ -93,25 +93,34 @@ func hMailList(ctx *Ctx) ([]byte, bool) {
 }
 
 // buildMail11062 读信详情（f0 text、f1 附件 args("308")[11063]、f2 guid、f3 FILETIME、f4 sender、f5 type=0）。
-func buildMail11062(m *store.MailRow) *proto.Value {
+func (s *Server) buildMail11062(ctx context.Context, m *store.MailRow) *proto.Value {
 	items := proto.Args(proto.S("308"))
 	if m.ItemsJSON != "" {
 		var list []store.MailItem
 		if err := json.Unmarshal([]byte(m.ItemsJSON), &list); err == nil {
-			// items_json 保存附件实例快照；没有快照的附件仍使用
-			// GUID、item_id 和 qty 三个基础字段。
+			// 新旧附件都按物品定义补展示信息，不修改领取快照。
 			for _, it := range list {
 				g := it.GUID
 				if g == "" {
 					g = NewItemGUID()
 				}
+				var category uint32
+				var manufacturer, family string
+				asset := it.ItemID
+				if def, err := s.DB.GetItemDefByItemID(ctx, it.ItemID); err == nil {
+					category = uint32(def.Category)
+					asset = mailPreview(def)
+					manufacturer, family = def.Kind, def.Brand
+				} else {
+					s.log.Warn("邮件附件展示定义读取失败", "mail", m.ID, "item", it.ItemID, "err", err)
+				}
 				items.Items = append(items.Items, wiregen.MustMakeObj("fhobhhbebdg", map[int]*proto.Value{
 					0: proto.Guid(g),
-					1: proto.U32(0),
+					1: proto.U32(category),
 					2: proto.StrVal(it.ItemID),
-					3: proto.StrVal(""),
-					4: proto.StrVal(""),
-					5: proto.StrVal(""),
+					3: proto.StrVal(asset),
+					4: proto.StrVal(manufacturer),
+					5: proto.StrVal(family),
 					6: proto.U32(uint32(it.Qty)),
 				}))
 			}
@@ -142,7 +151,7 @@ func (s *Server) notifyMail(ctx context.Context, uid, id int64) {
 	if mail.Read != 0 {
 		return
 	}
-	body := proto.Args524(buildMail11062(mail))
+	body := proto.Args524(s.buildMail11062(ctx, mail))
 	var sent int
 	for _, sess := range s.sessionsForUID(uid) {
 		if sess.Push(19, 10, body) != 0 {
@@ -166,7 +175,7 @@ func hMailGet(ctx *Ctx) ([]byte, bool) {
 			continue
 		}
 		if m, err := ctx.Sess.Srv.DB.MailGet(ctx.Sess.pushCtx(), ctx.Sess.Userid, id); err == nil && m != nil {
-			out.Items = append(out.Items, buildMail11062(m))
+			out.Items = append(out.Items, ctx.Sess.Srv.buildMail11062(ctx.Sess.pushCtx(), m))
 		}
 	}
 	body, err := proto.EncodeValue(out, ctx.Sess.Table())
@@ -1036,6 +1045,45 @@ func (s *Server) execAdminCmd(cmd *AdminCommand) {
 			s.log.Info("管理指令：发物品", "uid", cmd.UID, "item", cmd.ItemID,
 				"qty", cmd.Qty, "rows", len(rows))
 		}
+	case "set_item_qty":
+		auditOutcome := func(action, guid, detail string) {
+			admin := cmd.Admin
+			if admin == "" {
+				admin = "system"
+			}
+			if err := s.DB.AuditLogWrite(ctx, admin, action, strconv.FormatInt(cmd.UID, 10), detail); err != nil {
+				s.log.Warn("管理指令：写入数量修改结果审计失败", "action", action,
+					"uid", cmd.UID, "guid", guid, "err", err)
+			}
+		}
+		for _, guid := range cmd.GUIDs {
+			row, err := s.DB.GetItemByGUID(ctx, guid)
+			if err != nil || row == nil || row.UID != cmd.UID {
+				s.log.Warn("管理指令：修改物品数量失败，实例不存在或归属不符", "uid", cmd.UID, "guid", guid)
+				auditOutcome("item_quantity_failed", guid, "missing_or_owner_mismatch")
+				continue
+			}
+			if row.Container == "rig" || row.RigGUID != "" {
+				s.log.Warn("管理指令：修改物品数量失败，挂载子实例禁止改量", "uid", cmd.UID, "guid", guid)
+				auditOutcome("item_quantity_failed", guid, "mounted_instance")
+				continue
+			}
+			if !s.stackableItem(ctx, row) || cmd.Qty < 1 || cmd.Qty > 1000000000 {
+				s.log.Warn("管理指令：修改物品数量失败，数量或物品类型无效", "uid", cmd.UID, "guid", guid, "qty", cmd.Qty)
+				auditOutcome("item_quantity_failed", guid, fmt.Sprintf("invalid_target_or_qty:%d", cmd.Qty))
+				continue
+			}
+			s.setStackCount(ctx, row, cmd.Qty)
+			updated, err := s.DB.GetItemByGUID(ctx, guid)
+			if err != nil || updated == nil || updated.Qty != cmd.Qty {
+				s.log.Warn("管理指令：读取已修改物品失败", "uid", cmd.UID, "guid", guid, "err", err)
+				auditOutcome("item_quantity_failed", guid, "write_readback_mismatch")
+				continue
+			}
+			s.pushItemUpdate(cmd.UID, updated)
+			auditOutcome("item_quantity_done", guid, fmt.Sprintf("%s=%d", guid, cmd.Qty))
+			s.log.Info("管理指令：修改物品数量", "uid", cmd.UID, "guid", guid, "qty", cmd.Qty)
+		}
 	case "delete_item":
 		deleted := make([]string, 0, len(cmd.GUIDs))
 		for _, guid := range cmd.GUIDs {
@@ -1099,9 +1147,12 @@ func (s *Server) execAdminCmd(cmd *AdminCommand) {
 			s.log.Info("管理指令：删除护网鱼", "uid", cmd.UID, "count", len(cmd.KeepnetGUIDs))
 		}
 	case "send_mail":
-		if id, err := s.DB.MailInsert(ctx, cmd.UID, 0, 0, cmd.Text, cmd.Items); err != nil {
+		ids, err := s.DB.InsertAdminMail(ctx, cmd.UID, cmd.Text, cmd.Items)
+		if err != nil {
 			s.log.Warn("管理指令：发邮件失败", "uid", cmd.UID, "err", err)
-		} else {
+			return
+		}
+		for _, id := range ids {
 			s.notifyMail(ctx, cmd.UID, id)
 		}
 	case "delete_mail":

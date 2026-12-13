@@ -576,7 +576,7 @@ func baitUseRule(def *store.ItemDef, cast bool) (bool, float64) {
 		return false, 0
 	}
 	if cast {
-		return def.Category == 30 || def.Category == 46, 0
+		return def.Category == 30 || def.Category == 46 || def.Category == catDip, 0
 	}
 	var attrs struct {
 		BaitType int64 `json:"fopbhlmkcpe"`
@@ -597,11 +597,6 @@ func baitUseRule(def *store.ItemDef, cast bool) (bool, float64) {
 			return false, 0.02
 		}
 	}
-	// 用户补丁：cat58 小药（dip/引诱成分，挂在水底钓组上）每次上鱼咬钩扣 1 份。
-	// 抛竿不扣（cast=true 分支已提前返回），仅中钩确认时消耗。
-	if def.Category == 58 {
-		return true, 0
-	}
 	return false, 0
 }
 
@@ -614,10 +609,8 @@ func (s *Server) biteBaitSnapshot(ctx context.Context, rod string) (string, bool
 		return "", false
 	}
 	var ids []string
-	// 用户补丁：cat58 小药（引诱成分）纳入咬钩快照。小药可能挂在**多层**
-	// 中间组件下（如水底钓组→饵料槽→小药），只扫竿的直接组件会漏掉它，
-	// 导致上鱼时永远不扣。这里递归遍历整棵组件树后再按品类收集。
-	for _, category := range []int64{27, 17, 58} {
+	// 小药(cat58)按入水计次，不进咬钩快照；快照只保留钩饵与拟饵。
+	for _, category := range []int64{27, 17} {
 		for _, guid := range s.rigComponentGUIDsDeep(ctx, rod, category) {
 			ids = append(ids, guid)
 		}
@@ -771,10 +764,16 @@ func (s *Server) consumeBaitEvent(ctx context.Context, uid int64, rod, event str
 		_, rigType, _ := rigIdentity(protoFieldAt(fields, parent.WireClass, csRigObject))
 		// PVA/窝料用尽不自动补棒/补窝（玩家手动重装）；鱼片单钩保留旧 rebait，
 		// 下一抛竿前 reloadBaitForCast 找可用鱼片补挂。
-		refill := def.ItemID == "fish_pieces" && hookPositionsIn(rigType, originalSlots) <= 1
+		// PR743：小药入水耗尽也要写补装请求，下一次抛竿前从背包补最后一份。
+		refill := cast && def.Category == catDip ||
+			def.ItemID == "fish_pieces" && hookPositionsIn(rigType, originalSlots) <= 1
 		if refill {
 			if err := rememberBaitRefillTx(ctx, tx, parent, row, originalSlots); err != nil {
-				return out, err
+				// 小药可能挂在多层中间节点下，补装槽位无法定位时只跳过补装，
+				// 不能阻断本次入水扣减。
+				if !(cast && def.Category == catDip) {
+					return out, err
+				}
 			}
 		}
 		if !refill && !cast && def.Category == 27 {

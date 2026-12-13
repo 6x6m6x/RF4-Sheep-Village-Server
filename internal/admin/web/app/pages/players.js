@@ -373,6 +373,62 @@ function profile(p, reload, setDirty) {
 }
 
 // ---------- 背包 ----------
+// 改堆叠物品数量（PR744，我方中文直写 + 现有 dialog）。
+function editItemQuantity(p, x, reload) {
+  const input = h('input', {
+    type: 'number', min: '1', max: '1000000000', step: '1', inputmode: 'numeric',
+    value: String(x.qty),
+  });
+  const error = h('p', { class: 'hint', role: 'alert', hidden: true });
+  let ref = null;
+  let busy = false;
+  const showError = (message) => {
+    error.hidden = false;
+    error.textContent = message;
+    input.setAttribute('aria-invalid', 'true');
+    input.focus();
+    return true;
+  };
+  const submit = async () => {
+    if (busy) return true;
+    const qty = Number(input.value.trim());
+    if (!Number.isSafeInteger(qty) || qty < 1 || qty > 1000000000) {
+      return showError('数量必须是 1 到 1000000000 的整数');
+    }
+    busy = true;
+    error.hidden = true;
+    input.removeAttribute('aria-invalid');
+    try {
+      await post('/api/players/items/quantity', { uid: p.uid, guid: x.guid, qty });
+      toast('数量已提交，约 2 秒后生效');
+      ref?.close();
+      setTimeout(reload, 2300);
+    } catch (e) {
+      showError(errText(e));
+    } finally {
+      busy = false;
+    }
+    return true;
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    submit();
+  });
+  ref = dialog({
+    title: '修改物品数量',
+    desc: `${p.name || p.uid} · ${x.name || x.item_id}`,
+    body: h('div', {},
+      error,
+      h('label', { class: 'field' },
+        h('span', { text: '新数量（仅可堆叠物品）' }), input)),
+    actions: [
+      { label: '取消', kind: 'ghost' },
+      { label: '确定', kind: 'primary', onClick: () => submit() },
+    ],
+  });
+}
+
 function items(p, reload) {
   let q = '';
   const checked = new Set();
@@ -404,7 +460,10 @@ function items(p, reload) {
       h('td', { text: x.container === 'equip' ? '装备中' : x.container === 'bag' ? '背包' : (x.container || '') }),
       h('td', { class: 'num', text: fmt(x.qty) }),
       h('td', { class: 'num', text: x.durability === undefined || x.durability === null ? '—' : Number(x.durability) <= 1 ? (Number(x.durability) * 100).toFixed(1) + '%' : String(x.durability) }),
-      h('td', {}, btn('删除', async () => {
+      h('td', {},
+        (x.stackable === true && x.container !== 'rig' && !x.rig_guid
+          ? btn('改量', () => editItemQuantity(p, x, reload), 'ghost sm') : null),
+        btn('删除', async () => {
         if (!(await confirmDialog({ title: `删除「${x.name || x.item_id}」？`, desc: '从这个玩家的背包或装备里删除，不能恢复。', confirm: '删除', danger: true }))) return;
         try { await post('/api/players/items/delete', { uid: p.uid, guids: [x.guid] }); checked.delete(x.guid); toast('已删除，约 2 秒后生效'); setTimeout(reload, 2300); } catch (e) { toast(errText(e), 'bad'); }
       }, 'ghost sm')))) : [h('tr', {}, h('td', { colspan: 6 }, empty(q ? '没有匹配的物品' : '背包是空的')))]));

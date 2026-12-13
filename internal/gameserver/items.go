@@ -615,6 +615,12 @@ func (s *Server) canonicalizeItemPhysicalFields(ctx context.Context, it *store.I
 		if s.canonicalizeReelStrength(ctx, it, fields) {
 			changed = true
 		}
+	} else if class == "cnolibojkao" {
+		// 竿根强度是断竿门槛，按手柄耐久投影；竿本体 durability 只表达综合磨损度。
+		if strength, ok := strengthBitsFor(def, rodHandleDurabilityFromFields(fields)); ok &&
+			setWireFloat(fields, class, fieldIdxByCS(class, csStrength), strength) {
+			changed = true
+		}
 	} else if strength, ok := s.itemStrengthForPush(ctx, def, it, fields); ok {
 		idx := fieldIdxByCS(class, csStrength)
 		if setWireFloat(fields, class, idx, strength) {
@@ -693,17 +699,6 @@ func (s *Server) canonicalizeNestedItemPhysicalFields(ctx context.Context, class
 		if setWireFloat(obj.Fields, obj.Class, fieldIdxByCS(obj.Class, csWorkmanship), workmanship) {
 			changed = true
 		}
-		// 子件耐久是零件自己的磨损数据（工坊修复/换件依赖它），
-		// 只在缺失（nil/0）时用母物品耐久初始化，已有值必须保留。
-		if si := fieldIdxByCS(obj.Class, csDurability); si >= 0 && si < len(obj.Fields) {
-			cur := 0.0
-			if f := obj.Fields[si]; f.Num != nil {
-				cur = float64(proto.F32FromBits(uint32(*f.Num)))
-			}
-			if cur <= 0 && setWireFloat(obj.Fields, obj.Class, si, durability) {
-				changed = true
-			}
-		}
 		ni := fieldIdxByCS(obj.Class, csNumericID)
 		if ni < 0 || ni >= len(obj.Fields) || obj.Fields[ni].Num == nil {
 			continue
@@ -711,6 +706,17 @@ func (s *Server) canonicalizeNestedItemPhysicalFields(ctx context.Context, class
 		def, err := s.DB.GetItemDef(ctx, int64(u64Of(obj.Fields[ni].Num)))
 		if err != nil || def == nil {
 			continue
+		}
+		// 手把节和轴承的 U32 零值表示已经磨尽，只有字段缺失才按满耐久初始化。
+		if si := fieldIdxByCS(obj.Class, csDurability); si >= 0 && si < len(obj.Fields) {
+			raw := obj.Fields[si].Num
+			initial, missing := durability, raw == nil || proto.F32FromBits(uint32(*raw)) <= 0
+			if def.Category == reelPartCatRodHandle || def.Category == reelPartCatBearing {
+				initial, missing = 1, raw == nil
+			}
+			if missing && setWireFloat(obj.Fields, obj.Class, si, initial) {
+				changed = true
+			}
 		}
 		strength := 0.0
 		strengthOK := false
@@ -773,31 +779,16 @@ func canonicalizeNestedItemContainers(class string, fields []proto.Field) bool {
 // 拖力是两个独立字段（官方 4/22 实抓：轮根 126.35 = 规格表 127.94 × 轴承耐久
 // 0.98779，比值 2.2~3.6× 摩擦片）。轮根规格表命中的轮子按
 // root_spec × 轴承子件耐久 下发；摩擦片磨损只写摩擦片字段（147 子件 f0），
-// 不再污染轮根。未收录的 ItemID 回退旧口径（摩擦片值）。
+// 不再污染轮根。未收录时按定义额定泄力折算。
 func (s *Server) canonicalizeReelStrength(ctx context.Context, it *store.Item, fields []proto.Field) bool {
 	if it == nil || it.WireClass != "dgjinoebdop" {
 		return false
 	}
-	if spec, ok := reelRootSpec(it.ItemID); ok {
-		_, _, bearingDur := s.reelPartStateFromRow(ctx, it, reelPartCatBearing)
-		return setWireFloat(fields, it.WireClass, fieldIdxByCS(it.WireClass, csStrength), spec*clampUnit(bearingDur))
+	if _, ok := reelRootSpec(it.ItemID); !ok && s.log != nil {
+		reelRootMissOnce(func(msg string, keys ...any) { s.log.Warn(msg, keys...) }, it.ItemID)
 	}
-	reelRootMissOnce(func(msg string, keys ...any) { s.log.Warn(msg, keys...) }, it.ItemID)
-	if strength, present := s.reelInstalledDragFieldFromRow(ctx, it); present {
-		return setWireFloat(fields, it.WireClass, fieldIdxByCS(it.WireClass, csStrength), strength)
-	}
-	strength := s.reelBaseDragFromRow(ctx, it)
-	if strength > 0 {
-		return setWireFloat(fields, it.WireClass, fieldIdxByCS(it.WireClass, csStrength), strength)
-	}
-	def, err := s.itemDefForRow(ctx, it)
-	if err != nil || def == nil {
-		return false
-	}
-	if strength, ok := strengthBitsFor(def, it.Durability); ok {
-		return setWireFloat(fields, it.WireClass, fieldIdxByCS(it.WireClass, csStrength), strength)
-	}
-	return false
+	strength, ok := s.reelBreakStrength(ctx, it, fields)
+	return ok && setWireFloat(fields, it.WireClass, fieldIdxByCS(it.WireClass, csStrength), strength)
 }
 
 // setWireFloat 写入 wire 浮点字段；兼容 FLOAT/DOUBLE 与 U32 承载 IEEE754 的
@@ -1025,10 +1016,12 @@ func (s *Server) buildFactoryChild(ctx context.Context, rod *store.Item, sysID s
 	if partIdx == 0 {
 		base |= 2048
 	}
-	// 子部件必须继承母竿的工艺和耐久，否则客户端会显示“损耗 100%”，
-	// 并将部件物理强度按 0 处理。
 	setFloat(csWorkmanship, rod.Workmanship)
-	setFloat(csDurability, rod.Durability)
+	if def.Category == reelPartCatRodHandle {
+		setFloat(csDurability, 1)
+	} else {
+		setFloat(csDurability, rod.Durability)
+	}
 	setState(base)
 	// parent 指向竿
 	if idx := fieldIdxByCS(cls.Class, csParent); idx >= 0 {

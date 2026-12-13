@@ -75,7 +75,7 @@ func TestAdminExtendedAPI(t *testing.T) {
 	_ = json.Unmarshal([]byte(body), &login)
 
 	code, body = call("GET", "/api/players/detail?uid=1000001", login.Token, "")
-	if code != 200 || !strings.Contains(body, `"item_count":1`) || !strings.Contains(body, `"fish-a"`) || !strings.Contains(body, `"skills"`) {
+	if code != 200 || !strings.Contains(body, `"item_count":1`) || !strings.Contains(body, `"stackable":true`) || !strings.Contains(body, `"fish-a"`) || !strings.Contains(body, `"skills"`) {
 		t.Fatalf("detail: %d %s", code, body)
 	}
 

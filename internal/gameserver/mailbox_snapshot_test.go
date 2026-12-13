@@ -115,7 +115,7 @@ func TestMailAttachmentWithoutSnapshotFallsBackToDefinition(t *testing.T) {
 	if mail.AttachmentSnapshotVersion != 0 {
 		t.Fatalf("无快照附件版本=%d，应为 0", mail.AttachmentSnapshotVersion)
 	}
-	if buildMail11062(mail) == nil {
+	if srv.buildMail11062(ctx, mail) == nil {
 		t.Fatal("无快照附件展示失败")
 	}
 	acceptCtx := economyTestCtx(srv, recipient, proto.Args524(proto.Guid(mailIDToGUID(mailID))))

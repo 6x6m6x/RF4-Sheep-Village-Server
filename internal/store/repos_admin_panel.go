@@ -28,6 +28,7 @@ type AdminItemView struct {
 	Durability  float64 `json:"durability"`
 	Workmanship float64 `json:"workmanship"`
 	CreatedTS   float64 `json:"created_ts"`
+	Stackable   bool    `json:"stackable"`
 }
 
 // AdminSkillView 技能大类熟练度。skill.points 是 0..100 的百分比熟练度，
@@ -155,6 +156,7 @@ func (d *DB) ListPlayerItemsAdmin(ctx context.Context, uid int64) ([]*AdminItemV
 			&v.Durability, &v.Workmanship, &v.CreatedTS); err != nil {
 			return nil, err
 		}
+		v.Stackable = IsCountableItemCategory(v.Category)
 		out = append(out, v)
 	}
 	return out, rows.Err()

@@ -120,6 +120,58 @@ func TestGrantItemQueuesAndAudits(t *testing.T) {
 	}
 }
 
+func TestPlayerItemQuantityValidatesMountsAndQueues(t *testing.T) {
+	db := testDB(t)
+	uid := seedAdmin(t, db)
+	if _, err := db.SQL.Exec(`INSERT INTO item_def(numeric_id,item_id,category,kind,brand,attrs_json)
+		VALUES(9002,'clas_20163',12,'hook','','{}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.Exec(`INSERT INTO item(guid,uid,item_id,numeric_id,wire_class,type_id,container,slot,qty,fields_json,durability,workmanship)
+		VALUES('qty-backpack',?,'worm_01',9001,'kbnbcppjkaf',100,'backpack',1,8,'[]',1,1)`, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.Exec(`INSERT INTO item(guid,uid,item_id,numeric_id,wire_class,type_id,container,slot,qty,fields_json,durability,workmanship)
+		VALUES('qty-hook',?,'clas_20163',9002,'kbnbcppjkaf',100,'backpack',2,1,'[]',1,1)`, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.Exec(`INSERT INTO item(guid,uid,item_id,numeric_id,wire_class,type_id,container,slot,qty,fields_json,durability,workmanship)
+		VALUES('qty-mounted',?,'worm_01',9001,'kbnbcppjkaf',100,'rig',1,1,'[]',1,1)`, uid); err != nil {
+		t.Fatal(err)
+	}
+	base, token := startQueueTestServer(t, db)
+
+	if code, body := adminPost(t, base, "", "/api/players/items/quantity",
+		`{"uid":1000001,"guid":"qty-backpack","qty":9}`); code != 401 {
+		t.Fatalf("未认证数量修改应 401，实得 %d %s", code, body)
+	}
+	if code, body := adminPost(t, base, token, "/api/players/items/quantity",
+		`{"uid":1000001,"guid":"qty-backpack","qty":0}`); code != 400 {
+		t.Fatalf("非法数量应 400，实得 %d %s", code, body)
+	}
+	if code, body := adminPost(t, base, token, "/api/players/items/quantity",
+		`{"uid":1000001,"guid":"qty-mounted","qty":9}`); code != 400 {
+		t.Fatalf("挂载子实例应拒绝改量，实得 %d %s", code, body)
+	}
+	if code, body := adminPost(t, base, token, "/api/players/items/quantity",
+		`{"uid":1000001,"guid":"qty-hook","qty":9}`); code != 400 {
+		t.Fatalf("非堆叠物品应拒绝改量，实得 %d %s", code, body)
+	}
+	if n := countQueue(t, db, "set_item_qty"); n != 0 {
+		t.Fatalf("被拒绝的请求不应入队，实得 %d", n)
+	}
+	if code, body := adminPost(t, base, token, "/api/players/items/quantity",
+		`{"uid":1000001,"guid":"qty-backpack","qty":9}`); code != 200 {
+		t.Fatalf("合法数量修改应 200，实得 %d %s", code, body)
+	}
+	if n := countQueue(t, db, "set_item_qty", `"admin":"admin"`, `"qty":9`); n != 1 {
+		t.Fatalf("合法数量修改应入队 1 条，实得 %d", n)
+	}
+	if n := countAudit(t, db, "item_quantity"); n != 1 {
+		t.Fatalf("受理审计应为 1 条，实得 %d", n)
+	}
+}
+
 // TestAdminQueueClosedDBReturns5xx 覆盖指令入队失败：数据库关闭后任何写入都失败，
 // 发放物品与踢人都必须回 5xx，不能对管理员谎报成功。
 func TestAdminQueueClosedDBReturns5xx(t *testing.T) {

@@ -1,6 +1,7 @@
 // 后端动作代码 → 管理员看得懂的中文。
 export const AUDIT_LABELS = {
   login: '登录后台', tunable: '修改数值', player_update: '修改角色', grant_item: '发放物品', item_delete: '删除物品',
+  item_quantity: '修改物品数量', item_quantity_done: '物品数量已修改', item_quantity_failed: '物品数量修改失败',
   keepnet_add: '放入护鱼网', keepnet_delete: '移出护鱼网', mail_send: '发送邮件', mail_delete: '删除邮件',
   skill_points: '修改技能点', skill_proficiency: '修改技能熟练度', kick: '踢下线', ban: '封禁',
   shop_override: '修改商品', shop_override_reset: '商品恢复默认', fish_config: '修改水域鱼种', fish_config_reset: '水域恢复默认',

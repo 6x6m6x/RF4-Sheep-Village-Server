@@ -11,8 +11,42 @@ package gameserver
 // 磨损衰减口径，attrs 导入方案废弃。
 
 import (
+	"math"
 	"testing"
 )
+
+func TestReelBreakPowerUsesBearingDurabilityOnly(t *testing.T) {
+	srv, db := newRigTestServer(t)
+	ctx := t.Context()
+	reel, err := srv.CreateItem(ctx, reviewWearUID, "spin_5274", "backpack", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields, err := FieldsFromJSON(reel.FieldsJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bearing, _, _, bearingOK := srv.selectedReelPart(ctx, fields, reelPartCatBearing)
+	gear, _, _, gearOK := srv.selectedReelPart(ctx, fields, reelPartCatGear)
+	if !bearingOK || !gearOK || !setReelChildDurability(bearing, 0.7) || !setReelChildDurability(gear, 0.1) {
+		t.Fatal("设置轴承或齿轮耐久失败")
+	}
+	fj, err := FieldsToJSON(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateItemFields(ctx, reel.GUID, fj, reel.Qty, 0.2, reel.Workmanship, reel.RigGUID); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.backfillPartDurability(ctx, reel.GUID); math.Abs(got-0.7) > 1e-5 {
+		t.Fatalf("炸轮补判耐久=%v", got)
+	}
+	reel = reloadReel(t, db, reel.GUID)
+	want := 127.94 * 0.7
+	if got, ok := srv.reelBreakStrength(ctx, reel, fields); !ok || math.Abs(got-want) > 1e-4 {
+		t.Fatalf("炸轮阈值=%f，期望只按轴承耐久计算为 %f", got, want)
+	}
+}
 
 func TestReelLockedDragUsesOfficialStrength(t *testing.T) {
 	srv, db := newRigTestServer(t)

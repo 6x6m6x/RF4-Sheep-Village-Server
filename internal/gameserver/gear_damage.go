@@ -891,7 +891,7 @@ func (s *Server) resolveGearBreak(ctx context.Context, uid int64, rodGUID, repor
 		cs = append(cs, candidate{part: "connector", guid: ids.ConnectorGUID, category: catLeaderLock,
 			kg: spec.ConnectorStrengthKg, priority: 0})
 	}
-	if spec.RodPowerKg > 0 {
+	if rod.Durability > 0 && (spec.RodPowerKg > 0 || ids.RodHandleDurability == 0) {
 		cs = append(cs, candidate{part: "rod", guid: rodGUID, category: gearCatRod, kg: spec.RodPowerKg, priority: 3})
 	}
 	// 钩与线组同级：同强度时先断子线，再断钩。
@@ -906,9 +906,13 @@ func (s *Server) resolveGearBreak(ctx context.Context, uid int64, rodGUID, repor
 	// 却保留整组钓具。线上 29（UI 30）锁轮后锁轮承力才作为候选参与比较；
 	// 泄力打滑是另一条独立事件，不再从 17/9 推断。
 	setting, _ := s.rodReelDragSetting(ctx, rodGUID)
-	if spec.ReelPresent && ids.ReelGUID != "" && setting >= maxReelDragStop && spec.ReelDragKg > 0 {
-		cs = append(cs, candidate{part: "reel", guid: ids.ReelGUID, category: gearCatReel,
-			kg: spec.ReelDragKg, priority: 2})
+	if spec.ReelPresent && ids.ReelGUID != "" && setting >= maxReelDragStop {
+		if row, err := s.DB.GetItemByGUID(ctx, ids.ReelGUID); err == nil && row != nil && row.Durability > 0 {
+			fields, _ := FieldsFromJSON(row.FieldsJSON)
+			if kg, ok := s.reelBreakStrength(ctx, row, fields); ok {
+				cs = append(cs, candidate{part: "reel", guid: ids.ReelGUID, category: gearCatReel, kg: kg, priority: 2})
+			}
+		}
 	}
 
 	if len(cs) > 0 {

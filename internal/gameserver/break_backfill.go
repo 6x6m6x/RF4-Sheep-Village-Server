@@ -126,6 +126,14 @@ func (s *Server) backfillPartDurability(ctx context.Context, guid string) float6
 	if err != nil || row == nil {
 		return 1
 	}
+	switch row.WireClass {
+	case "cnolibojkao":
+		fields, _ := FieldsFromJSON(row.FieldsJSON)
+		return rodHandleDurabilityFromFields(fields)
+	case "dgjinoebdop":
+		_, _, durability := s.reelPartStateFromRow(ctx, row, reelPartCatBearing)
+		return durability
+	}
 	return clampUnit(row.Durability)
 }
 

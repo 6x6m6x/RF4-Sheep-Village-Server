@@ -100,7 +100,11 @@ func (s *Server) materializeSubObjects(ctx context.Context, attrs map[string]any
 			setNum(csStateEnum, defFlags|subMountFlag)
 		}
 		setFloat(csWorkmanship, workmanship)
-		setFloat(csDurability, durability)
+		if subDef.Category == reelPartCatBearing || subDef.Category == reelPartCatRodHandle {
+			setFloat(csDurability, 1)
+		} else {
+			setFloat(csDurability, durability)
+		}
 		if strength, ok := strengthBitsFor(subDef, durability); ok && strength > 0 {
 			setFloat(csStrength, strength)
 		}

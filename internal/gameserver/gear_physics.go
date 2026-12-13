@@ -78,7 +78,7 @@ type rigGearIDs struct {
 	LeadcoreGUID        string
 	Connector           string
 	ConnectorGUID       string
-	RodDurability       float64
+	RodHandleDurability float64
 	ReelDurability      float64
 	LineDurability      float64
 	LeaderDurability    float64
@@ -196,7 +196,22 @@ func nestedF32(m map[string]any, key string) float64 {
 	return f
 }
 
-func rodPowerKg(def *store.ItemDef) float64     { return itemDefF32(def, gearAttrMaxLoad) }
+func rodPowerKg(def *store.ItemDef) float64 { return itemDefF32(def, gearAttrMaxLoad) }
+
+// rodHandleDurabilityFromFields 返回竿树 f1 手柄的耐久。手柄缺失时按满耐久处理，
+// 避免把竿坯、导环或历史物品的整体磨损度混入断竿强度。
+func rodHandleDurabilityFromFields(fields []proto.Field) float64 {
+	idx := fieldIdxByCS("cnolibojkao", "ofpkgghjmmf")
+	if idx < 0 || idx >= len(fields) {
+		return 1
+	}
+	child := fields[idx].Val
+	if child == nil || child.Kind != proto.KindObj {
+		return 1
+	}
+	return reelChildDurability(child)
+}
+
 func rodLengthM(def *store.ItemDef) float64     { return itemDefF32(def, gearAttrLength) }
 func rodAction(def *store.ItemDef) int64        { return itemDefInt(def, gearAttrRodAction) }
 func rodStiffness(def *store.ItemDef) int64     { return itemDefInt(def, gearAttrRodStiffness) }
@@ -225,6 +240,27 @@ func (s *Server) logMissingRodPhysics(rodItemID string, def *store.ItemDef) {
 	s.log.Warn("竿缺少物理字段，最弱环/抛投将静默跳过", "rod", rodItemID,
 		"max_load_kg", power, "length_m", length)
 }
+
+// reelBreakStrength 只用轴承磨损折算炸轮强度。缺少规格时取出厂额定泄力，
+// 避免已磨损的摩擦片、齿轮或电机性能改变炸轮门槛。
+func (s *Server) reelBreakStrength(ctx context.Context, row *store.Item, fields []proto.Field) (float64, bool) {
+	base, ok := reelRootSpec(row.ItemID)
+	if !ok {
+		def, err := s.itemDefForRow(ctx, row)
+		if err != nil || def == nil {
+			return 0, false
+		}
+		// 占位轮型与出厂装配使用同一份补齐后的静态模板。
+		drag, _ := s.reelMaterializationAttrs(ctx, def)[gearAttrDrag].(map[string]any)
+		base = nestedF32(drag, gearAttrDragMax) * row.Workmanship
+		if base <= 0 {
+			return 0, false
+		}
+	}
+	bearing, _, _, _ := s.selectedReelPart(ctx, fields, reelPartCatBearing)
+	return base * reelChildDurability(bearing), true
+}
+
 func lineStrengthKg(def *store.ItemDef) float64 { return itemDefF32(def, gearAttrMaxLoad) }
 func lineDiameterMM(def *store.ItemDef) float64 { return itemDefF32(def, gearAttrDiameter) }
 func lineLengthM(def *store.ItemDef) int64      { return itemDefInt(def, gearAttrLineLen) }
@@ -616,7 +652,7 @@ func (s *Server) loadGearSpec(ctx context.Context, ids rigGearIDs) gearPhysicsSp
 		}
 		return v * durability
 	}
-	spec.RodPowerKg = applyDurability(rodPowerKg(load(ids.Rod)), ids.RodDurability)
+	spec.RodPowerKg = applyDurability(rodPowerKg(load(ids.Rod)), ids.RodHandleDurability)
 	s.logMissingRodPhysics(ids.Rod, load(ids.Rod))
 	spec.ReelPresent = strings.TrimSpace(ids.Reel) != ""
 	spec.ReelDragKg = s.reelLockedDragForSpec(ctx, ids, load(ids.Reel))
@@ -779,7 +815,7 @@ func (s *Server) rigGearIDs(ctx context.Context, uid int64, rodGUID string) rigG
 		return out
 	}
 	out.Rod = s.itemSystemID(ctx, row)
-	out.RodDurability = row.Durability
+	out.RodHandleDurability = 1
 
 	compGUIDs := map[int64]string{}
 	if comps, err := s.DB.ListRigComponents(ctx, row.GUID); err == nil {
@@ -790,6 +826,7 @@ func (s *Server) rigGearIDs(ctx context.Context, uid int64, rodGUID string) rigG
 		}
 	}
 	if fields, err := FieldsFromJSON(row.FieldsJSON); err == nil {
+		out.RodHandleDurability = rodHandleDurabilityFromFields(fields)
 		if idx := fieldIdxByCS(row.WireClass, csLine); idx >= 0 && idx < len(fields) {
 			if g := fields[idx].GuidHex(); g != "" {
 				compGUIDs[gearCatLine] = g

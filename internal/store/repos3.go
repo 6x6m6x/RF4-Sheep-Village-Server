@@ -100,6 +100,38 @@ func (d *DB) MailGet(ctx context.Context, uid, id int64) (*MailRow, error) {
 
 // MailInsert 发信（admin 发测试包 / 玩家 19/1）。
 func (d *DB) MailInsert(ctx context.Context, uid, sender int64, kind int64, text string, items []MailItem) (int64, error) {
+	return insertMail(ctx, d.SQL, uid, sender, kind, text, items)
+}
+
+// InsertAdminMail 保证正文和各个附件独立展示，整批成功后才允许通知。
+func (d *DB) InsertAdminMail(ctx context.Context, uid int64, text string, items []MailItem) ([]int64, error) {
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	ids := make([]int64, 0, len(items)+1)
+	if strings.TrimSpace(text) != "" {
+		id, err := insertMail(ctx, tx, uid, 0, 0, text, nil)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	for i := range items {
+		id, err := insertMail(ctx, tx, uid, 0, 1, "", items[i:i+1])
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func insertMail(ctx context.Context, db SQLExecer, uid, sender, kind int64, text string, items []MailItem) (int64, error) {
 	itemsJSON := ""
 	snapshotVersion := int64(0)
 	if len(items) > 0 {
@@ -121,7 +153,7 @@ func (d *DB) MailInsert(ctx context.Context, uid, sender int64, kind int64, text
 			snapshotVersion = 1
 		}
 	}
-	res, err := d.SQL.ExecContext(ctx, `
+	res, err := db.ExecContext(ctx, `
 		INSERT INTO mail(uid, sender, kind, text, items_json, attachment_snapshot_version, created_ts, read)
 		VALUES(?,?,?,?,?,?,?,0)`,
 		uid, sender, kind, text, nullIfEmpty(itemsJSON), snapshotVersion, float64(time.Now().Unix()))
