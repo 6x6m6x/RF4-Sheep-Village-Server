@@ -437,6 +437,7 @@ func (s *Server) ItemToTree(ctx context.Context, it *store.Item) (*proto.Value, 
 	// 损坏态投影：耐久耗尽的装备点亮客户端红框/折断渲染（只动 wire，不落库）。
 	// 必须放在 rebuildRod 之后——竿的 hgaijieklek 会按定义基值重建，之前写入会被抹掉。
 	applyBrokenItemState(class, obj, it.Durability)
+	s.projectLegacyReelBreak(ctx, it, obj.Fields)
 	if isLureRow(it) {
 		if err := s.projectLureHookSlots(ctx, it, obj); err != nil {
 			return nil, err
@@ -638,9 +639,9 @@ func (s *Server) canonicalizeItemPhysicalFields(ctx context.Context, it *store.I
 			}{{csWorkmanship, it.Workmanship}, {csDurability, it.Durability}} {
 				si := fieldIdxByCS(sub.Class, pair.cs)
 				// 刹车片耐久是零件自己的磨损数据（工坊修复/换件依赖它），
-				// 只在缺失（nil/0）时用母轮耐久初始化，已有值必须保留。
+				// 只在缺失时用母轮耐久初始化，0 表示已经磨穿。
 				if pair.cs == csDurability && si >= 0 && si < len(sub.Fields) {
-					if f := sub.Fields[si]; f.Num != nil && proto.F32FromBits(uint32(*f.Num)) > 0 {
+					if sub.Fields[si].Num != nil {
 						continue
 					}
 				}
@@ -699,6 +700,8 @@ func (s *Server) canonicalizeNestedItemPhysicalFields(ctx context.Context, class
 		if setWireFloat(obj.Fields, obj.Class, fieldIdxByCS(obj.Class, csWorkmanship), workmanship) {
 			changed = true
 		}
+		// 我方 PR746 定稿：手把节/轴承的 U32 零值表示已磨尽，只有字段缺失
+		// 才按满耐久初始化（见下方 def.Category 分支），不采纳上游通用兜底。
 		ni := fieldIdxByCS(obj.Class, csNumericID)
 		if ni < 0 || ni >= len(obj.Fields) || obj.Fields[ni].Num == nil {
 			continue

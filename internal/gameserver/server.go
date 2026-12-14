@@ -48,6 +48,7 @@ type Server struct {
 	table    *proto.OpsTable
 	dispatch *Dispatch
 	DB       *store.DB // 可空：模板兜底降级（生产由 cmd 装配）
+	workshop workshopPriceCache
 
 	locationMu sync.Mutex // Serializes membership transitions; never held during socket or DB teardown.
 	mu         sync.Mutex

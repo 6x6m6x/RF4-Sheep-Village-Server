@@ -27,6 +27,14 @@ func TestWorkshopHidesReelBodyAsDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// PR747：本体行只在内件全满、仅本体掉耐久时出现——清空内件槽后再设本体耐久 0。
+	fields := mustFields(t, reel.FieldsJSON)
+	if idx := fieldIdxByCS(reel.WireClass, "oiaplokhcii"); idx >= 0 && idx < len(fields) {
+		fields[idx].Val = nil
+	}
+	if err := srv.DB.UpdateItemFields(ctx, reel.GUID, snapshotJSON(t, fields), reel.Qty, 0, reel.Workmanship, reel.RigGUID); err != nil {
+		t.Fatal(err)
+	}
 	if err := srv.DB.SetItemDurability(ctx, reel.GUID, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -42,12 +50,17 @@ func TestWorkshopHidesReelBodyAsDevice(t *testing.T) {
 		t.Fatal("repairPartsOf 应仍能产生本体行（供 21/4 下单），不能从数据源删除")
 	}
 
-	// 3. 真实零件替代品仍非空（没关掉"选择替代品"功能）。
+	// 3. 真实零件替代品仍非空（没关掉"选择替代品"功能）——用内件完整的轮子验证。
+	intact, err := srv.CreateItem(ctx, 1000001, "elcon_5999", "backpack", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intactParts := srv.repairPartsOf(ctx, intact)
 	found := false
-	for _, p := range parts {
+	for _, p := range intactParts {
 		if p.Cat == 8 {
 			found = true
-			if len(srv.partAlternatives(ctx, reel.ItemID, p)) == 0 {
+			if len(srv.partAlternatives(ctx, intact.ItemID, p, testWorkshopRates(t, srv, intact.ItemID))) == 0 {
 				t.Fatal("线杯零件应仍有替代品")
 			}
 		}

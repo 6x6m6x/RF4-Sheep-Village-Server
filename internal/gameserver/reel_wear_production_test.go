@@ -145,7 +145,7 @@ func TestEmptyRodRealCastSettlesNothing(t *testing.T) {
 // TestWorkshopPartSwapWritesPerformanceAfterBodyRecalc 工坊换件必须先按新零件把
 // 本体耐久抬回来，再写渔轮物理参数表；先写表就会留下旧本体的承力，要等下次使用才追上。
 func TestWorkshopPartSwapWritesPerformanceAfterBodyRecalc(t *testing.T) {
-	srv, db := newRigTestServer(t)
+	srv, db := newStaticRigTestServer(t)
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := t.Context()
 	if err := srv.EnsurePlayer(ctx, reviewWearUID); err != nil {

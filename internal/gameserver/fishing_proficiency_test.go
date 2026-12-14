@@ -17,6 +17,7 @@ func TestFishingSkillCatForRig(t *testing.T) {
 		{7, 2},   // Texas 属于路亚族
 		{12, 3},  // 沉底
 		{34, 3},  // 固定 Zig
+		{35, 2},  // 带毛汲钩：汲钩族，与 SimpleJig 同一口径
 		{50, 11}, // 海钓
 		{59, 11},
 		{99, 1}, // 未知识别为浮钓

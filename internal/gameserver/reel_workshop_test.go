@@ -33,7 +33,7 @@ func reelPartByCategory(t *testing.T, srv *Server, rowGUID string, category int6
 
 func TestWorkshopExposesAllCompatibleReelParts(t *testing.T) {
 	t.Parallel()
-	srv, _ := newRigTestServer(t)
+	srv, _ := newStaticRigTestServer(t)
 	if n, _, err := srv.LoadCompatTable(); err != nil || n < 1000 {
 		t.Fatalf("兼容表未完整加载: alternatives=%d err=%v", n, err)
 	}
@@ -45,7 +45,7 @@ func TestWorkshopExposesAllCompatibleReelParts(t *testing.T) {
 	parts := srv.repairPartsOf(ctx, reel)
 	counts := map[uint32]int{}
 	for _, part := range parts {
-		counts[part.Cat] = len(srv.partAlternatives(ctx, reel.ItemID, part))
+		counts[part.Cat] = len(srv.partAlternatives(ctx, reel.ItemID, part, testWorkshopRates(t, srv, reel.ItemID)))
 	}
 	// Spark 2 2000S 的精确表含 6 个线杯、6 个齿轮、2 个摩擦片，
 	// 再加当前零件自身；不得被旧的 3/4 个上限截断。
@@ -68,7 +68,7 @@ func TestWorkshopExposesAllCompatibleReelParts(t *testing.T) {
 
 func TestWorkshopOrderRefreshesDragVersionAndPerformance(t *testing.T) {
 	t.Parallel()
-	srv, db := newRigTestServer(t)
+	srv, db := newStaticRigTestServer(t)
 	ctx := context.Background()
 	const uid = int64(1000001)
 	if err := srv.EnsurePlayer(ctx, uid); err != nil {
@@ -150,7 +150,7 @@ func TestWorkshopOrderRefreshesDragVersionAndPerformance(t *testing.T) {
 
 func TestReelWorkshopStatsSurviveRelogTreeBuild(t *testing.T) {
 	t.Parallel()
-	srv, db := newRigTestServer(t)
+	srv, db := newStaticRigTestServer(t)
 	ctx := context.Background()
 	const uid = int64(1000001)
 	if err := srv.EnsurePlayer(ctx, uid); err != nil {

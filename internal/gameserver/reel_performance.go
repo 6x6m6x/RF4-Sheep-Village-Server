@@ -387,6 +387,11 @@ func (s *Server) degradeFrictionWasherFields(ctx context.Context, reel *store.It
 	}
 	// 摩擦片耐久字段是制动力剩余比例的镜像：工坊与背包靠它显示损耗%。
 	setReelChildDurability(child, reelWasherLife(cur, maxDrag))
+	if wear > 0 {
+		// 子件版本戳必须跟着磨损走，否则客户端组件页按版本跳过旧配置、
+		// 损耗停在登录快照（同 wearPartsInFields 的处理）。
+		bumpCreatedTicks(child.Fields, child.Class)
+	}
 	return cur <= 0, true
 }
 

@@ -13,10 +13,11 @@
 | f0 | 物品 GUID |
 | f1 | 完好度 f32（位形，观测 0.9991~1.0） |
 | f2 | 固定 **4** |
-| f3 | `oinpmjophkh[]`：**typed_u32arr**（0x07 + 类型名），无磨损时为空 |
+| f3 | `oinpmjophkh[]`：**普通 U32 数组**（0x05），无磨损时为空 |
 
-> 注意：官方确实用 typed_u32arr。我们之前发 "17" 这个类型名导致
-> `kkeibjcmjnl -> oinpmjophkh[]` 强转失败；应发空的 typed 数组或与官方一致的类型名。
+> 客户端 4.0.25034 将该字段强转为 `oinpmjophkh[]`；发送 typed_u32arr（0x07）
+> 会解码成 `kkeibjcmjnl` 并触发 `InvalidCastException`。以
+> `docs/debugging-workflow.md` 的已确认协议事实为准。
 
 ## 21/2 工坊诊断/报价（响应）
 
@@ -28,7 +29,7 @@ f1 = args(143) 零件数组，元素 hlopebmchhp(504)：
      f0 = 零件 GUID
      f1 = 完好度 f32（位形）
      f2 = 固定 4
-     f3 = 价格对象 oifghenlghh(17497) {silver, gold}   ← 该零件的修理报价
+     f3 = 价格对象 oifghenlghh(17497) {silver, gold}   ← 诊断行金额，见下
      f4 = BYTE 0
      f5 = args(146) 可更换件列表，元素 hpopgbjohpk(507)：
           f0 = STR  替代件 systemID（如 "bearings_5719"）
@@ -39,6 +40,12 @@ f1 = args(143) 零件数组，元素 hlopebmchhp(504)：
 
 客户端"选择替代品（有 N 种可选的变体）"的 N 就是 f5 的条目数；
 "更改"按钮的可用性取决于该零件是否有匹配自身 systemID 的工单。
+
+2026-12-13 本地截图补充：Pulsar 2000 的 PLS2 全损，原实现将 27.84 银币
+同时写入诊断行 f3 和原件工单 f2。PLS4 卡片显示 27.84 银币、0.25 金币，
+选择后合计为 1 银币、0.25 金币。此前将 f3 解释为维修报价不能解释此现象。
+模拟器暂按无旧件抵扣处理，诊断行 f3 和工单 f1 都发零金额对象，
+各型号应付价只放在工单 f2。客户端是否从卡片价扣除 f3 后再应用最低费用仍待复核。
 
 ## 21/3 预览与 21/4 支付确认（请求）
 

@@ -1078,6 +1078,11 @@ func (s *Server) damageReelLockOverload(ctx context.Context, uid int64, rodGUID,
 		return nil, errDurabilityField
 	}
 	reel.Durability = 0
+	// 锁轮过载损坏传动装置。和轮体同事务落库，避免工坊仍显示装置全新。
+	if gear := reelMechanism(reelFields); gear != nil {
+		setReelChildDurability(gear, 0)
+		bumpCreatedTicks(gear.Fields, gear.Class)
+	}
 	if err := updateItemFieldsTx(ctx, s.DB, tx, reel, reelFields); err != nil {
 		return nil, err
 	}

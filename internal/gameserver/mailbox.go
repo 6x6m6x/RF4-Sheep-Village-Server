@@ -163,12 +163,24 @@ func (s *Server) notifyMail(ctx context.Context, uid, id int64) {
 	s.log.Info("邮件在线通知", "uid", uid, "mail_id", id, "sessions", sent)
 }
 
+// isAssistantReply 报告这封邮件是否为虚拟助手（查鱼/钓具）的未读纯文本回复。
+//
+// 助手回复没有附件、也没有推送，客户端只在个人消息里打开查看；读取详情就是
+// 玩家已读的唯一信号，因此 19/7 命中即置读。带附件或附件快照的助手邮件
+// （例如手工塞进去的礼包）保持未读，仍由 19/3 领取事务在入包后置读，
+// 避免读一眼详情就把还没领的附件藏掉。
+func isAssistantReply(m *store.MailRow) bool {
+	return isVirtualContact(m.Sender) && m.Read == 0 && m.Kind == 0 &&
+		m.ItemsJSON == "" && m.AttachmentSnapshotVersion == 0
+}
+
 // hMailGet 19/7：args("524")[11062...]。
 func hMailGet(ctx *Ctx) ([]byte, bool) {
 	if !ctx.Sess.Srv.requireDB(ctx) {
 		return nil, false
 	}
 	out := proto.Args524()
+	var replyIDs []int64
 	for _, g := range deepGUIDs(ctx.Tree) {
 		id := mailGUIDToID(g)
 		if id == 0 {
@@ -176,11 +188,28 @@ func hMailGet(ctx *Ctx) ([]byte, bool) {
 		}
 		if m, err := ctx.Sess.Srv.DB.MailGet(ctx.Sess.pushCtx(), ctx.Sess.Userid, id); err == nil && m != nil {
 			out.Items = append(out.Items, ctx.Sess.Srv.buildMail11062(ctx.Sess.pushCtx(), m))
+			if isAssistantReply(m) {
+				replyIDs = append(replyIDs, m.ID)
+			}
 		}
 	}
 	body, err := proto.EncodeValue(out, ctx.Sess.Table())
 	if err != nil {
 		return nil, false
+	}
+	// 仅在详情编码成功后置读本次返回的助手回复。附件仍由领取事务处理。
+	if len(replyIDs) > 0 {
+		ids, err := json.Marshal(replyIDs)
+		if err != nil {
+			return nil, false
+		}
+		if _, err := ctx.Sess.Srv.DB.SQL.ExecContext(ctx.Sess.pushCtx(), `UPDATE mail SET read=1
+			WHERE uid=? AND sender IN (?,?) AND read=0 AND kind=0
+			AND COALESCE(items_json,'')='' AND COALESCE(attachment_snapshot_version,0)=0
+			AND id IN (SELECT value FROM json_each(?))`,
+			ctx.Sess.Userid, fishQueryContactUID, gearAssistantUID, string(ids)); err != nil {
+			ctx.Log.Warn("19/7 标记助手回复已读失败", "err", err)
+		}
 	}
 	return body, true
 }

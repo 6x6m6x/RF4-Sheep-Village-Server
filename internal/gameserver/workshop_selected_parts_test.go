@@ -26,12 +26,12 @@ func TestWorkshopRepairOnlySelectedReelPart(t *testing.T) {
 			if _, err := db.EnsureProfile(ctx, 1000001); err != nil {
 				t.Fatal(err)
 			}
-			if err := db.UpdateBalance(ctx, 1000001, 10000, 0, 0); err != nil {
+			if err := db.UpdateBalance(ctx, 1000001, 1_000_000, 0, 0); err != nil {
 				t.Fatal(err)
 			}
 			before := snapshotFields(t, reel.FieldsJSON)
 			_, def := snapshotPart(t, srv, before, cat)
-			cost := map[int64]int64{reelPartCatGear: 100, reelPartCatWasher: 400, reelPartCatBearing: 250}[cat]
+			cost := map[int64]int64{reelPartCatGear: 72954, reelPartCatWasher: 72954, reelPartCatBearing: 45596}[cat]
 			c := &Ctx{Sess: newProbeSess(srv), Main: 21, Sub: 3, Tree: snapshotWorkshopRequestPart(reel.GUID, uint32(cat), def.ItemID, 0), Log: logging.Discard()}
 			if _, ok := hWorkshopOrder(c); !ok {
 				t.Fatal("选中部件修理失败")
@@ -61,8 +61,8 @@ func TestWorkshopRepairOnlySelectedReelPart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p.Silver != 10000-cost {
-				t.Fatalf("扣费=%d，期望 %d", 10000-p.Silver, cost)
+			if p.Silver != 1_000_000-cost {
+				t.Fatalf("扣费=%d，期望 %d", 1_000_000-p.Silver, cost)
 			}
 			// 再提交已修好的部件，不能修复或收费覆盖剩余磨损。
 			if _, ok := hWorkshopOrder(c); !ok {
@@ -73,7 +73,7 @@ func TestWorkshopRepairOnlySelectedReelPart(t *testing.T) {
 				t.Fatal("重复修理改变装备")
 			}
 			p, err = db.GetProfile(ctx, 1000001)
-			if err != nil || p.Silver != 10000-cost {
+			if err != nil || p.Silver != 1_000_000-cost {
 				t.Fatal("重复修理额外扣费")
 			}
 			// 诊断仍应给未选部件各自的修理费。
@@ -88,7 +88,7 @@ func TestWorkshopRepairOnlySelectedReelPart(t *testing.T) {
 			for _, other := range []int64{reelPartCatGear, reelPartCatWasher, reelPartCatBearing} {
 				part, _ := snapshotPart(t, srv, after, other)
 				guid := part.Fields[fieldIdxByCS(part.Class, csGUID)].Hex
-				want := map[int64]uint64{reelPartCatGear: 100, reelPartCatWasher: 400, reelPartCatBearing: 250}[other]
+				want := map[int64]uint64{reelPartCatGear: 72954, reelPartCatWasher: 72954, reelPartCatBearing: 45596}[other]
 				if other == cat {
 					want = 0
 				}
@@ -96,7 +96,7 @@ func TestWorkshopRepairOnlySelectedReelPart(t *testing.T) {
 				for _, entry := range diag.Fields[1].Val.Items {
 					if entry.Fields[0].Hex == guid {
 						found = true
-						if got := entry.Fields[3].Val.Fields[0].U64(); got != want {
+						if got := entry.Fields[5].Val.Items[0].Fields[2].Val.Fields[0].U64(); got != want {
 							t.Fatalf("部件 %d 报价=%d want=%d", other, got, want)
 						}
 					}

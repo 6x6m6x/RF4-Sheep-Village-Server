@@ -245,7 +245,7 @@ func TestWorkshopReelRepairFullPartLeavesOtherWearUnchanged(t *testing.T) {
 	if _, err := db.EnsureProfile(ctx, uid); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateBalance(ctx, uid, 10000, 0, 0); err != nil {
+	if err := db.UpdateBalance(ctx, uid, 1_000_000, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -261,7 +261,7 @@ func TestWorkshopReelRepairFullPartLeavesOtherWearUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if profile.Silver != 10000 {
+	if profile.Silver != 1_000_000 {
 		t.Fatalf("满耐久齿轮不应扣费，余额为 %d", profile.Silver)
 	}
 	fresh := mustItem(t, db, reel.GUID)
@@ -332,7 +332,7 @@ func TestWorkshopReelRepairChargesSelectedWear(t *testing.T) {
 	if _, err := db.EnsureProfile(ctx, uid); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateBalance(ctx, uid, 10000, 0, 0); err != nil {
+	if err := db.UpdateBalance(ctx, uid, 1_000_000, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -348,9 +348,9 @@ func TestWorkshopReelRepairChargesSelectedWear(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 仅修齿轮：20% 磨损 * 500 = 100。
-	wantCost := int64(100)
-	if got := int64(10000) - profile.Silver; got != wantCost {
+	// 仅修齿轮：20% 磨损 × (911925 × 40%) = 72954 分。
+	wantCost := int64(72954)
+	if got := int64(1_000_000) - profile.Silver; got != wantCost {
 		t.Fatalf("所选部件修理费=%d，期望 %d", got, wantCost)
 	}
 }
@@ -363,7 +363,7 @@ func TestWorkshopWornReelDirectReplaceSequence(t *testing.T) {
 	if _, err := db.EnsureProfile(ctx, uid); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateBalance(ctx, uid, 10000, 0, 0); err != nil {
+	if err := db.UpdateBalance(ctx, uid, 1_000_000, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	// 直接更换仍提交已装型号：21/3 可重复，21/4 随后携带确认价格。
@@ -372,7 +372,7 @@ func TestWorkshopWornReelDirectReplaceSequence(t *testing.T) {
 	for i, sub := range []int{3, 3, 4} {
 		quote := uint64(0)
 		if sub == 4 {
-			quote = 100
+			quote = 72954
 		}
 		c := &Ctx{Sess: newProbeSess(srv), Main: 21, Sub: sub,
 			Tree: snapshotWorkshopRequestPart(reel.GUID, uint32(reelPartCatGear), gearID, quote),
@@ -416,10 +416,10 @@ func TestWorkshopWornReelDirectReplaceSequence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// 预览无副作用，仅最终确认扣除齿轮修理费 100。
-		wantSilver, wantTxns := int64(10000), 0
+		// 预览无副作用，仅最终确认扣除齿轮修理费 72954。
+		wantSilver, wantTxns := int64(1_000_000), 0
 		if sub == 4 {
-			wantSilver, wantTxns = 9900, 1
+			wantSilver, wantTxns = 1_000_000-72954, 1
 		}
 		if p.Silver != wantSilver || p.Gold != 0 {
 			t.Fatalf("步骤 %d 余额不正确: silver=%d gold=%d", i, p.Silver, p.Gold)
@@ -443,7 +443,7 @@ func TestWorkshopDiagReelRepairQuoteMatchesSelectedPart(t *testing.T) {
 	if _, err := db.EnsureProfile(ctx, uid); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateBalance(ctx, uid, 10000, 0, 0); err != nil {
+	if err := db.UpdateBalance(ctx, uid, 1_000_000, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -468,7 +468,7 @@ func TestWorkshopDiagReelRepairQuoteMatchesSelectedPart(t *testing.T) {
 	var price *proto.Value
 	for _, entry := range comps.Items {
 		if entry.Fields[0].Hex == gearGUID {
-			price = entry.Fields[3].Val
+			price = entry.Fields[5].Val.Items[0].Fields[2].Val
 		}
 	}
 	if price == nil {
@@ -477,7 +477,7 @@ func TestWorkshopDiagReelRepairQuoteMatchesSelectedPart(t *testing.T) {
 	quoteField := price.Field(0)
 	quote := int64(quoteField.U64())
 	// 只选择磨损 20% 的齿轮。
-	want := int64(100)
+	want := int64(72954)
 	if quote != want {
 		t.Fatalf("21/2 所选部件修理报价=%d，期望 %d", quote, want)
 	}
@@ -494,7 +494,7 @@ func TestWorkshopDiagReelRepairQuoteMatchesSelectedPart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := int64(10000) - profile.Silver; got != want {
+	if got := int64(1_000_000) - profile.Silver; got != want {
 		t.Fatalf("所选部件修理扣费=%d，期望 %d", got, want)
 	}
 }
@@ -508,11 +508,11 @@ func TestWorkshopReelRepairAcceptsAggregatedClientQuote(t *testing.T) {
 	if _, err := db.EnsureProfile(ctx, uid); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateBalance(ctx, uid, 10000, 0, 0); err != nil {
+	if err := db.UpdateBalance(ctx, uid, 1_000_000, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 
-	quote := int64(350) // 齿轮 100 + 轴承 250。
+	quote := int64(118550) // 齿轮 72954 + 轴承 45596。
 	_, bearingDef := snapshotPart(t, srv, snapshotFields(t, reel.FieldsJSON), reelPartCatBearing)
 	orders := proto.Args(proto.S("503"),
 		wiregen.MustMakeObj("gcllbdkgkna", map[int]*proto.Value{
@@ -538,7 +538,7 @@ func TestWorkshopReelRepairAcceptsAggregatedClientQuote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := int64(10000) - profile.Silver; got != quote {
+	if got := int64(1_000_000) - profile.Silver; got != quote {
 		t.Fatalf("所选部件修理应只扣一次 %d，实扣 %d", quote, got)
 	}
 	fresh := mustItem(t, db, reel.GUID)
@@ -565,7 +565,7 @@ func TestWorkshopReelRepairSettlesClientQuote(t *testing.T) {
 	if _, err := db.EnsureProfile(ctx, uid); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateBalance(ctx, uid, 10000, 0, 0); err != nil {
+	if err := db.UpdateBalance(ctx, uid, 1_000_000, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -581,12 +581,233 @@ func TestWorkshopReelRepairSettlesClientQuote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if profile.Silver != 10000-1 {
-		t.Fatalf("应按客户端确认价 1 结算，余额应为 9999，实得 %d", profile.Silver)
+	if profile.Silver != 1_000_000-1 {
+		t.Fatalf("应按客户端确认价 1 结算，余额应为 %d，实得 %d", 1_000_000-1, profile.Silver)
 	}
 	fields := snapshotFields(t, mustItem(t, db, reel.GUID).FieldsJSON)
 	gear, _ := snapshotPart(t, srv, fields, reelPartCatGear)
 	if reelChildDurability(gear) != 1 {
 		t.Fatal("齿轮应修好")
+	}
+}
+
+func TestWorkshopListUsesOfficialFixedGrade(t *testing.T) {
+	srv, db := newStaticRigTestServer(t)
+	defer db.Close()
+	ctx := t.Context()
+	const uid = int64(1000001)
+	reel, err := srv.CreateItem(ctx, uid, "spin_5820", "backpack", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, ok := hWorkshopList(&Ctx{Sess: newProbeSess(srv), Log: logging.Discard()})
+	if !ok || len(body) == 0 {
+		t.Fatal("21/1 工坊列表未处理")
+	}
+	list, _, err := proto.DecodeValue(body, 0, srv.Table())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range list.Items {
+		if item == nil || item.Kind != proto.KindObj || item.Fields[0].GuidHex() != reel.GUID {
+			continue
+		}
+		if got := item.Fields[2].U32(); got != 4 {
+			t.Fatalf("21/1 f2=%d，官服固定值应为 4", got)
+		}
+		if slots := item.Fields[3].Val; slots == nil || len(slots.Items) != 0 {
+			t.Fatal("全新轮应返回空品类数组")
+		}
+		return
+	}
+	t.Fatal("21/1 工坊列表缺少渔轮")
+}
+
+func TestWorkshopLegacyPulsarMechanism(t *testing.T) {
+	srv, db := newStaticRigTestServer(t)
+	ctx := t.Context()
+	reel, err := srv.CreateItem(ctx, 1000001, "spin_5400", "backpack", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 旧版过载只把轮体清零，装置和轴承仍是搏鱼留下的微量磨损。
+	fields := snapshotFields(t, reel.FieldsJSON)
+	gear, def := snapshotPart(t, srv, fields, reelPartCatGear)
+	bearing, _ := snapshotPart(t, srv, fields, reelPartCatBearing)
+	setReelChildDurability(gear, .9999179840087891)
+	setReelChildDurability(bearing, .999969482421875)
+	raw := snapshotJSON(t, fields)
+	if err := db.UpdateItemFields(ctx, reel.GUID, raw, reel.Qty, 0, reel.Workmanship, reel.RigGUID); err != nil {
+		t.Fatal(err)
+	}
+	row := mustItem(t, db, reel.GUID)
+	tree, err := srv.ItemToTree(ctx, row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := rigRequestTree(t, tree).Items[0]
+	sentGear, _ := snapshotPart(t, srv, sent.Fields, reelPartCatGear)
+	sentBearing, _ := snapshotPart(t, srv, sent.Fields, reelPartCatBearing)
+	if life := reelChildDurability(sentGear); life != 0 {
+		t.Errorf("背包装置剩余耐久 %v，应为 0", life)
+	}
+	if reelChildDurability(sentBearing) != reelChildDurability(bearing) {
+		t.Error("过载不应改变轴承损耗")
+	}
+	c := &Ctx{Sess: newProbeSess(srv), Tree: proto.Args524(proto.Guid(row.GUID)), Log: logging.Discard()}
+	body, ok := hWorkshopDiag(c)
+	if !ok {
+		t.Fatal("21/2 failed")
+	}
+	diag, _, err := proto.DecodeValue(body, 0, srv.Table())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range diag.Fields[1].Val.Items {
+		if p.Fields[0].Hex != sentGear.Fields[fieldIdxByCS(sentGear.Class, csGUID)].Hex {
+			continue
+		}
+		job := p.Fields[5].Val.Items[0]
+		if p.Fields[1].U32() != 0 || job.Fields[2].Val.Fields[0].U64() == 0 || *job.Fields[0].Str != def.ItemID {
+			t.Fatal("工坊未按已装传动装置提供全损报价")
+		}
+		if mustItem(t, db, reel.GUID).FieldsJSON != raw {
+			t.Fatal("查看背包或工坊不应改写存档")
+		}
+		return
+	}
+	t.Fatal("工坊未返回背包中的传动装置")
+}
+
+func TestWorkshopBrokenMechanism(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%v", legacy), func(t *testing.T) {
+			srv, db := newStaticRigTestServer(t)
+			ctx := t.Context()
+			const uid = int64(1000001)
+			reel, gearID := seedWornWorkshopReel(t, srv, db, 1, 1, 1, 1)
+			if legacy {
+				if err := db.SetItemDurability(ctx, reel.GUID, 0); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				rod, err := srv.CreateItem(ctx, uid, "spin_10003_S60UL", "backpack", 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := srv.damageReelLockOverload(ctx, uid, rod.GUID, reel.GUID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row := mustItem(t, db, reel.GUID)
+			gear, _ := snapshotPart(t, srv, snapshotFields(t, row.FieldsJSON), reelPartCatGear)
+			if !legacy && reelChildDurability(gear) != 0 {
+				t.Fatal("过载后装置未持久化损坏")
+			}
+			guid := gear.Fields[fieldIdxByCS(gear.Class, csGUID)].Hex
+			c := &Ctx{Sess: newProbeSess(srv), Tree: proto.Args524(proto.Guid(reel.GUID)), Log: logging.Discard()}
+			body, ok := hWorkshopList(c)
+			if !ok {
+				t.Fatal("21/1 failed")
+			}
+			list, _, err := proto.DecodeValue(body, 0, srv.Table())
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, item := range list.Items {
+				if item.Fields[0].Hex != reel.GUID {
+					continue
+				}
+				slots := item.Fields[3].Val
+				if slots == nil || len(slots.Items) != 1 || slots.Items[0].Num != uint64(reelPartCatGear) {
+					t.Fatal("21/1 应只标记传动装置")
+				}
+				found = true
+			}
+			if !found {
+				t.Fatal("21/1 缺少坏轮")
+			}
+			body, ok = hWorkshopDiag(c)
+			if !ok {
+				t.Fatal("21/2 failed")
+			}
+			diag, _, err := proto.DecodeValue(body, 0, srv.Table())
+			if err != nil {
+				t.Fatal(err)
+			}
+			found = false
+			for _, p := range diag.Fields[1].Val.Items {
+				job := p.Fields[5].Val.Items[0]
+				price := job.Fields[2].Val.Fields[0].U64()
+				if p.Fields[0].Hex != guid {
+					if price != 0 || p.Fields[0].Hex == reel.GUID {
+						t.Fatal("重复报价或错误轮体行")
+					}
+					continue
+				}
+				if p.Fields[1].U32() != 0 || price != 364770 || *job.Fields[0].Str != gearID || p.Fields[3].Val.Fields[0].U64() != 0 {
+					t.Fatalf("传动装置诊断错误，报价 %d", price)
+				}
+				found = true
+			}
+			if !found {
+				t.Fatal("未按装置 GUID 返回诊断")
+			}
+			if _, err := db.EnsureProfile(ctx, uid); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.UpdateBalance(ctx, uid, 1_000_000, 0, 0); err != nil {
+				t.Fatal(err)
+			}
+			req := snapshotWorkshopRequestPart(reel.GUID, uint32(reelPartCatGear), gearID, 364770)
+			ok, charged := runWorkshopOrderViaDispatch(t, srv, req)
+			if !ok || charged != 364770 || mustItem(t, db, reel.GUID).Durability < .99999 {
+				t.Fatalf("装置修复失败，扣费 %d", charged)
+			}
+		})
+	}
+}
+
+func TestWorkshopRepairPricingModes(t *testing.T) {
+	srv, _ := newStaticRigTestServer(t)
+	for _, tc := range []struct {
+		host, id          string
+		cat, light, heavy int64
+	}{
+		{"feeder_10125_FD360", "rcs_basic_fd", 5, 420, 420},
+		{"spin_5354", "zmn_bb_sp_plt", 7, 45596, 45596},
+		{"spin_5354", "zmn_spool_jsx20S", 8, 91193, 91193},
+		{"spin_5354", "rgm_zmn_jsx20s", 52, 91193, 273578},
+		{"spin_5354", "zmn_reel_oil", 10, 4770, 4770},
+	} {
+		for life, want := range map[float64]int64{1: 0, .75: tc.light, .25: tc.heavy} {
+			if got, _ := testWorkshopRates(t, srv, tc.host).line(tc.id, tc.cat, life, true); got != want {
+				t.Errorf("%s life=%v got=%d want=%d", tc.id, life, got, want)
+			}
+		}
+	}
+}
+
+func TestWorkshopBurnedWasherDoesNotBreakGear(t *testing.T) {
+	srv, db := newStaticRigTestServer(t)
+	reel, _ := seedWornWorkshopReel(t, srv, db, 1, 0, 1, 0)
+	tree, err := srv.ItemToTree(t.Context(), reel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gear, _ := snapshotPart(t, srv, tree.Fields, reelPartCatGear)
+	if reelChildDurability(gear) != 1 {
+		t.Fatal("摩擦片烧穿时背包不应显示装置损坏")
+	}
+	slots := workshopSlots(srv.repairPartsOf(t.Context(), reel))
+	if len(slots) != 1 || slots[0] != uint32(reelPartCatWasher) {
+		t.Fatalf("磨穿摩擦片错误归因 %v", slots)
+	}
+	c := &Ctx{Sess: newProbeSess(srv), Tree: snapshotWorkshopRequestPart(reel.GUID, uint32(reelPartCatGear), "tama_reel_oil", 0), Log: logging.Discard()}
+	for _, handler := range []Handler{hWorkshopPreview, hWorkshopOrder} {
+		if _, ok := handler(c); ok {
+			t.Fatal("不应将轮油装进传动装置槽")
+		}
 	}
 }

@@ -130,7 +130,7 @@ func TestFishQueryReadOnlyAndCatalog(t *testing.T) {
 	if _, err := s.resolveFishQuerySpecies(t.Context(), "%"); err == nil {
 		t.Fatal("punctuation matched a fish")
 	}
-	if reply := s.fishQueryReply(t.Context(), &Session{Srv: s, Userid: uid}, "常见拟鲤 "+mapKey); !strings.Contains(reply, "喜爱饵：") || !strings.HasSuffix(reply, "\n信息仅供参考") || strings.Contains(reply, "67:57") || strings.Contains(reply, "区域") || strings.Contains(reply, "rules-test") {
+	if reply := s.fishQueryReply(t.Context(), &Session{Srv: s, Userid: uid}, "常见拟鲤 "+mapKey); !strings.Contains(reply, "爱吃的饵：") || !strings.Contains(reply, "地图：") || strings.Contains(reply, "67:57") || strings.Contains(reply, "区域") || strings.Contains(reply, "【路亚】") {
 		t.Fatalf("reply=%s", reply)
 	}
 	req.Map = ""
@@ -275,20 +275,13 @@ func TestFishQueryReplyKeepsFamiliesBeforeGlobalLimit(t *testing.T) {
 		t.Fatalf("fixture did not force lure plans above the retained bottom plan: lureMin=%.3f bottomMax=%.3f", minLureRate, maxBottomRate)
 	}
 
+	// 用户定制口径：回复只显示爱吃的饵与地图，不再输出钓组/钓法行。
 	reply := s.fishQueryReply(t.Context(), &Session{Srv: s, Userid: uid}, "常见拟鲤 "+mapKey)
-	if !strings.HasPrefix(reply, "常见拟鲤\n喜爱饵：") || !strings.HasSuffix(reply, "\n信息仅供参考") {
-		t.Fatalf("unexpected reply header/tail: %s", reply)
+	if !strings.HasPrefix(reply, "【常见拟鲤】\n爱吃的饵：") || !strings.Contains(reply, "\n地图：") {
+		t.Fatalf("unexpected reply: %s", reply)
 	}
-	lastHeader := -1
-	for _, header := range []string{"【路亚】", "【手杆】", "【底钓】"} {
-		at := strings.Index(reply, header)
-		if at <= lastHeader {
-			t.Fatalf("missing or misordered %s in reply: %s", header, reply)
-		}
-		lastHeader = at
-	}
-	if strings.Contains(reply, "【其他】") || strings.Contains(reply, "仅列出当前条件下有可行方案的钓法。") {
-		t.Fatalf("reply invented a missing family: %s", reply)
+	if strings.Contains(reply, "【路亚】") || strings.Contains(reply, "信息仅供参考") {
+		t.Fatalf("reply should not show rig families: %s", reply)
 	}
 }
 
@@ -401,5 +394,72 @@ func TestSocialMembersAllPlayersAndAssistantPinned(t *testing.T) {
 	}
 	if !seenCaller || !seenOffline {
 		t.Fatalf("联系人缺少玩家(含离线): caller=%v offline=%v members=%+v", seenCaller, seenOffline, members)
+	}
+}
+
+func TestFishQueryReplyReadOnDetail(t *testing.T) {
+	const uid int64 = 1000001
+	env := newDLineTestEnv(t, uid)
+	insert := func(owner, sender int64) int64 {
+		t.Helper()
+		id, err := env.db.MailInsert(t.Context(), owner, sender, 0, "点位", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first, second := insert(uid, fishQueryContactUID), insert(uid, fishQueryContactUID)
+	gear := insert(uid, gearAssistantUID)
+	pending := insert(uid, fishQueryContactUID)
+	player := insert(uid, uid+1)
+	foreign := insert(uid+1, fishQueryContactUID)
+	attachment := insert(uid, fishQueryContactUID)
+	if _, err := env.db.SQL.Exec("UPDATE mail SET items_json='[]' WHERE id=?", attachment); err != nil {
+		t.Fatal(err)
+	}
+	// kind 与附件快照是两条独立过滤条件：任一成立都必须保持未读，
+	// 否则读一眼详情就会把还没领取的附件藏掉。
+	kindOnly := insert(uid, fishQueryContactUID)
+	if _, err := env.db.SQL.Exec("UPDATE mail SET kind=1 WHERE id=?", kindOnly); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := insert(uid, gearAssistantUID)
+	if _, err := env.db.SQL.Exec("UPDATE mail SET attachment_snapshot_version=1 WHERE id=?", snapshot); err != nil {
+		t.Fatal(err)
+	}
+	unread := func(want int) {
+		t.Helper()
+		list := env.invoke(t, 19, 6, proto.Args524())
+		info := env.invoke(t, 19, 5, proto.Args524())
+		if len(list.Items) != want || info.Fields[0].U32() != uint32(want) {
+			t.Fatalf("未读列表 %d，计数 %d，期望 %d", len(list.Items), info.Fields[0].U32(), want)
+		}
+	}
+	unread(8)
+	for range 2 {
+		details := env.invoke(t, 19, 7, proto.Args524(proto.GuidArr([]string{
+			mailIDToGUID(first), mailIDToGUID(second), mailIDToGUID(gear), mailIDToGUID(player),
+			mailIDToGUID(attachment), mailIDToGUID(kindOnly), mailIDToGUID(snapshot), mailIDToGUID(foreign),
+		})))
+		if len(details.Items) != 7 || details.Items[0].Fields[0].StrOr() != "点位" {
+			t.Fatalf("邮件详情异常: %+v", details)
+		}
+		unread(5)
+	}
+	for _, id := range []int64{pending, player, attachment, kindOnly, snapshot, foreign} {
+		owner := uid
+		if id == foreign {
+			owner++
+		}
+		m, err := env.db.MailGet(t.Context(), owner, id)
+		if err != nil || m.Read != 0 {
+			t.Fatalf("不应置读 %d: %+v, %v", id, m, err)
+		}
+	}
+	for _, id := range []int64{first, second, gear} {
+		m, err := env.db.MailGet(t.Context(), uid, id)
+		if err != nil || m.Read != 1 {
+			t.Fatalf("应置读 %d: %+v, %v", id, m, err)
+		}
 	}
 }

@@ -73,8 +73,10 @@ var floatRigTypes = map[int64]bool{
 }
 
 // rigTypeLureFamily 收索拟饵族：鱼在收线中攻击拟饵，咬钩节奏与"就位"守门单独走。
+// 带毛汲钩（35）是汲钩族成品线组，与 SimpleJig/Texas 等同族，节奏、深度与窝料
+// 豁免必须同一套口径，否则同一族钓组会在技能、咬钩、任务三个维度互相矛盾。
 var rigTypeLureFamily = map[int64]bool{
-	5: true, 6: true, 7: true, 8: true, 9: true, 10: true, 11: true,
+	5: true, 6: true, 7: true, 8: true, 9: true, 10: true, 11: true, 35: true,
 	19: true, 20: true, 22: true,
 	50: true, 51: true, 52: true, 53: true, 54: true,
 }

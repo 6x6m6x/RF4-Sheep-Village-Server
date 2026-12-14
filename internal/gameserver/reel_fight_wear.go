@@ -581,15 +581,23 @@ func (s *Server) applyRodStressWear(ctx context.Context, uid int64, rodGUID stri
 	if len(parts) == 0 {
 		return nil // 没磨到就不写库（子件齐全但速率关到 0 的场合）
 	}
+	// 顶层耐久必须跟着零件下降：钓组页读嵌套子件能看到损耗，而工坊 21/1、
+	// 组件分析页读 item.durability 顶层列。只写 fields_json、把 row.Durability
+	// 原值传回会让这些页面恒显示 0%。口径同渔轮 applyFightReelWear：只降不升。
+	durability := row.Durability
+	if body, ok := s.rodBodyDurabilityInFields(ctx, fields); ok && body < durability {
+		durability = body
+	}
 	bumpCreatedTicks(fields, row.WireClass)
 	fj, err := FieldsToJSON(fields)
 	if err != nil {
 		return nil
 	}
-	if err := s.DB.UpdateItemFields(ctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID); err != nil {
+	if err := s.DB.UpdateItemFields(ctx, row.GUID, fj, row.Qty, durability, row.Workmanship, row.RigGUID); err != nil {
 		return nil
 	}
 	row.FieldsJSON = fj
+	row.Durability = durability
 	return parts
 }
 

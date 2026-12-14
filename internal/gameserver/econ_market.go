@@ -661,24 +661,25 @@ func hWorkshopList(ctx *Ctx) ([]byte, bool) {
 	out := proto.Args(proto.S("144"))
 	for _, r := range rows {
 		parts := srv.repairPartsOf(cctx, r)
-		slots := make([]uint32, 0, len(parts))
+		// 用户补丁：摇柄(34)与渔轮本体(6)按官服行为不在工坊展示（整行隐藏）；
+		// 21/4 下单仍用全量列表，维修功能不下掉。
+		visible := make([]repairPart, 0, len(parts))
 		for _, p := range parts {
-			// 用户补丁：摇柄(34)按官服行为不在工坊展示（整行隐藏）；
-			// 21/4 下单仍用全量列表，维修功能不下掉。
 			if workshopHiddenInUI(p.Cat) {
 				continue
 			}
-			slots = append(slots, p.Cat)
+			visible = append(visible, p)
 		}
+		// PR747：slots 只标记磨损件（Cond<1），与 21/2 诊断列表一致。
+		slots := workshopSlots(visible)
 		// f1 是完好度（1.0=全新）：客户端实测值为 0.9999x~1.0，不是磨损百分比，
 		// 发 1-durability 会把满耐久物品报成 0% 完好度，修理报价随之算错。
-		// f2 是可修档位（客户端实测 4/5 量级），这里取可修零件数。
+		// 21/1 样本的 f2 固定为 4，与零件数无关。
 		condition := r.Durability
-		grade := int64(len(slots)) // 用户补丁：与展示的 slots 同步（隐藏摇柄后档位数一致）
 		out.Items = append(out.Items, wiregen.MustMakeObj("ookkpknacja", map[int]*proto.Value{
 			0: proto.Guid(r.GUID),
 			1: proto.U32(proto.F32Bits(float32(condition))),
-			2: proto.U32(uint32(grade)),
+			2: proto.U32(4),
 			3: proto.U32Arr(slots),
 		}))
 	}
@@ -697,13 +698,7 @@ type repairPart struct {
 	Cond float64 // 完好度 0..1，1=全新；只影响报价，不影响是否展示
 }
 
-// repairPartsOf 从物品树里收集可修零件：
-//   - f0..f2 出厂部件（竿柄/导环等，内嵌子对象，带自己的 guid 和耐久）；
-//   - f3 挂线、f4 挂轮（存的是子件 guid）；
-//   - f5 装配列表（gcfcdnfmnbh：品类 + guid + 附加值）。
-//
-// 修理面板的零件行和报价都基于这份清单；只查 rig_component 派生表会因为
-// 历史数据未回填而永远为空。
+// repairPartsOf 只收集装备本身的内嵌零件。
 func (s *Server) repairPartsOf(ctx context.Context, it *store.Item) []repairPart {
 	if it == nil {
 		return nil
@@ -712,6 +707,11 @@ func (s *Server) repairPartsOf(ctx context.Context, it *store.Item) []repairPart
 	if err != nil {
 		return nil
 	}
+	return s.workshopParts(ctx, it, fields)
+}
+
+func (s *Server) workshopParts(ctx context.Context, it *store.Item, fields []proto.Field) []repairPart {
+	s.projectLegacyReelBreak(ctx, it, fields)
 	var out []repairPart
 	seen := map[string]bool{}
 	hasWornPart := false
@@ -734,26 +734,20 @@ func (s *Server) repairPartsOf(ctx context.Context, it *store.Item) []repairPart
 		}
 		// 摩擦片的权威状态是制动力 csDragForce，耐久字段只是它的显示镜像
 		// （见 degradeFrictionWasherFields）。只读镜像会让磨穿的摩擦片报成
-		// 100% 完好，与 f3 报价、客户端"损耗"显示自相矛盾。
+		// 100% 完好，与工单报价、客户端"损耗"显示自相矛盾。
 		if idx := fieldIdxByCS(v.Class, csDragForce); idx >= 0 && idx < v.FieldCount() {
 			if cur, present, _ := frictionWasherDrag(v); present {
 				if nidx := fieldIdxByCS(v.Class, csNumericID); nidx >= 0 && nidx < v.FieldCount() {
 					if def, derr := s.DB.GetItemDef(ctx, int64(u64Of(v.Fields[nidx].Num))); derr == nil &&
 						def != nil && def.Category == reelPartCatWasher {
 						if rated := itemDefF32(def, gearAttrDragMax) * it.Workmanship; rated > 0 {
-							return clampUnit(cur / rated)
+							return clampUnit(cur / float64(float32(rated)))
 						}
 					}
 				}
 			}
 		}
-		// 子件耐久字段按类名查（竿件在下标 15，渔轮件在下标 6），值以 f32 位形存放。
-		if idx := fieldIdxByCS(v.Class, csDurability); idx >= 0 && idx < v.FieldCount() {
-			if f := v.Field(idx); f.Num != nil {
-				return float64(math.Float32frombits(f.U32()))
-			}
-		}
-		return 1.0
+		return reelChildDurability(v)
 	}
 	// 遍历所有 VAL 对象槽：竿的出厂部件在 f0~f2，渔线轮的组件在 f2~f14
 	// （线杯/轴承/摇把/油/摩擦片/曳力片…），统一按“有 guid 的子件”收集。
@@ -778,8 +772,6 @@ func (s *Server) repairPartsOf(ctx context.Context, it *store.Item) []repairPart
 			nid = uint32(u64Of(child.Fields[nidx].Num))
 			cat = catOf(nid)
 		}
-		// 只收零件本身：摇柄(34) 不进工坊列表；线(11)/渔轮(6)/拟饵等
-		// 属于已装配的渔具，不是这根杆子的零件，一律排除。
 		if !workshopPartCategories[cat] {
 			continue
 		}
@@ -803,12 +795,6 @@ func (s *Server) repairPartsOf(ctx context.Context, it *store.Item) []repairPart
 
 // ---- 工坊零件定价 / 替代件 / 订购 ----
 
-// 零件价格缓存：item_price 是全局价目表，零件本身通常没有单独定价。
-var partPriceOnce sync.Once
-var partPriceByItemID map[string][2]int64
-
-// 零件没有独立价目时按品类给基准价，数值参考官方抓包样本
-// （轴承 845/8、摩擦片 754/7、齿轮 296/5、竿坯 1200/12 …）。
 // workshopPartCategories 允许出现在工坊零件列表里的品类。
 // 4 竿柄 / 5 导环 / 7 轴承 / 8 线杯 / 9 摩擦片 / 10 轮油 /
 // 34 摇柄 / 36 竿坯 / 52 齿轮 / 63 电机 / 81 引擎
@@ -836,112 +822,6 @@ func workshopHiddenInUI(cat uint32) bool {
 // rodBlankCategory 竿坯品类：竿类物品的本体槽，21/2 以这一行向客户端报价。
 // 零件订单只有真的修好竿坯时，整竿本体耐久才跟着回满。
 const rodBlankCategory = uint32(36)
-
-var partBasePrice = map[int64][2]int64{
-	4:  {600, 6},   // 竿柄
-	5:  {400, 4},   // 导环
-	7:  {845, 8},   // 轴承
-	8:  {900, 9},   // 线杯
-	9:  {754, 7},   // 摩擦片
-	10: {50, 1},    // 轮油
-	34: {300, 3},   // 摇把
-	36: {1200, 12}, // 竿坯
-	52: {296, 5},   // 齿轮
-}
-
-// partDefCache 缓存 item_id -> 定义，供按属性定价使用。
-var partDefMu sync.Mutex
-var partDefCache = map[string]*store.ItemDef{}
-
-func (s *Server) defByItemID(ctx context.Context, itemID string) *store.ItemDef {
-	partDefMu.Lock()
-	d, ok := partDefCache[itemID]
-	partDefMu.Unlock()
-	if ok {
-		return d
-	}
-	def, err := s.DB.GetItemDefByItemID(ctx, itemID)
-	if err != nil {
-		def = nil
-	}
-	partDefMu.Lock()
-	partDefCache[itemID] = def
-	partDefMu.Unlock()
-	return def
-}
-
-// partPrice 按零件属性推导价格（item_price 里没有零件价）。
-//
-// 依据官方样本标定：摩擦片 ≈ 制动力(kg)×140、齿轮 ≈ 传动比×48、
-// 轴承 ≈ 品质×10、线杯 ≈ 容量×12；金币按银币/110 取整。
-func (s *Server) partPrice(ctx context.Context, itemID string, category int64) (int64, int64) {
-	partPriceOnce.Do(func() {
-		partPriceByItemID = map[string][2]int64{}
-		rows, err := s.DB.SQL.QueryContext(context.Background(),
-			`SELECT item_id, COALESCE(silver,0), COALESCE(gold,0) FROM item_price`)
-		if err != nil {
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			var silver, gold int64
-			if err := rows.Scan(&id, &silver, &gold); err != nil {
-				continue
-			}
-			partPriceByItemID[id] = [2]int64{silver, gold}
-		}
-	})
-	if p, ok := partPriceByItemID[itemID]; ok && (p[0] > 0 || p[1] > 0) {
-		return p[0], p[1]
-	}
-	def := s.defByItemID(ctx, itemID)
-	var silver float64
-	if def != nil {
-		attrs := defAttrs(def)
-		num := func(k string) (float64, bool) {
-			if attrs == nil {
-				return 0, false
-			}
-			switch v := attrs[k].(type) {
-			case float64:
-				return v, true
-			case int64:
-				return float64(v), true
-			}
-			return 0, false
-		}
-		switch def.Category {
-		case 9: // 摩擦片：制动力，价格按平方放大（26 × kg²，5.4kg≈758 银）
-			if b, ok := num("omghfmdfjpc"); ok {
-				d := float64(proto.F32FromBits(uint32(b)))
-				silver = 26 * d * d
-			}
-		case 7: // 轴承：品质百分比
-			if q, ok := num("obifdihmcfn"); ok {
-				silver = q * 10
-			}
-		case 8: // 线杯：容量
-			if c, ok := num("boejfeemeej"); ok {
-				silver = c * 12
-			}
-		case 52: // 齿轮：传动比
-			if b, ok := num("dpgbopbanal"); ok {
-				silver = float64(proto.F32FromBits(uint32(b))) * 480
-			}
-		case 10: // 润滑油
-			silver = 50
-		}
-	}
-	if silver <= 0 {
-		if p, ok := partBasePrice[category]; ok {
-			silver = float64(p[0])
-		} else {
-			silver = 500
-		}
-	}
-	return int64(math.Round(silver)), int64(math.Round(silver / 110))
-}
 
 func priceObj(silver, gold int64) *proto.Value {
 	return wiregen.MustMakeObj("oifghenlghh", map[int]*proto.Value{
@@ -1023,7 +903,7 @@ func (s *Server) compatFor(reelItemID, category string) ([]string, bool) {
 	return byCat[category], true
 }
 
-func (s *Server) partAlternatives(ctx context.Context, reelItemID string, part repairPart) []*proto.Value {
+func (s *Server) partAlternatives(ctx context.Context, reelItemID string, part repairPart, rates workshopRates) []*proto.Value {
 	nid := int64(part.NID)
 	if nid == 0 {
 		if row, err := s.DB.GetItemByGUID(ctx, part.GUID); err == nil && row != nil {
@@ -1044,19 +924,10 @@ func (s *Server) partAlternatives(ctx context.Context, reelItemID string, part r
 			return
 		}
 		seen[itemID] = true
-		silver, gold := s.partPrice(ctx, itemID, def.Category)
-		if itemID == def.ItemID {
-			// 客户端确认费用来自所选工单，必须与同型号修理费用一致。
-			silver, gold = workshopPartRepairPrice(part.Cond), 0
-		}
-		comp := wiregen.MustMakeObj("oifghenlghh", map[int]*proto.Value{
-			0: proto.U64(uint64(silver / 10)),
-			1: proto.U64(uint64(gold / 10)),
-		})
-		price := wiregen.MustMakeObj("oifghenlghh", map[int]*proto.Value{
-			0: proto.U64(uint64(silver)),
-			1: proto.U64(uint64(gold)),
-		})
+		silver, gold := rates.line(itemID, def.Category, part.Cond, itemID == def.ItemID)
+		// 结算不抵扣旧件，不能在工单上虚报折抵金额。
+		comp := priceObj(0, 0)
+		price := priceObj(silver, gold)
 		out = append(out, wiregen.MustMakeObj("hpopgbjohpk", map[int]*proto.Value{
 			0: proto.StrVal(itemID),
 			1: comp,
@@ -1258,35 +1129,30 @@ func (s *Server) buildPartInstance(ctx context.Context, host *store.Item, sysID,
 	return obj, nil
 }
 
-// workshopSlots 返回物品可修零件的品类列表。
+// workshopSlots 只标记磨损品类，完整可选件由 21/2 返回。
 //
 // 响应字段 f3 在客户端是 oinpmjophkh[]（普通 u32 数组，marker 0x05）；
 // 若改成 typed_u32arr（0x07 带类型名）会解码成 kkeibjcmjnl，
 // 客户端强转 oinpmjophkh[] 时抛 InvalidCastException，整行作废。
-func workshopSlots(ctx context.Context, srv *Server, guid string) []uint32 {
-	row, err := srv.DB.GetItemByGUID(ctx, guid)
-	if err != nil || row == nil {
-		return nil
-	}
-	parts := srv.repairPartsOf(ctx, row)
+func workshopSlots(parts []repairPart) []uint32 {
 	out := make([]uint32, 0, len(parts))
 	for _, p := range parts {
-		out = append(out, p.Cat)
+		if p.Cond < 1 {
+			out = append(out, p.Cat)
+		}
 	}
 	return out
 }
 
-// workshopPartRepairPrice 以分计费。客户端对有磨损部件的确认报价最低
-// 为 1 银币（100 分）；低于该值会出现预览正常、21/4 报价校验失败。
-func workshopPartRepairPrice(condition float64) int64 {
-	if condition >= 1 {
-		return 0
+func workshopMultiplier(ctx *Ctx) float64 {
+	storeID := ""
+	if ids := treeStrs(ctx.Tree); len(ids) > 0 {
+		storeID = ids[0]
 	}
-	return int64(math.Max(100, math.Round(math.Max(0, 1-condition)*500)))
+	return repairMultiplierForLocation(storeID, ctx.Sess.Srv.currentLevel(ctx.Sess.Userid))
 }
 
-// hWorkshopDiag 处理 21/2，返回 503 物品诊断：
-// 物品 GUID 和 152 组件列表，组件包含槽位、GUID 与折旧百分比。
+// hWorkshopDiag 处理 21/2，返回物品诊断与可选工单。
 func hWorkshopDiag(ctx *Ctx) ([]byte, bool) {
 	srv := ctx.Sess.Srv
 	if !srv.requireDB(ctx) {
@@ -1302,22 +1168,32 @@ func hWorkshopDiag(ctx *Ctx) ([]byte, bool) {
 	}
 	comps := proto.Args(proto.S("143")) // 元素类 hlopebmchhp(poolccanfhd, type_id 504) 的 args code
 	if row, rerr := srv.DB.GetItemByGUID(cctx, guid); rerr == nil && row != nil {
+		book, priceErr := srv.workshopPrices(cctx)
+		if priceErr != nil {
+			ctx.Log.Warn("工坊价目读取失败", "err", priceErr)
+			return nil, false
+		}
+		rates := book.rates(row.ItemID, workshopMultiplier(ctx))
 		for _, p := range srv.repairPartsOf(cctx, row) {
-			// 用户补丁：摇柄(34)按官服行为整行隐藏，不下发到诊断列表。
+			// 用户补丁：摇柄(34)与渔轮本体(6)按官服行为整行隐藏，不下发到诊断列表。
 			if workshopHiddenInUI(p.Cat) {
 				continue
 			}
-			// f3 = 该零件的修理报价，完好度 1.0 时为 0。
-			repairSilver := workshopPartRepairPrice(p.Cond)
+			// PR747：工单列表由新价目表算出，金额只在工单 f2。
+			jobs := srv.partAlternatives(cctx, row.ItemID, p, rates)
+			if len(jobs) == 0 {
+				continue
+			}
 			comps.Items = append(comps.Items, wiregen.MustMakeObj("hlopebmchhp", map[int]*proto.Value{
 				0: proto.Guid(p.GUID),
 				1: proto.U32(proto.F32Bits(float32(p.Cond))),
 				2: proto.U32(4), // 官方固定 4
-				3: priceObj(repairSilver, 0),
+				// 金额只放在工单 f2。诊断行再填原件价时，PLS4 标价 27.84、合计仅 1。
+				3: priceObj(0, 0),
 				4: proto.U32(0),
 				// f5 = 可更换件工单列表（hpopgbjohpk[]），客户端据此显示
 				// "选择替代品（有 N 种可选的变体）"。
-				5: proto.Args(proto.S("146"), srv.partAlternatives(cctx, row.ItemID, p)...),
+				5: proto.Args(proto.S("146"), jobs...),
 			}))
 		}
 	}
@@ -1439,11 +1315,17 @@ func workshopOrder(ctx *Ctx, preview bool) ([]byte, bool) {
 	itemDef, itemDefErr := srv.itemDefForRow(cctx, row)
 	isReel := itemDefErr == nil && itemDef != nil && itemDef.Category == gearCatReel
 	conditions := map[uint32]float64{}
-	for _, part := range srv.repairPartsOf(cctx, row) {
+	for _, part := range srv.workshopParts(cctx, row, fields) {
 		conditions[part.Cat] = part.Cond
 	}
 
 	silver, gold := int64(0), int64(0)
+	book, priceErr := srv.workshopPrices(cctx)
+	if priceErr != nil {
+		ctx.Log.Warn("工坊价目读取失败", "err", priceErr)
+		return nil, false
+	}
+	rates := book.rates(row.ItemID, workshopMultiplier(ctx))
 	changed := false
 	hasRepair := false
 	bodyRepair := false
@@ -1475,7 +1357,7 @@ func workshopOrder(ctx *Ctx, preview bool) ([]byte, bool) {
 			allRepairs = false
 			continue
 		}
-		// 同型号 = 修理（恢复耐久，按磨损计价）；不同型号 = 更换。
+		// 同型号 = 修理（按品类和磨损计价）；不同型号 = 更换。
 		if installed := srv.childSystemID(cctx, fields[idx].Val); installed != "" &&
 			strings.EqualFold(installed, o.SysID) {
 			hasRepair = true
@@ -1488,8 +1370,12 @@ func workshopOrder(ctx *Ctx, preview bool) ([]byte, bool) {
 				if cond, ok := conditions[o.Cat]; ok {
 					old = cond
 				}
-				ch.Fields[didx].Num = ptrU64(uint64(math.Float32bits(1.0)))
-				silver += workshopPartRepairPrice(old)
+				setReelChildDurability(ch, 1)
+				ps, _ := rates.line(installed, int64(o.Cat), old, true)
+				if old < 1 && ps <= 0 {
+					return nil, false
+				}
+				silver += ps
 				conditions[o.Cat] = 1
 			}
 			if isReel && o.Cat == uint32(reelPartCatWasher) {
@@ -1509,12 +1395,19 @@ func workshopOrder(ctx *Ctx, preview bool) ([]byte, bool) {
 		}
 		allRepairs = false
 		def, derr := srv.DB.GetItemDefByItemID(cctx, o.SysID)
-		if derr != nil || def == nil {
-			continue
+		if derr != nil || def == nil || def.Category != int64(o.Cat) {
+			return nil, false
 		}
 		child, cerr := srv.buildPartInstance(cctx, row, o.SysID, fmt.Sprintf("part-%d", idx))
 		if cerr != nil || child == nil {
 			continue
+		}
+		// 沿用槽位实例 GUID，让客户端可通过 21/2 找到物品树中的型号。
+		oldChild := fields[idx].Val
+		if gi := fieldIdxByCS(oldChild.Class, csGUID); gi >= 0 && gi < oldChild.FieldCount() && oldChild.Fields[gi].Hex != "" {
+			if ni := fieldIdxByCS(child.Class, csGUID); ni >= 0 {
+				child.Fields[ni].Hex = oldChild.Fields[gi].Hex
+			}
 		}
 		// 全新件必须写满耐久：轮内零件耐久会聚合成本体那一格，换上去就缺耐久
 		// 等于给玩家装了一只坏件，本体永远抬不回来。
@@ -1533,7 +1426,10 @@ func workshopOrder(ctx *Ctx, preview bool) ([]byte, bool) {
 		if o.Cat == rodBlankCategory {
 			blankRepaired = true
 		}
-		ps, pg := srv.partPrice(cctx, o.SysID, def.Category)
+		ps, pg := rates.line(o.SysID, def.Category, 1, false)
+		if (useGold && pg <= 0) || (!useGold && ps <= 0) {
+			return nil, false
+		}
 		silver += ps
 		gold += pg
 		changed = true
@@ -1561,7 +1457,8 @@ func workshopOrder(ctx *Ctx, preview bool) ([]byte, bool) {
 	wholeItemRepair := bodyRepair || (hasPartOrder && allRepairs)
 	if bodyRepair && isReel {
 		// 内部零件都满、只有本体掉耐久：只收本体这一格的钱。
-		silver += workshopPartRepairPrice(row.Durability)
+		ps, _ := rates.line(row.ItemID, gearCatReel, row.Durability, true)
+		silver += ps
 		gold = 0
 	}
 	costSilver, costGold := silver, gold

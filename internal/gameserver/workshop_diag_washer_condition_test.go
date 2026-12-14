@@ -4,7 +4,7 @@ package gameserver
 //
 // 摩擦片的权威状态是制动力 csDragForce，csDurability 只是它的显示镜像
 // （见 degradeFrictionWasherFields）。磨穿的摩擦片制动力为 0，但镜像耐久
-// 可能仍停在 1.0；若诊断直接读镜像，f1 会报"100% 完好"，与 f3 报价和
+// 可能仍停在 1.0；若诊断直接读镜像，f1 会报"100% 完好"，与工单报价和
 // 客户端显示的"损耗"自相矛盾。
 
 import (
@@ -68,7 +68,7 @@ func TestWorkshopDiagWasherConditionFollowsDragForce(t *testing.T) {
 			t.Fatalf("摩擦片完好度 f1=%v，期望 0（按制动力报告）", got)
 		}
 		// 报价应反映该摩擦片的实际磨损，与修理结算一致。
-		price := item.Field(3).Val
+		price := item.Fields[5].Val.Items[0].Fields[2].Val
 		if price == nil {
 			t.Fatal("摩擦片缺少价格对象")
 		}

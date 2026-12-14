@@ -6,21 +6,24 @@ import (
 	"rf4server/internal/logging"
 )
 
-func TestWorkshopRepairsReelBodyWhenAllPartsLookFull(t *testing.T) {
+func TestWorkshopRepairsReelBodyWithoutMechanism(t *testing.T) {
 	srv, db := newStaticRigTestServer(t)
 	ctx := t.Context()
 	const uid = int64(1000001)
 	if _, err := db.EnsureProfile(ctx, uid); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateBalance(ctx, uid, 1000, 0, 0); err != nil {
+	if err := db.UpdateBalance(ctx, uid, 2_000_000, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	reel, err := srv.CreateItem(ctx, uid, "elcon_5999", "backpack", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetItemDurability(ctx, reel.GUID, 0); err != nil {
+	// 老档没有可定位的传动装置时，仍须提供轮体修理。
+	fields := snapshotFields(t, reel.FieldsJSON)
+	fields[fieldIdxByCS(reel.WireClass, "oiaplokhcii")].Val = nil
+	if err := db.UpdateItemFields(ctx, reel.GUID, snapshotJSON(t, fields), reel.Qty, 0, reel.Workmanship, reel.RigGUID); err != nil {
 		t.Fatal(err)
 	}
 	row := mustItem(t, db, reel.GUID)
@@ -37,8 +40,7 @@ func TestWorkshopRepairsReelBodyWhenAllPartsLookFull(t *testing.T) {
 	}
 
 	// 用户补丁：本体行在 21/1/21/2 展示层隐藏（"装置"栏），但数据源与 21/4 下单仍保留。
-	// 原断言通过 21/2 诊断取报价，隐藏后取不到——改从 repairPartsOf 的本体行核对完好度，
-	// 报价由 21/4 下单扣款（下方）验证。
+	// 从 repairPartsOf 的本体行核对完好度，报价由 21/4 下单扣款（下方）验证。
 	bodyCond := float64(-1)
 	for _, part := range parts {
 		if part.Cat == uint32(gearCatReel) {
@@ -66,7 +68,7 @@ func TestWorkshopRepairsReelBodyWhenAllPartsLookFull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if profile.Silver != 500 {
-		t.Fatalf("满磨损本体修理应扣 500 银，余额=%d", profile.Silver)
+	if profile.Silver != 2_000_000-1081256 {
+		t.Fatalf("满磨损本体修理应扣 1081256 分，余额=%d", profile.Silver)
 	}
 }

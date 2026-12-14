@@ -39,7 +39,7 @@ func TestOilCompatOverrideFallback(t *testing.T) {
 	}
 
 	// 摇柄：只返回本件，不提供替代型号（客户端无"选择替代品"入口）。
-	knobAlts := srv.partAlternatives(ctx, reel.ItemID, *knob)
+	knobAlts := srv.partAlternatives(ctx, reel.ItemID, *knob, testWorkshopRates(t, srv, reel.ItemID))
 	if len(knobAlts) != 1 {
 		t.Fatalf("摇柄替代品应只有本件1个, got=%d", len(knobAlts))
 	}
@@ -59,14 +59,14 @@ func TestOilCompatOverrideFallback(t *testing.T) {
 	}
 	delete(base["spin_5820"], "10")
 	compatTable = base
-	if got := len(srv.partAlternatives(ctx, reel.ItemID, *oil)); got < 3 {
+	if got := len(srv.partAlternatives(ctx, reel.ItemID, *oil, testWorkshopRates(t, srv, reel.ItemID))); got < 3 {
 		t.Fatalf("未配置cat10应回退全部油, got=%d", got)
 	}
 
 	// 配置 cat10 两个油：只用这两个（+本件自身，若其中之一恰为本件则不重复）。
 	base["spin_5820"]["10"] = []string{"oil_aquatica", "msh_reel_oil"}
 	compatTable = base
-	got := srv.partAlternatives(ctx, reel.ItemID, *oil)
+	got := srv.partAlternatives(ctx, reel.ItemID, *oil, testWorkshopRates(t, srv, reel.ItemID))
 	if len(got) != 3 {
 		t.Fatalf("配置2个油应返回本件+2=3, got=%d", len(got))
 	}

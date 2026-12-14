@@ -141,33 +141,115 @@ func (s *Server) fishQueryReply(ctx context.Context, sess *Session, text string)
 	// 不读内置推荐，也绝不回退到内置规则。
 	fishZh := s.speciesZhName(ctx, req.Fish)
 	var favoriteBaits []string
+	var rule fishBaitRule
 	if ov, ok := s.baitOverrides(ctx)[ruleName(fishZh)]; ok {
 		favoriteBaits = ov.rule.allow
+		rule = ov.rule
+	}
+	// 展示信息：鱼种全部分布地图官方中文名（loc_wiki_fish.loc，后台可见）；
+	// 海图鱼额外带活动区域号，取后台「鱼饵偏好」前置条件里的海图区号。
+	result.DisplayMaps = s.fishQueryDistributionMaps(ctx, req.Fish)
+	if s.fishQueryMapsIncludeSea(ctx, result.DisplayMaps, req.Map) {
+		result.SeaZones = mergeFishQuerySeaZones(rule.chartZones, rule.sonarZones)
 	}
 	return formatFishQueryReply(fishZh, result, favoriteBaits)
 }
 
-// formatFishQueryReply 查鱼助手播报（只回喜爱饵与钓组，不透露地点/收益）：
-//   - 饵信息只读后台用户设置的喜爱饵 favoriteBaits，绝不播报内置推荐饵；
-//   - 不输出任何地点（地图名、区域、落点、声呐区、米钓点、参考点）；
-//   - 不输出任何收益（理论条/小时、方案条数等）；
-//   - 末尾另起一行附「信息仅供参考」。
-func formatFishQueryReply(fishName string, result *FishQueryResponse, favoriteBaits []string) string {
-	fishName = fishQueryName(fishName)
-	const tail = "信息仅供参考"
-	if len(favoriteBaits) == 0 {
-		return fishName + "\n该鱼未设置喜爱饵（请在管理后台「鱼饵偏好」里设置爱吃饵）。\n" + tail
+// fishQueryDistributionMaps 查该鱼在全部分布地图的官方中文名（loc_wiki_fish.loc）。
+// 一张鱼可能分布在多个水域，全部列出；名字即后台地图中文名。
+func (s *Server) fishQueryDistributionMaps(ctx context.Context, fishKey string) []string {
+	if s == nil || s.DB == nil || fishKey == "" {
+		return nil
 	}
-	lines := []string{fishName, "喜爱饵：" + strings.Join(favoriteBaits, "、")}
-	for _, family := range fishQueryFamilyRenderOrder {
-		for _, plan := range result.Plans {
-			if fishQueryFamilyForRig(plan.RigType) == family {
-				lines = append(lines, "【"+family.label()+"】")
-				break
-			}
+	rows, err := s.DB.SQL.QueryContext(ctx,
+		`SELECT DISTINCT loc FROM loc_wiki_fish WHERE fish_key=? AND loc<>'' ORDER BY loc`, fishKey)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var loc string
+		if err := rows.Scan(&loc); err == nil && loc != "" {
+			out = append(out, loc)
 		}
 	}
-	return strings.Join(lines, "\n") + "\n" + tail
+	return out
+}
+
+// fishQueryMapsIncludeSea 判断该鱼的分布地图里是否含海图（挪威海）。
+// 优先看当前查询地图；否则按分布中文名反查 loc_alias 里的海图 level。
+func (s *Server) fishQueryMapsIncludeSea(ctx context.Context, maps []string, currentLevel string) bool {
+	if sonarChartLevel(currentLevel) {
+		return true
+	}
+	if s == nil || s.DB == nil || len(maps) == 0 {
+		return false
+	}
+	want := map[string]bool{}
+	for _, name := range maps {
+		want[name] = true
+	}
+	rows, err := s.DB.SQL.QueryContext(ctx, `SELECT alias, loc FROM loc_alias`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var alias, loc string
+		if err := rows.Scan(&alias, &loc); err == nil && want[loc] && sonarChartLevel(alias) {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeFishQuerySeaZones 合并纸图与声呐区号，去重升序。
+func mergeFishQuerySeaZones(chart, sonar []int) []int {
+	seen := map[int]bool{}
+	out := make([]int, 0, len(chart)+len(sonar))
+	for _, z := range append(append([]int{}, chart...), sonar...) {
+		if z > 0 && !seen[z] {
+			seen[z] = true
+			out = append(out, z)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// formatFishQueryReply 查鱼助手播报（用户定制口径）：只输出爱吃的饵与鱼种分布地图。
+//   - 淡水：爱吃的饵 + 地图（loc_alias 官方中文名）；
+//   - 海水：额外多一行活动区域（后台「鱼饵偏好」前置条件里的海图区号）；
+//   - 不输出鱼名、钓组/钓法、收益、落点等其它信息，也不附免责尾巴。
+func formatFishQueryReply(fishName string, result *FishQueryResponse, favoriteBaits []string) string {
+	bait := strings.Join(favoriteBaits, "、")
+	if bait == "" {
+		bait = "未设置"
+	}
+	lines := []string{"【" + fishQueryName(fishName) + "】", "爱吃的饵：" + bait}
+	maps := append([]string{}, result.DisplayMaps...)
+	if len(maps) == 0 && len(result.Plans) > 0 {
+		maps = append(maps, result.Plans[0].MapName)
+	}
+	lines = append(lines, "地图："+strings.Join(maps, " "))
+	// 海水判定：有活动区号，或候选方案落在海图网格上。
+	isSea := len(result.SeaZones) > 0
+	if !isSea && len(result.Plans) > 0 && result.Plans[0].CoordinateKind == "sea_grid" {
+		isSea = true
+	}
+	if isSea {
+		zones := make([]string, 0, len(result.SeaZones))
+		for _, z := range result.SeaZones {
+			zones = append(zones, fmt.Sprintf("%d号区域", z))
+		}
+		if len(zones) == 0 {
+			lines = append(lines, "活动区域：未配置")
+		} else {
+			lines = append(lines, "活动区域："+strings.Join(zones, " "))
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func formatFishQueryRegion(r FishQueryRegion) string {

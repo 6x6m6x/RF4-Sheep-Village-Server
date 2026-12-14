@@ -81,6 +81,10 @@
 - [搏鱼物理 4/4：玩家耐力/体力条（308.f0）](analysis-fish-fight-physics-player-energy-2026-11-07.md)。
 - [客户端搏鱼与装备计算证据（2026-12-05）](analysis-client-fight-equipment-evidence-2026-12-05.md)：
   客户端 4.0.25034 的泄力曲线、装备版本刷新与断件选择证据补充，关联 #402。
+- [装备损耗显示一致性排查（2026-12-14）](analysis-reel-rod-wear-display-2026-12-14.md)：
+  四份解密抓包 + 实测库定位组件页不随磨损刷新的根因（子件版本戳恒 0），
+  澄清顶层/子件口径与一位小数精度；结论落到
+  specs/changes/reel-rod-wear-live-update/spec.md。
 - [PR#285 合并后发鱼分布分析（2026-11-08）](analysis-pr285-fish-hunt-distribution-2026-11-08.md)：
   钩型嘬饵/四阶段大鱼狩猎/蓝冠天命。
 - [PR#304/#305 合并后发鱼逻辑分析（2026-11-09）](analysis-pr304-pr305-fish-hunt-spawn-2026-11-09.md)：

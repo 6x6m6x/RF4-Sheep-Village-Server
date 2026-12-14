@@ -14,6 +14,7 @@ package gameserver
 import (
 	"context"
 	"math"
+	"slices"
 
 	"rf4server/internal/proto"
 	"rf4server/internal/store"
@@ -108,6 +109,47 @@ func reelPartWearFor(category int64, quality float64, counts reelPartCounts, per
 	return clampUnit(points / 100 / reelPartLifeFactor(quality))
 }
 
+// reelMechanism 通过轮子配置槽定位装置，损伤事务内无需另开连接查静态库。
+func reelMechanism(fields []proto.Field) *proto.Value {
+	i := fieldIdxByCS("dgjinoebdop", "oiaplokhcii")
+	if i >= 0 && i < len(fields) {
+		if gear := fields[i].Val; gear != nil && gear.Class == categoryWireClass[reelPartCatGear].Class {
+			return gear
+		}
+	}
+	return nil
+}
+
+// 旧版锁轮过载只清零轮体。背包和工坊都在自己的字段副本上补出损坏的
+// 传动装置，只有提交维修订单时才随其他零件一起写回。
+func (s *Server) projectLegacyReelBreak(ctx context.Context, it *store.Item, fields []proto.Field) {
+	if it.WireClass != "dgjinoebdop" || it.Durability != 0 {
+		return
+	}
+	gear := reelMechanism(fields)
+	if gear == nil || reelChildDurability(gear) == 0 {
+		return
+	}
+	// 已有熔断件足以解释轮体损坏。摩擦片以实际制动力为准。
+	for _, field := range fields {
+		child := field.Val
+		def := s.reelPartDef(ctx, child)
+		if def == nil || !slices.Contains(reelBodyFuseCategories, def.Category) {
+			continue
+		}
+		life := reelChildDurability(child)
+		if def.Category == reelPartCatWasher {
+			if drag, present, _ := frictionWasherDrag(child); present {
+				life = drag
+			}
+		}
+		if life <= 0 {
+			return
+		}
+	}
+	setReelChildDurability(gear, 0)
+}
+
 // reelChildDurability 读零件子实例的剩余耐久。字段缺失与 FLOAT 的 0 都按满耐久
 // （历史存档没写过该字段），只有 U32 承载的 0 才是真的磨完。
 func reelChildDurability(child *proto.Value) float64 {
@@ -195,6 +237,12 @@ func (s *Server) wearPartsInFields(ctx context.Context, fields []proto.Field, co
 		if !setReelChildDurability(child, next) {
 			continue
 		}
+		// 子件耐久变了，必须推进子件自己的版本戳 adhajflcpcd。
+		// 客户端按零件标识找到配置后比较版本（docs/analysis-client-fight-equipment-evidence
+		// -2026-12-05.md §4）：顶层轮版本戳 bump 只让钓组页读到新强度，组件/工坊页
+		// 读的是各子件，子件版本不动就会被当成旧配置跳过，损耗停在登录时的快照。
+		// 实测磨损1抓包：子件耐久持续下降但 f6 恒 0，重登（4/5 全量重建）后才更新。
+		bumpCreatedTicks(child.Fields, child.Class)
 		out[def.ItemID] = cur - next
 	}
 	return out
@@ -300,6 +348,31 @@ func (s *Server) reelBodyDurabilityInFields(ctx context.Context, reel *store.Ite
 		}
 	}
 	return clampUnit(math.Min(weighted, weakest+reelBodyWeakSpotTolerance)), true
+}
+
+// rodBodyDurabilityInFields 由竿侧可磨零件（竿坯/导环）的剩余寿命聚合出竿本体耐久。
+// 竿没有渔轮那种加权熔断矩阵：外面那格就是最弱可磨件的寿命，只降不升。
+// 缺件（老档没物化子件）返回 ok=false，调用方保持原耐久，避免把老档误判成损坏。
+//
+// 这一聚合是钓组页与工坊/组件分析页口径一致的关键：受力磨损写在嵌套子件上，
+// 顶层 item.durability 列必须跟着下降，读顶层的页面才不会恒显示 0% 损耗。
+func (s *Server) rodBodyDurabilityInFields(ctx context.Context, fields []proto.Field) (float64, bool) {
+	found := false
+	weakest := 1.0
+	for _, category := range reelRodWearPartCategories {
+		part, _, _, ok := s.selectedReelPart(ctx, fields, category)
+		if !ok || part == nil {
+			continue
+		}
+		found = true
+		if life := reelChildDurability(part); life < weakest {
+			weakest = life
+		}
+	}
+	if !found {
+		return 0, false
+	}
+	return clampUnit(weakest), true
 }
 
 // recalcReelBodyDurability 换件或修理之后重算本体耐久，并允许上调（不走单调保护）。

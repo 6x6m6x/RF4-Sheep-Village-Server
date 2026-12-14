@@ -22,7 +22,9 @@ func TestWorkshopPreviewThenConfirm(t *testing.T) {
 	registerEconMarket(d)
 	h := newMailTestSession(t, srv, 71, 1000001)
 	const replacement = "tama_reel_oil"
-	price, _ := srv.partPrice(ctx, replacement, 10)
+	price, _ := testWorkshopRates(t, srv, reel.ItemID).base(replacement, 10)
+	original, _ := snapshotPart(t, srv, snapshotFields(t, reel.FieldsJSON), reelPartCatOil)
+	slotGUID := original.Fields[fieldIdxByCS(original.Class, csGUID)].Hex
 	var preview *proto.Value
 	for range 2 {
 		c := &Ctx{Sess: h.sess, Main: 21, Sub: 3, Tree: snapshotWorkshopRequestPart(reel.GUID, 10, replacement, 0), Log: logging.Discard()}
@@ -35,7 +37,10 @@ func TestWorkshopPreviewThenConfirm(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, def := snapshotPart(t, srv, preview.Fields, 10)
+		oil, def := snapshotPart(t, srv, preview.Fields, 10)
+		if oil.Fields[fieldIdxByCS(oil.Class, csGUID)].Hex != slotGUID {
+			t.Fatal("换油预览改变了槽位标识")
+		}
 		if def.ItemID != replacement {
 			t.Fatal("preview does not show selected oil")
 		}
@@ -85,6 +90,9 @@ func TestWorkshopPreviewThenConfirm(t *testing.T) {
 		t.Fatal(err)
 	}
 	child, childDef := snapshotPart(t, srv, second.Fields, 10)
+	if child.Fields[fieldIdxByCS(child.Class, csGUID)].Hex != slotGUID {
+		t.Fatal("换油确认改变了槽位标识")
+	}
 	ci := fieldIdxByCS(child.Class, csCreated)
 	if childDef.ItemID != "blg_reel_oil" || child.Fields[ci].U64() <= oldChild.Fields[ci].U64() {
 		t.Fatal("second replacement did not refresh child model and version")
@@ -113,7 +121,7 @@ func assertWorkshopPushMatchesResponse(t *testing.T, srv *Server, pushed *proto.
 
 func TestWorkshopTinyWearRepairAndQuote(t *testing.T) {
 	srv, db := newStaticRigTestServer(t)
-	reel, partID := seedWornWorkshopReel(t, srv, db, .9995, .2, .5, .35)
+	reel, partID := seedWornWorkshopReel(t, srv, db, .99995, .2, .5, .35)
 	ctx := t.Context()
 	if _, err := db.EnsureProfile(ctx, 1000001); err != nil {
 		t.Fatal(err)
@@ -125,7 +133,7 @@ func TestWorkshopTinyWearRepairAndQuote(t *testing.T) {
 		if part.Cat != uint32(reelPartCatGear) {
 			continue
 		}
-		jobs := srv.partAlternatives(ctx, reel.ItemID, part)
+		jobs := srv.partAlternatives(ctx, reel.ItemID, part, testWorkshopRates(t, srv, reel.ItemID))
 		for _, job := range jobs {
 			if *job.Fields[0].Str == partID && job.Fields[2].Val.Fields[0].U64() != 100 {
 				t.Error("same-model order quote must respect the client's one-silver minimum")

@@ -411,7 +411,7 @@ func TestFishQueryVerifiedMapQueries(t *testing.T) {
 				}
 				for _, query := range []string{"常见拟鲤 " + mapKey, "常见拟鲤"} {
 					reply := s.fishQueryReply(t.Context(), &Session{Srv: s, Userid: uid}, query)
-					if strings.Contains(reply, "不支持") || !strings.Contains(reply, "喜爱饵：") || strings.Contains(reply, "区域 ") {
+					if strings.Contains(reply, "不支持") || !strings.Contains(reply, "爱吃的饵：") || strings.Contains(reply, "区域 ") {
 						t.Fatalf("islands query=%s reply=%s", query, reply)
 					}
 				}
@@ -545,10 +545,11 @@ func TestFishQueryReplyRegionRange(t *testing.T) {
 	result := &FishQueryResponse{Plans: []FishQueryPlan{{MapName: "下通古斯卡河", BaitName: "蚯蚓", RigName: rigNameForType(1), Chance: .183, TheoreticalPerHour: 65.88,
 		RigType: 1, CoordinateKind: "inland_region", Region: &FishQueryRegion{MinX: 80, MinZ: 96, MaxX: 88, MaxZ: 104}}}}
 	reply := formatFishQueryReply("河鲈", result, []string{"红虫"})
-	if !strings.Contains(reply, "喜爱饵：红虫") || !strings.Contains(reply, "【手杆】") || !strings.HasSuffix(reply, "\n信息仅供参考") ||
+	if !strings.Contains(reply, "爱吃的饵：红虫") || !strings.Contains(reply, "地图：下通古斯卡河") ||
 		strings.Contains(reply, "80:96") || strings.Contains(reply, "世界落点") || strings.Contains(reply, "攻略") ||
-		strings.Contains(reply, "蚯蚓") || strings.Contains(reply, "理论") || strings.Contains(reply, "条/小时") || strings.Contains(reply, "下通古斯卡河") {
-		t.Fatalf("only favorite bait and rig should be shown: %s", reply)
+		strings.Contains(reply, "蚯蚓") || strings.Contains(reply, "理论") || strings.Contains(reply, "条/小时") ||
+		strings.Contains(reply, "【路亚】") || strings.Contains(reply, "信息仅供参考") {
+		t.Fatalf("only favorite bait and map should be shown: %s", reply)
 	}
 }
 

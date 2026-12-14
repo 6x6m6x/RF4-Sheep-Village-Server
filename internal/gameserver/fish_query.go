@@ -79,6 +79,11 @@ type FishQueryResponse struct {
 	Complete         bool               `json:"complete"`
 	Elapsed          float64            `json:"elapsed_seconds"`
 	Notes            []string           `json:"notes"`
+
+	// 查鱼助手纯文本展示用：鱼种全部分布地图官方中文名（loc_wiki_fish.loc）
+	// 与海图活动区域号（后台「鱼饵偏好」前置条件里的区号）。
+	DisplayMaps []string `json:"-"`
+	SeaZones    []int    `json:"-"`
 }
 
 type fishQueryMap struct {

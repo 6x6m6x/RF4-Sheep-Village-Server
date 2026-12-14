@@ -66,12 +66,13 @@ func TestLureCastRateReadsPercent(t *testing.T) {
 // 会把整条手竿和铁板流的手感一起改掉。
 func TestLureCastRateScopeExcludesOtherRigs(t *testing.T) {
 	srv := lureCastTestServer(map[string]float64{tunableLureCastHitPercent: 70})
-	for _, rigType := range []int64{0, 1, 2, 3, 4, 12, 21, 26, 30, 31, 35, 50, 51, 52, 53, 54, 60} {
+	for _, rigType := range []int64{0, 1, 2, 3, 4, 12, 21, 26, 30, 31, 50, 51, 52, 53, 54, 60} {
 		if got := srv.lureCastRate(rigType); got != 0 {
 			t.Fatalf("rig_type=%d 不属于淡水索饵族，出鱼率必须为 0，得到 %v", rigType, got)
 		}
 	}
-	for _, rigType := range []int64{5, 6, 7, 8, 9, 10, 11, 19, 20, 22} {
+	// 带毛汲钩（35）属汲钩族，与 SimpleJig 等同族同口径，整杆出鱼率一并生效。
+	for _, rigType := range []int64{5, 6, 7, 8, 9, 10, 11, 19, 20, 22, 35} {
 		if got := srv.lureCastRate(rigType); math.Abs(got-0.7) > 1e-9 {
 			t.Fatalf("rig_type=%d 属于淡水索饵族，出鱼率应为 0.7，得到 %v", rigType, got)
 		}
