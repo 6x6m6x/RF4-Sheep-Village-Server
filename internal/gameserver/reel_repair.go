@@ -17,20 +17,8 @@ func (s *Server) RepairReelEnginePower(ctx context.Context) (int, error) {
 	if s.DB == nil {
 		return 0, nil
 	}
-	rows, err := s.DB.SQL.QueryContext(ctx, `SELECT guid FROM item WHERE wire_class=?`, "dgjinoebdop")
+	guids, err := s.scanItemsByWireClass(ctx, "dgjinoebdop")
 	if err != nil {
-		return 0, err
-	}
-	var guids []string
-	for rows.Next() {
-		var g string
-		if err := rows.Scan(&g); err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		guids = append(guids, g)
-	}
-	if err := rows.Close(); err != nil {
 		return 0, err
 	}
 	fixed := 0
@@ -109,22 +97,10 @@ func (s *Server) RepairReelComponents(ctx context.Context) (int, error) {
 	if s.DB == nil {
 		return 0, fmt.Errorf("数据库未连接")
 	}
-	rows, err := s.DB.SQL.QueryContext(ctx,
-		`SELECT guid FROM item WHERE wire_class=?`, "dgjinoebdop")
+	guids, err := s.scanItemsByWireClass(ctx, "dgjinoebdop")
 	if err != nil {
 		return 0, err
 	}
-	var guids []string
-	for rows.Next() {
-		var g string
-		if err := rows.Scan(&g); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		guids = append(guids, g)
-	}
-	rows.Close()
-
 	fixed := 0
 	for _, g := range guids {
 		it, gerr := s.DB.GetItemByGUID(ctx, g)

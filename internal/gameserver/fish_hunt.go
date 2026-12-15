@@ -309,27 +309,27 @@ type marineFishTraits struct {
 // 先用活动度、攻击性、水层和稀有度推导，后续可由后台覆盖。
 func (s *Server) marineTraits(ctx context.Context, key string, c fishRollContext) marineFishTraits {
 	p := s.cachedFishEcology(ctx, c, key)
-	activity := groundbaitClamp(p.Activity, .5, 1.5)
-	aggression := groundbaitClamp(p.Aggression, .5, 1.5)
-	layer := groundbaitClamp(p.LayerPref, 0, 1)
+	activity := clampFloat(p.Activity, .5, 1.5)
+	aggression := clampFloat(p.Aggression, .5, 1.5)
+	layer := clampFloat(p.LayerPref, 0, 1)
 	return marineFishTraits{
-		schooling: groundbaitClamp(.35+(activity-.7)*.45-(aggression-1)*.20+(1-layer)*.10, .05, .95),
-		chase:     groundbaitClamp(.15+(aggression-.8)*.55+p.CurrentPref*.20, .05, .95),
-		ambush:    groundbaitClamp(.15+layer*.60+(1.2-activity)*.20, .05, .95),
-		pit:       groundbaitClamp(.15+layer*.65+float64(p.Rarity)*.04, .05, .95),
+		schooling: clampFloat(.35+(activity-.7)*.45-(aggression-1)*.20+(1-layer)*.10, .05, .95),
+		chase:     clampFloat(.15+(aggression-.8)*.55+p.CurrentPref*.20, .05, .95),
+		ambush:    clampFloat(.15+layer*.60+(1.2-activity)*.20, .05, .95),
+		pit:       clampFloat(.15+layer*.65+float64(p.Rarity)*.04, .05, .95),
 	}
 }
 
 func marineActionMatch(c fishRollContext, t marineFishTraits) float64 {
 	switch c.lureAction {
 	case "trolling":
-		return groundbaitClamp(.55+.45*(.60*t.schooling+.40*t.chase), .35, 1)
+		return clampFloat(.55+.45*(.60*t.schooling+.40*t.chase), .35, 1)
 	case "marine_jig", "vertical_dive", "vertical_ascend", "bottom_layer_move", "bottom_move":
-		return groundbaitClamp(.50+.50*(.60*t.ambush+.40*t.pit), .30, 1)
+		return clampFloat(.50+.50*(.60*t.ambush+.40*t.pit), .30, 1)
 	case "drift":
-		return groundbaitClamp(.50+.50*(.50*t.schooling+.50*t.chase), .30, 1)
+		return clampFloat(.50+.50*(.50*t.schooling+.50*t.chase), .30, 1)
 	case "jig":
-		return groundbaitClamp(.60+.40*(.55*t.ambush+.45*t.chase), .30, 1)
+		return clampFloat(.60+.40*(.55*t.ambush+.45*t.chase), .30, 1)
 	default:
 		return .55
 	}
@@ -340,9 +340,9 @@ func marineDepthMatch(c fishRollContext, t marineFishTraits) float64 {
 	if c.marineLayerKnown {
 		layer = normalizeWaterLayer(c.marineLayer)
 	} else if c.spotEnv.Known && c.spotEnv.DepthM > 0 {
-		layer = groundbaitClamp(c.spotEnv.DepthM/220, 0, 1)
+		layer = clampFloat(c.spotEnv.DepthM/220, 0, 1)
 	}
-	return groundbaitClamp(1-math.Abs(layer-.58*t.pit-.20*t.ambush), .25, 1)
+	return clampFloat(1-math.Abs(layer-.58*t.pit-.20*t.ambush), .25, 1)
 }
 
 // fishHuntReadiness 根据水域模式分派：淡水用窝料，海图用声呐区号和搜索动作。
@@ -417,16 +417,16 @@ func (s *Server) fishMarineHuntReadiness(ctx context.Context, key string, c fish
 		}
 	}
 	out.P = .65*(1-math.Exp(-h.ActiveSeconds/720)) + .35*(1-math.Exp(-float64(h.ValidBites)/12))
-	out.P = groundbaitClamp(out.P, 0, 1)
-	out.A = groundbaitClamp(zoneMatch*(.35+.45*sonar+.20*out.P)*(.55+.45*action), 0, 1)
+	out.P = clampFloat(out.P, 0, 1)
+	out.A = clampFloat(zoneMatch*(.35+.45*sonar+.20*out.P)*(.55+.45*action), 0, 1)
 	env := s.fishBiteEnvironmentWeight(ctx, key, c)
-	eco := groundbaitClamp((env-.35)/1.65, 0, 1)
-	out.E = groundbaitClamp(.70*eco+.30*.35, 0, 1)
+	eco := clampFloat((env-.35)/1.65, 0, 1)
+	out.E = clampFloat(.70*eco+.30*.35, 0, 1)
 	water := fishWaterConditionsFor(s.cachedFishEcology(ctx, c, key), c)
-	lure := groundbaitClamp((s.fishLureWeight(s.cachedFishEcology(ctx, c, key), c, water)-.45)/1.05, 0, 1)
-	out.G = groundbaitClamp(.45*lure+.35*action+.20*depth, 0, 1)
-	k := groundbaitClamp(.5+c.skill.EcologyInterest*2+c.skill.TrophyLuck*2, 0, 1)
-	out.Q = groundbaitClamp(out.E*out.G*(.25+.75*out.P)*(.90+.10*k), 0, 1)
+	lure := clampFloat((s.fishLureWeight(s.cachedFishEcology(ctx, c, key), c, water)-.45)/1.05, 0, 1)
+	out.G = clampFloat(.45*lure+.35*action+.20*depth, 0, 1)
+	k := clampFloat(.5+c.skill.EcologyInterest*2+c.skill.TrophyLuck*2, 0, 1)
+	out.Q = clampFloat(out.E*out.G*(.25+.75*out.P)*(.90+.10*k), 0, 1)
 	out.Comp = h.CompFish > 0 && float64(time.Now().Unix()) <= h.CompUntil
 	switch {
 	case out.A < .25 || out.E < .25 || out.G < .25:
@@ -457,19 +457,19 @@ func (s *Server) fishLureHuntReadiness(ctx context.Context, key string, c fishRo
 	s.huntTouch(h)
 
 	out.P = .65*(1-math.Exp(-h.ActiveSeconds/720)) + .35*(1-math.Exp(-float64(h.ValidBites)/12))
-	out.P = groundbaitClamp(out.P, 0, 1)
+	out.P = clampFloat(out.P, 0, 1)
 	env := s.fishBiteEnvironmentWeight(ctx, key, c)
-	eco := groundbaitClamp((env-.35)/1.65, 0, 1)
-	out.E = groundbaitClamp(.70*eco+.30*.55, 0, 1)
+	eco := clampFloat((env-.35)/1.65, 0, 1)
+	out.E = clampFloat(.70*eco+.30*.55, 0, 1)
 	water := fishWaterConditionsFor(s.cachedFishEcology(ctx, c, key), c)
-	lure := groundbaitClamp((s.fishLureWeight(s.cachedFishEcology(ctx, c, key), c, water)-.45)/1.05, 0, 1)
+	lure := clampFloat((s.fishLureWeight(s.cachedFishEcology(ctx, c, key), c, water)-.45)/1.05, 0, 1)
 	action := lureHuntActionQuality(c)
-	out.G = groundbaitClamp(.70*lure+.20*action+.10*fishMotionConditionWeight(
+	out.G = clampFloat(.70*lure+.20*action+.10*fishMotionConditionWeight(
 		s.cachedFishEcology(ctx, c, key), c, water), 0, 1)
-	out.A = groundbaitClamp(.28+.55*out.P+.12*lure+.05*action, 0, 1)
+	out.A = clampFloat(.28+.55*out.P+.12*lure+.05*action, 0, 1)
 	// 路亚的 Q 是“搜索质量”，不是窝料发窝质量：持续搜索、拟饵匹配和
 	// 环境适配共同决定是否进入聚鱼/巨物阶段。
-	out.Q = groundbaitClamp(.45*out.A+.25*out.E+.30*out.G, 0, 1)
+	out.Q = clampFloat(.45*out.A+.25*out.E+.30*out.G, 0, 1)
 	out.Comp = h.CompFish > 0 && float64(time.Now().Unix()) <= h.CompUntil
 
 	switch {
@@ -491,7 +491,7 @@ func lureHuntActionQuality(c fishRollContext) float64 {
 	}
 	if c.runtime != nil && c.runtime.lureKnown {
 		weight := lureActionTypeWeight(c.runtime.lure.Type, c.lureAction)
-		return groundbaitClamp((weight-.80)/.54, 0, 1)
+		return clampFloat((weight-.80)/.54, 0, 1)
 	}
 	return .55
 }
@@ -502,9 +502,9 @@ func hookScore(spec gearPhysicsSpec) float64 {
 	if !spec.HookPresent {
 		return .5
 	}
-	size := groundbaitClamp(float64(spec.HookSize)/33.0, 0, 1)
-	length := groundbaitClamp((spec.HookLengthMM-1.8)/(76.0-1.8), 0, 1)
-	return groundbaitClamp(.65*size+.35*length, 0, 1)
+	size := clampFloat(float64(spec.HookSize)/33.0, 0, 1)
+	length := clampFloat((spec.HookLengthMM-1.8)/(76.0-1.8), 0, 1)
+	return clampFloat(.65*size+.35*length, 0, 1)
 }
 
 // hookGapeG 是钩型的参考入口容量。这里只用于软匹配，不再作为派鱼硬上限。
@@ -580,7 +580,7 @@ func hookSolidHoldAt(solid float64, weightG int64, spec gearPhysicsSpec) (float6
 		// 鱼才按超载程度降低保持率。
 		return solid, hold
 	}
-	return solid, groundbaitClamp(.98-.30*(r-1), .75, .98)
+	return solid, clampFloat(.98-.30*(r-1), .75, .98)
 }
 
 // hookSpawnCompatibility 是发鱼阶段的几何软匹配权重，只描述鱼重与钩入口容量
@@ -596,12 +596,12 @@ func hookSpawnCompatibility(weightG int64, spec gearPhysicsSpec) float64 {
 	}
 	r := float64(weightG) / gape
 	if r < .25 {
-		return groundbaitClamp(.35+2.6*r, .35, 1)
+		return clampFloat(.35+2.6*r, .35, 1)
 	}
 	if r <= 1 {
 		return 1
 	}
-	return groundbaitClamp(1/(1+.80*(r-1)), .10, 1)
+	return clampFloat(1/(1+.80*(r-1)), .10, 1)
 }
 
 // applyHookSpawnMatch 对非蓝冠档位应用钩型软匹配，并同比缩放 w4，保持蓝冠
@@ -610,7 +610,7 @@ func applyHookSpawnMatch(w1, w2, w3, w4 *float64, compat [4]float64, strength fl
 	if w1 == nil || w2 == nil || w3 == nil || w4 == nil || strength <= 0 {
 		return
 	}
-	strength = groundbaitClamp(strength, 0, 2)
+	strength = clampFloat(strength, 0, 2)
 	baseNonBlue := *w1 + *w2 + *w3
 	if baseNonBlue <= 0 {
 		return
@@ -619,8 +619,8 @@ func applyHookSpawnMatch(w1, w2, w3, w4 *float64, compat [4]float64, strength fl
 	weights := [3]*float64{w1, w2, w3}
 	matchedNonBlue := 0.0
 	for i := 0; i < 3; i++ {
-		c := groundbaitClamp(compat[i], 0, 1)
-		c = groundbaitClamp(1-strength*(1-c), .02, 1)
+		c := clampFloat(compat[i], 0, 1)
+		c = clampFloat(1-strength*(1-c), .02, 1)
 		adjusted[i] = c
 		matchedNonBlue += *weights[i] * c
 	}
@@ -723,21 +723,21 @@ func (s *Server) fishFreshwaterHuntReadiness(ctx context.Context, key string, c 
 	}
 	S := s.groundbaitStrength(gb.units)
 	overdose := s.groundbaitOverdoseP(gb.units)
-	out.A = groundbaitClamp(S*overdose, 0, 1)
+	out.A = clampFloat(S*overdose, 0, 1)
 	m := s.groundbaitSpeciesMultiplier(ctx, c, gb, key, S, overdose)
 	capM := s.tunableF("groundbait_cap", 2.60)
 	if capM <= 1.01 {
 		capM = 2.60
 	}
-	out.G = groundbaitClamp((m-1)/(capM-1), 0, 1)
+	out.G = clampFloat((m-1)/(capM-1), 0, 1)
 
 	env := s.fishBiteEnvironmentWeight(ctx, key, c)
-	eco := groundbaitClamp((env-0.35)/1.65, 0, 1)
-	out.E = groundbaitClamp(.70*eco+.30*s.fishHuntBaitMatch(ctx, key, c), 0, 1)
+	eco := clampFloat((env-0.35)/1.65, 0, 1)
+	out.E = clampFloat(.70*eco+.30*s.fishHuntBaitMatch(ctx, key, c), 0, 1)
 	out.P = .65*(1-math.Exp(-h.ActiveSeconds/720)) + .35*(1-math.Exp(-float64(h.ValidBites)/12))
-	out.P = groundbaitClamp(out.P, 0, 1)
-	k := groundbaitClamp(.5+c.skill.EcologyInterest*2+c.skill.TrophyLuck*2, 0, 1)
-	out.Q = groundbaitClamp(out.E*out.G*(.25+.75*out.P)*(.90+.10*k), 0, 1)
+	out.P = clampFloat(out.P, 0, 1)
+	k := clampFloat(.5+c.skill.EcologyInterest*2+c.skill.TrophyLuck*2, 0, 1)
+	out.Q = clampFloat(out.E*out.G*(.25+.75*out.P)*(.90+.10*k), 0, 1)
 	out.Comp = h.CompFish > 0 && float64(time.Now().Unix()) <= h.CompUntil
 
 	switch {
@@ -812,7 +812,7 @@ func (s *Server) fishHuntWeights(mode, stage int, h *fishHuntState, trophyLuck f
 		case h.Pity >= 30:
 			w3 *= 1.5
 		}
-		w3 *= 1 + groundbaitClamp(trophyLuck, 0, .5)
+		w3 *= 1 + clampFloat(trophyLuck, 0, .5)
 		if comp {
 			w3 *= 1.3
 			if h.CompGrade >= 4 {

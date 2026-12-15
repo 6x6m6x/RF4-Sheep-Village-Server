@@ -5,6 +5,59 @@ import {
 } from '../core.js';
 import { itemIcon } from '../widgets.js';
 
+// 限时封禁：可设期限/理由、提前解封；未改时间时保留原始 Unix 秒（分钟控件精度）。
+function toLocalInput(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+function openBanDialog(p, reload) {
+  const permanent = p.banned && !p.ban_until;
+  const mode = h('select', { class: 'input' },
+    h('option', { value: 'timed', text: '限时封禁', selected: !permanent }),
+    h('option', { value: 'permanent', text: '永久封禁', selected: permanent }));
+  const originalUntil = p.ban_until || 0;
+  const originalLocal = toLocalInput(originalUntil);
+  const until = h('input', { class: 'input', type: 'datetime-local', value: originalLocal });
+  const dateField = h('label', { class: 'field', hidden: permanent }, '解封时间', until);
+  mode.onchange = () => { dateField.hidden = mode.value === 'permanent'; };
+  const reason = h('textarea', { class: 'textarea', rows: 6,
+    style: { resize: 'vertical', width: '100%' } }, p.ban_reason || '');
+  const count = h('small', { class: 'muted', style: { fontVariantNumeric: 'tabular-nums' } });
+  const updateCount = () => {
+    const length = [...reason.value].length;
+    count.textContent = length + ' / 600';
+    reason.setCustomValidity(length > 600 ? '理由最多 600 字' : '');
+  };
+  reason.oninput = updateCount;
+  updateCount();
+  dialog({
+    title: p.banned ? `编辑封禁 · ${p.name}` : `封禁「${p.name}」`,
+    desc: '封禁后玩家无法登录；期限与理由会在登录时展示给玩家。',
+    body: h('div', { class: 'stack' },
+      h('label', { class: 'field' }, '封禁方式', mode), dateField,
+      h('label', { class: 'field' }, '封禁理由（玩家可见）', reason),
+      h('div', { class: 'row', style: { justifyContent: 'space-between', gap: '1em' } },
+        h('small', { class: 'muted', text: '理由最多 600 字；留空显示“未提供”。' }), count)),
+    actions: [
+      { label: '取消', kind: 'ghost' },
+      { label: p.banned ? '保存' : '封禁', kind: 'danger solid', onClick: async () => {
+        const timed = mode.value === 'timed';
+        let end = 0;
+        if (timed) end = until.value === originalLocal ? originalUntil : Math.floor(Date.parse(until.value) / 1000);
+        if (timed && !(end > Date.now() / 1000)) {
+          until.focus();
+          throw new Error('解封时间必须晚于当前时间');
+        }
+        if (!reason.reportValidity()) throw new Error('理由最多 600 字');
+        await post('/api/players/ban', { uid: p.uid, banned: true, ban_until: end, ban_reason: reason.value.trim() });
+        toast(p.banned ? '封禁已更新' : '已封禁');
+        reload();
+      } },
+    ],
+  });
+}
+
 const TABS = [['profile', '概况'], ['items', '背包'], ['keepnet', '护鱼网'], ['records', '图鉴补录'], ['skills', '技能'], ['mail', '邮箱']];
 const GRADE = ['未钓到', '钓到过', '达标', '星级', '蓝冠'];
 const cents = (v) => (Number(v || 0) / 100).toFixed(2).replace(/\.00$/, '');
@@ -86,11 +139,14 @@ function playerDetail(p, tab) {
         if (!(await confirmDialog({ title: `把「${p.name}」踢下线？`, desc: '玩家会被断开连接，可以马上重新登录。', confirm: '踢下线' }))) return;
         try { await post('/api/players/kick', { uid: p.uid }); toast('已踢下线'); } catch (e) { toast(errText(e), 'bad'); }
       }, 'sm'),
-      btn(p.banned ? '解除封禁' : '封禁', async () => {
-        const ban = !p.banned;
-        if (!(await confirmDialog({ title: ban ? `封禁「${p.name}」？` : `解除对「${p.name}」的封禁？`, desc: ban ? '封禁后这个玩家无法登录游戏。' : '解除后玩家可以正常登录。', confirm: ban ? '封禁' : '解除封禁', danger: ban }))) return;
-        try { await post('/api/players/ban', { uid: p.uid, banned: ban }); toast(ban ? '已封禁' : '已解除封禁'); reload(); } catch (e) { toast(errText(e), 'bad'); }
-      }, p.banned ? 'sm' : 'danger sm')));
+      btn(p.banned ? '编辑封禁' : '封禁', () => openBanDialog(p, reload), p.banned ? 'sm' : 'danger sm', { icon: 'lock' }),
+      p.banned ? btn('解除封禁', async () => {
+        if (!(await confirmDialog({ title: `解除对「${p.name}」的封禁？`, desc: '解除后玩家可以正常登录。', confirm: '解除封禁' }))) return;
+        try { await post('/api/players/ban', { uid: p.uid, banned: false }); toast('已解除封禁'); reload(); } catch (e) { toast(errText(e), 'bad'); }
+      }, 'sm', { icon: 'check' }) : null));
+  const banDetails = p.banned ? h('div', { class: 'muted small', style: { whiteSpace: 'pre-wrap', marginTop: '4px' } },
+    `封禁：${p.ban_until ? '至 ' + timeText(p.ban_until) : '永久'} · 理由：${p.ban_reason || '—'}`) : null;
+  if (banDetails) head.querySelector('.grow').append(banDetails);
   const counts = { items: p.item_count, keepnet: p.keepnet_count, mail: p.mail_count };
   const card = h('div', { class: 'card card-pad' }, head,
     tabs(TABS.map(([k, l]) => [k, l, counts[k]]), tab, show), pane);

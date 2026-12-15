@@ -135,7 +135,7 @@ func hCheckTicket(ctx *Ctx) ([]byte, bool) {
 			continue
 		}
 		if row.TypeID != boatTicketTypeID {
-			ctx.Log.Info("3/7 该物品不是船票", "guid", guidShort(g), "type", row.TypeID)
+			ctx.Log.Info("3/7 该物品不是船票", "guid", shortGUID(g), "type", row.TypeID)
 			continue
 		}
 		def, derr := srv.DB.GetItemDef(cctx, row.NumericID)
@@ -145,28 +145,28 @@ func hCheckTicket(ctx *Ctx) ([]byte, bool) {
 		if def != nil {
 			if st, ok := defAttrU64(def, boatTicketStationAttr); ok && station > 0 && st != station {
 				ctx.Log.Warn("3/7 票站点与请求站点不一致，拒绝上船",
-					"ticket_station", st, "request_station", station, "guid", guidShort(g))
+					"ticket_station", st, "request_station", station, "guid", shortGUID(g))
 				continue
 			}
 		}
 		if !srv.ticketLevelOK(ctx, def) {
 			ctx.Log.Warn("3/7 票不属于当前地图，拒绝上船",
-				"guid", guidShort(g), "item", row.ItemID,
+				"guid", shortGUID(g), "item", row.ItemID,
 				"ticket_level", ticketLevelOf(def), "current_level", srv.currentLevel(ctx.Sess.Userid))
 			continue
 		}
 		// 选中票即开始租用：写入 knpoijanngk / 租期 / 时效对象并落库。
 		if srv.startTicketRent(ctx, row, def) {
-			ctx.Log.Info("3/7 船票开始租用", "guid", guidShort(g), "item", row.ItemID)
+			ctx.Log.Info("3/7 船票开始租用", "guid", shortGUID(g), "item", row.ItemID)
 		}
 		tree, terr := srv.ItemToTree(cctx, row)
 		if terr != nil {
-			ctx.Log.Warn("3/7 船票物化失败", "guid", guidShort(g), "err", terr)
+			ctx.Log.Warn("3/7 船票物化失败", "guid", shortGUID(g), "err", terr)
 			continue
 		}
 		body, berr := proto.EncodeValue(tree, ctx.Sess.Table())
 		if berr != nil {
-			ctx.Log.Warn("3/7 编码失败", "guid", guidShort(g), "err", berr)
+			ctx.Log.Warn("3/7 编码失败", "guid", shortGUID(g), "err", berr)
 			continue
 		}
 		// 客户端构造租用记录读的是本地票对象，必须在回包前把"租用中"推给它，
@@ -174,7 +174,7 @@ func hCheckTicket(ctx *Ctx) ([]byte, bool) {
 		ctx.Sess.Push(4, 21, proto.Args524(proto.GuidArr([]string{row.GUID})))
 		ctx.Sess.Push(4, 22, proto.Args(proto.S("61"), tree))
 		srv.markPlayerBoarded(ctx, tree)
-		ctx.Log.Info("3/7 验票通过", "guid", guidShort(g), "item", row.ItemID, "station", station)
+		ctx.Log.Info("3/7 验票通过", "guid", shortGUID(g), "item", row.ItemID, "station", station)
 		return body, true
 	}
 
@@ -244,7 +244,7 @@ func (s *Server) pickStationTicket(ctx *Ctx, station uint64) *proto.Value {
 			continue
 		}
 		if rented {
-			ctx.Log.Info("3/7 按站点选票：已开始租用", "guid", guidShort(g), "item", row.ItemID)
+			ctx.Log.Info("3/7 按站点选票：已开始租用", "guid", shortGUID(g), "item", row.ItemID)
 		}
 		ctx.Sess.Push(4, 21, proto.Args524(proto.GuidArr([]string{row.GUID})))
 		ctx.Sess.Push(4, 22, proto.Args(proto.S("61"), tree))
@@ -340,7 +340,7 @@ func (s *Server) startTicketRent(ctx *Ctx, row *store.Item, def *store.ItemDef) 
 	}
 	if uerr := db.UpdateItemFields(ctx.Sess.pushCtx(), row.GUID, fj, row.Qty, row.Durability,
 		row.Workmanship, row.RigGUID); uerr != nil {
-		ctx.Log.Warn("3/7 租用状态落库失败", "guid", guidShort(row.GUID), "err", uerr)
+		ctx.Log.Warn("3/7 租用状态落库失败", "guid", shortGUID(row.GUID), "err", uerr)
 		return false
 	}
 	row.FieldsJSON = fj
@@ -447,12 +447,12 @@ func (s *Server) repairActiveTicketAnchor(ctx *Ctx, row *store.Item, fields []pr
 	}
 	if err := s.DB.UpdateItemFields(ctx.Sess.pushCtx(), row.GUID, fj, row.Qty, row.Durability,
 		row.Workmanship, row.RigGUID); err != nil {
-		ctx.Log.Warn("3/7 修复船票世界时钟锚点失败", "guid", guidShort(row.GUID), "err", err)
+		ctx.Log.Warn("3/7 修复船票世界时钟锚点失败", "guid", shortGUID(row.GUID), "err", err)
 		return fields
 	}
 	row.FieldsJSON = fj
 	ctx.Log.Info("3/7 修复船票世界时钟锚点",
-		"guid", guidShort(row.GUID), "anchor", want, "old_anchor", oldAnchor)
+		"guid", shortGUID(row.GUID), "anchor", want, "old_anchor", oldAnchor)
 	return fields
 }
 
@@ -510,7 +510,7 @@ func (s *Session) pushTicketRemaining() {
 		// 先"移除"再"添加"，强制客户端替换物品对象并重建提示。
 		s.Push(4, 21, proto.Args524(proto.GuidArr([]string{g})))
 		s.Push(4, 22, proto.Args(proto.S("61"), tree))
-		s.log.Info("船票剩余分钟推送", "guid", guidShort(g), "remain", remain, "dur", dur)
+		s.log.Info("船票剩余分钟推送", "guid", shortGUID(g), "remain", remain, "dur", dur)
 	}
 }
 
@@ -568,7 +568,7 @@ func (s *Session) expireRentalTickets() {
 			continue
 		}
 		if uerr := s.Srv.DB.UpdateItemFields(cctx, g, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID); uerr != nil {
-			s.log.Error("船票到期状态写回失败", "guid", guidShort(g), "err", uerr)
+			s.log.Error("船票到期状态写回失败", "guid", shortGUID(g), "err", uerr)
 			continue
 		}
 		tree, terr := s.Srv.ItemToTree(cctx, row)
@@ -580,7 +580,7 @@ func (s *Session) expireRentalTickets() {
 		}
 		s.Push(4, 21, proto.Args524(proto.GuidArr([]string{g})))
 		s.Push(4, 22, proto.Args(proto.S("61"), tree))
-		s.log.Info("船票到期，已取消使用中", "guid", guidShort(g), "dur", dur)
+		s.log.Info("船票到期，已取消使用中", "guid", shortGUID(g), "dur", dur)
 	}
 }
 
@@ -630,6 +630,6 @@ func cleanupConsumedTickets(ctx *Ctx) {
 			continue
 		}
 		s.Push(4, 21, proto.Args524(proto.GuidArr([]string{g})))
-		s.log.Info("已消耗船票已删除", "guid", guidShort(g))
+		s.log.Info("已消耗船票已删除", "guid", shortGUID(g))
 	}
 }

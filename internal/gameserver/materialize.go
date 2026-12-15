@@ -2,7 +2,6 @@ package gameserver
 
 import (
 	"context"
-	"math"
 
 	"rf4server/internal/proto"
 	"rf4server/internal/store"
@@ -67,53 +66,31 @@ func (s *Server) materializeSubObjects(ctx context.Context, attrs map[string]any
 			continue
 		}
 		s.applyDefAttrs(subDef, cls.Class, obj)
-		setHex := func(cs, v string) {
-			if idx := fieldIdxByCS(cls.Class, cs); idx >= 0 && idx < len(obj.Fields) {
-				obj.Fields[idx].Hex = v
-			}
-		}
-		setNum := func(cs string, v uint64) {
-			if idx := fieldIdxByCS(cls.Class, cs); idx >= 0 && idx < len(obj.Fields) {
-				obj.Fields[idx].Num = ptrU64(v)
-			}
-		}
-		setFloat := func(cs string, v float64) {
-			idx := fieldIdxByCS(cls.Class, cs)
-			if idx < 0 {
-				return
-			}
-			if fieldIsFloat(cls.Class, idx) {
-				obj.Fields[idx].Float = v
-				return
-			}
-			if fieldOpAt(cls.Class, idx) == "U32" {
-				obj.Fields[idx].Num = ptrU64(uint64(math.Float32bits(float32(v))))
-			}
-		}
-		setHex(csGUID, uuidLike(hostGUID, key)) // guid
-		setNum(csNumericID, uint64(subDef.NumericID))
-		setHex(csParent, hostGUID) // parent
-		setNum(csSlotEnum, 4)      // 装配子实例容器=rig
+		b := wireObjBuilder{class: cls.Class, obj: obj}
+		b.setHexByCS(csGUID, uuidLike(hostGUID, key)) // guid
+		b.setNumIfInRange(csNumericID, uint64(subDef.NumericID))
+		b.setHexByCS(csParent, hostGUID) // parent
+		b.setNumIfInRange(csSlotEnum, 4) // 装配子实例容器=rig
 		if base, ok := cfg["hgaijieklek"].(float64); ok {
-			setNum(csStateEnum, uint64(base)|subMountFlag)
+			b.setNumIfInRange(csStateEnum, uint64(base)|subMountFlag)
 		} else if defFlags, ok := defAttrU64(subDef, "hgaijieklek"); ok {
-			setNum(csStateEnum, defFlags|subMountFlag)
+			b.setNumIfInRange(csStateEnum, defFlags|subMountFlag)
 		}
-		setFloat(csWorkmanship, workmanship)
+		b.setFloatByCS(csWorkmanship, workmanship)
 		if subDef.Category == reelPartCatBearing || subDef.Category == reelPartCatRodHandle {
-			setFloat(csDurability, 1)
+			b.setFloatByCS(csDurability, 1)
 		} else {
-			setFloat(csDurability, durability)
+			b.setFloatByCS(csDurability, durability)
 		}
 		if strength, ok := strengthBitsFor(subDef, durability); ok && strength > 0 {
-			setFloat(csStrength, strength)
+			b.setFloatByCS(csStrength, strength)
 		}
 		// 刹车片的曳力来自母轮嵌套配置 mlfjkaoicdn.omghfmdfjpc，
 		// 不能使用母轮顶层强度或子定义的同名字段。
 		if subDef.Category == 9 {
 			if bits, ok := cfg["omghfmdfjpc"].(float64); ok {
 				strength := float64(proto.F32FromBits(uint32(bits))) * workmanship
-				setFloat(csDragForce, strength)
+				b.setFloatByCS(csDragForce, strength)
 			}
 		}
 		out[key] = obj
@@ -174,40 +151,18 @@ func (s *Server) lureHookAt(ctx context.Context, attrs map[string]any, lureGUID 
 		return nil
 	}
 	s.applyDefAttrs(subDef, cls.Class, obj)
-	setHex := func(cs, v string) {
-		if idx := fieldIdxByCS(cls.Class, cs); idx >= 0 && idx < len(obj.Fields) {
-			obj.Fields[idx].Hex = v
-		}
-	}
-	setNum := func(cs string, v uint64) {
-		if idx := fieldIdxByCS(cls.Class, cs); idx >= 0 && idx < len(obj.Fields) {
-			obj.Fields[idx].Num = ptrU64(v)
-		}
-	}
-	setFloat := func(cs string, v float64) {
-		idx := fieldIdxByCS(cls.Class, cs)
-		if idx < 0 {
-			return
-		}
-		if fieldIsFloat(cls.Class, idx) {
-			obj.Fields[idx].Float = v
-			return
-		}
-		if fieldOpAt(cls.Class, idx) == "U32" {
-			obj.Fields[idx].Num = ptrU64(uint64(math.Float32bits(float32(v))))
-		}
-	}
-	setHex(csGUID, uuidLike(lureGUID, key))
-	setNum(csNumericID, uint64(subDef.NumericID))
-	setHex(csParent, lureGUID)
-	setNum(csSlotEnum, 4)
+	b := wireObjBuilder{class: cls.Class, obj: obj}
+	b.setHexByCS(csGUID, uuidLike(lureGUID, key))
+	b.setNumIfInRange(csNumericID, uint64(subDef.NumericID))
+	b.setHexByCS(csParent, lureGUID)
+	b.setNumIfInRange(csSlotEnum, 4)
 	if base, ok := cfg["hgaijieklek"].(float64); ok {
-		setNum(csStateEnum, uint64(base))
+		b.setNumIfInRange(csStateEnum, uint64(base))
 	}
-	setFloat(csWorkmanship, workmanship)
-	setFloat(csDurability, durability)
+	b.setFloatByCS(csWorkmanship, workmanship)
+	b.setFloatByCS(csDurability, durability)
 	if strength, ok := strengthBitsFor(subDef, durability); ok && strength > 0 {
-		setFloat(csStrength, strength)
+		b.setFloatByCS(csStrength, strength)
 	}
 	return obj
 }

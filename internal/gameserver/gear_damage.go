@@ -286,8 +286,8 @@ func (s *Server) breakLineOrRodWithLineOut(ctx context.Context, uid int64, rodGU
 	}
 	if report.category != 0 {
 		if s.log != nil {
-			s.log.Info("17/9 按客户端上报断件", "rod", guidShort(rodGUID),
-				"reported", guidShort(reportedGUID), "category", report.category)
+			s.log.Info("17/9 按客户端上报断件", "rod", shortGUID(rodGUID),
+				"reported", shortGUID(reportedGUID), "category", report.category)
 		}
 		switch {
 		case report.category == catHook:
@@ -924,11 +924,11 @@ func (s *Server) resolveGearBreak(ctx context.Context, uid int64, rodGUID, repor
 		}
 		if s.log != nil {
 			kg2 := func(v float64) float64 { return math.Round(v*100) / 100 }
-			s.log.Info("17/9 断件裁决", "rod", guidShort(rodGUID), "part", best.part,
+			s.log.Info("17/9 断件裁决", "rod", shortGUID(rodGUID), "part", best.part,
 				"drag_setting", setting, "kg", kg2(best.kg), "rod_kg", kg2(spec.RodPowerKg),
 				"line_kg", kg2(spec.LineStrengthKg), "leader_kg", kg2(spec.LeaderStrengthKg),
 				"hook_kg", kg2(spec.HookStrengthKg),
-				"reel_lock_kg", kg2(spec.ReelDragKg), "reported", guidShort(reportedGUID))
+				"reel_lock_kg", kg2(spec.ReelDragKg), "reported", shortGUID(reportedGUID))
 		}
 		return gearBreakDecision{Part: best.part, GUID: best.guid, Category: best.category}, nil
 	}
@@ -1640,8 +1640,8 @@ func (s *Server) breakRodTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 		// f3 是陈旧引用（线已被拆回背包或挂到别的竿）：只清引用不动物品，
 		// 否则会把玩家手里的线改短甚至删掉。lineRow 置空走"无主线"分支。
 		if s.log != nil {
-			s.log.Info("断竿跳过陈旧主线引用", "rod", guidShort(rodGUID),
-				"line", guidShort(lineGUID), "container", lineRow.Container)
+			s.log.Info("断竿跳过陈旧主线引用", "rod", shortGUID(rodGUID),
+				"line", shortGUID(lineGUID), "container", lineRow.Container)
 		}
 		lineRow = nil
 	}

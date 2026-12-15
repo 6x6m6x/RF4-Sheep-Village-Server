@@ -1078,34 +1078,10 @@ func (s *Server) buildPartInstance(ctx context.Context, host *store.Item, sysID,
 	if err != nil {
 		return nil, err
 	}
-	setGUID := func() {
-		if idx := fieldIdxByCS(cls.Class, csGUID); idx >= 0 {
-			obj.Fields[idx].Hex = childGUID
-		} else if fieldOpAt(cls.Class, 0) == "GUID16" {
-			obj.Fields[0].Hex = childGUID
-		}
-	}
-	setNum := func(cs string, v uint64) {
-		if idx := fieldIdxByCS(cls.Class, cs); idx >= 0 {
-			obj.Fields[idx].Num = ptrU64(v)
-		}
-	}
-	setFloat := func(cs string, v float64) {
-		idx := fieldIdxByCS(cls.Class, cs)
-		if idx < 0 {
-			return
-		}
-		if fieldIsFloat(cls.Class, idx) {
-			obj.Fields[idx].Float = v
-			return
-		}
-		if fieldOpAt(cls.Class, idx) == "U32" {
-			obj.Fields[idx].Num = ptrU64(uint64(math.Float32bits(float32(v))))
-		}
-	}
-	setGUID()
-	setNum(csNumericID, uint64(def.NumericID))
-	setNum(csSlotEnum, 4)
+	b := wireObjBuilder{class: cls.Class, obj: obj}
+	b.setGUID(childGUID)
+	b.setNumByCS(csNumericID, uint64(def.NumericID))
+	b.setNumByCS(csSlotEnum, 4)
 	s.applyDefAttrs(def, cls.Class, obj)
 	base := u64Of(firstNonNil(obj.Fields, fieldIdxByCS(cls.Class, csStateEnum)).Num)
 	if base == 0 {
@@ -1113,15 +1089,15 @@ func (s *Server) buildPartInstance(ctx context.Context, host *store.Item, sysID,
 			base = defBits
 		}
 	}
-	setFloat(csWorkmanship, host.Workmanship)
-	setFloat(csDurability, host.Durability)
+	b.setFloatByCS(csWorkmanship, host.Workmanship)
+	b.setFloatByCS(csDurability, host.Durability)
 	if idx := fieldIdxByCS(cls.Class, csStateEnum); idx >= 0 {
 		obj.Fields[idx].Num = ptrU64(base | subMountFlag)
 	}
 	// 替换摩擦片时必须把定义中的实际制动力写进 147.f0；只写 numeric_id
 	// 会让客户端显示更换成功，但收到一个 0kg 摩擦片并一直等待有效模型。
 	if def.Category == 9 {
-		setFloat(csDragForce, itemDefF32(def, gearAttrDragMax)*host.Workmanship)
+		b.setFloatByCS(csDragForce, itemDefF32(def, gearAttrDragMax)*host.Workmanship)
 	}
 	if idx := fieldIdxByCS(cls.Class, csParent); idx >= 0 {
 		obj.Fields[idx].Hex = host.GUID

@@ -338,6 +338,33 @@ func TestEnsureRarityMilestonesBackfillsCrossedTiers(t *testing.T) {
 	}
 }
 
+func TestRarityMilestoneRestoresMissingMarker(t *testing.T) {
+	t.Parallel()
+	s, db := newRigTestServer(t)
+	ctx := t.Context()
+	const uid int64 = 777001
+	if _, err := db.EnsureProfile(ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	// 奖座已移到小屋，缺少发放标记时也不能再发一枚。
+	m := rarityMilestone{Species: 3, ItemID: "statuette_fisherman_3"}
+	if _, err := s.CreateItem(ctx, uid, m.ItemID, "house", 1); err != nil {
+		t.Fatal(err)
+	}
+	if it, err := s.issueRarityMilestone(ctx, uid, rarityKindRare, m); err != nil {
+		t.Fatal(err)
+	} else if it != nil {
+		t.Fatalf("已有奖座却又发了一枚: %+v", it)
+	}
+	if n := countOwnedItem(t, s, uid, m.ItemID); n != 1 {
+		t.Fatalf("补标记后应仍有 1 枚奖座，实得 %d", n)
+	}
+	key := fmt.Sprintf("rarity-milestone:%d:rare:3", uid)
+	if v, ok, err := db.KVGet(ctx, key); err != nil || !ok || v != "present" {
+		t.Fatalf("应补写 present 标记，实得 %q, ok=%v, err=%v", v, ok, err)
+	}
+}
+
 // 档位表必须和物品定义对齐：数量少一档或多一档，玩家就会拿到不存在的奖座，
 // 或者永远卡在某个档位不发。
 func TestRarityMilestoneLaddersMatchItemDefs(t *testing.T) {

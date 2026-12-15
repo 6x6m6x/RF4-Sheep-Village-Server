@@ -54,20 +54,12 @@ func (d *DB) ListSkills(ctx context.Context, uid int64) (map[int64]float64, erro
 
 // AddSkillPoints 增加熟练度（UPSERT 累加，0.1 显示格量化防浮点尾差）。
 func (d *DB) AddSkillPoints(ctx context.Context, uid, skillID int64, delta float64) error {
-	_, err := d.SQL.ExecContext(ctx, `
-		INSERT INTO skill(uid, skill_id, points) VALUES(?,?,MIN(ROUND(?*10)/10,?))
-		ON CONFLICT (uid, skill_id) DO UPDATE
-		SET points = MIN(ROUND((points + excluded.points)*10)/10, ?)`,
-		uid, skillID, delta, maxSkillPoints, maxSkillPoints)
-	return err
+	return addSkillPoints(ctx, d.SQL, uid, skillID, delta)
 }
 
 // GetSkillPointsTx 在事务内读取技能大类熟练度；无记录时返回 0。
 func (d *DB) GetSkillPointsTx(ctx context.Context, tx *sql.Tx, uid, skillID int64) (float64, error) {
-	var pts float64
-	err := tx.QueryRowContext(ctx,
-		`SELECT MIN(points, ?) FROM skill WHERE uid=? AND skill_id=?`,
-		maxSkillPoints, uid, skillID).Scan(&pts)
+	pts, err := readSkillPoints(ctx, tx, uid, skillID)
 	if err == sql.ErrNoRows {
 		return 0, nil
 	}
@@ -76,7 +68,11 @@ func (d *DB) GetSkillPointsTx(ctx context.Context, tx *sql.Tx, uid, skillID int6
 
 // AddSkillPointsTx 在事务内增加熟练度，供“扣物 + 加熟练度”原子提交使用。
 func (d *DB) AddSkillPointsTx(ctx context.Context, tx *sql.Tx, uid, skillID int64, delta float64) error {
-	_, err := tx.ExecContext(ctx, `
+	return addSkillPoints(ctx, tx, uid, skillID, delta)
+}
+
+func addSkillPoints(ctx context.Context, q dbtx, uid, skillID int64, delta float64) error {
+	_, err := q.ExecContext(ctx, `
 		INSERT INTO skill(uid, skill_id, points) VALUES(?,?,MIN(ROUND(?*10)/10,?))
 		ON CONFLICT (uid, skill_id) DO UPDATE
 		SET points = MIN(ROUND((points + excluded.points)*10)/10, ?)`,
@@ -138,24 +134,18 @@ func (d *DB) ListShortcuts(ctx context.Context, uid int64) ([]Shortcut, error) {
 
 // BindShortcut 绑定/解绑（guid 空串=解绑）。
 func (d *DB) BindShortcut(ctx context.Context, uid, slot int64, guid string) error {
-	tx, err := d.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	bindings, err := loadShortcutBindings(ctx, tx, uid)
-	if err != nil {
-		return err
-	}
-	if guid == "" {
-		delete(bindings, slot)
-	} else {
-		bindings[slot] = guid
-	}
-	if err := SaveShortcutsTx(ctx, tx, uid, bindings); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		bindings, err := loadShortcutBindings(ctx, tx, uid)
+		if err != nil {
+			return err
+		}
+		if guid == "" {
+			delete(bindings, slot)
+		} else {
+			bindings[slot] = guid
+		}
+		return SaveShortcutsTx(ctx, tx, uid, bindings)
+	})
 }
 
 // ---- 鱼护 keepnet ----
@@ -185,25 +175,7 @@ type KeepnetEntry struct {
 
 // KeepnetList 全量条目（按时间升序）。
 func (d *DB) KeepnetList(ctx context.Context, uid int64) ([]*KeepnetEntry, error) {
-	rows, err := d.SQL.QueryContext(ctx, `
-		SELECT echo_guid, uid, COALESCE(species,''), COALESCE(name_zh,''), weight_g, length_m,
-		       cat, COALESCE(keep_loc,''), COALESCE(keep_spot,0), COALESCE(keep_bait,''),
-		       COALESCE(keep_level,''), COALESCE(ts,0)
-		FROM keepnet_items WHERE uid=? ORDER BY ts`, uid)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*KeepnetEntry
-	for rows.Next() {
-		e := &KeepnetEntry{}
-		if err := rows.Scan(&e.EchoGUID, &e.UID, &e.Species, &e.NameZh, &e.WeightG, &e.LengthM,
-			&e.Cat, &e.KeepLoc, &e.KeepSpot, &e.KeepBait, &e.KeepLevel, &e.TS); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return keepnetList(ctx, d.SQL, uid)
 }
 
 // KeepnetInsert 入护。
@@ -221,7 +193,11 @@ func (d *DB) KeepnetInsert(ctx context.Context, e *KeepnetEntry) error {
 // KeepnetListTx KeepnetList 的事务版：制作扣料需要在同一事务内
 // "列出-匹配-消费"鱼护条目时使用（鱼护渔获当制作材料）。
 func (d *DB) KeepnetListTx(ctx context.Context, tx *sql.Tx, uid int64) ([]*KeepnetEntry, error) {
-	rows, err := tx.QueryContext(ctx, `
+	return keepnetList(ctx, tx, uid)
+}
+
+func keepnetList(ctx context.Context, q dbtx, uid int64) ([]*KeepnetEntry, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT echo_guid, uid, COALESCE(species,''), COALESCE(name_zh,''), weight_g, length_m,
 		       cat, COALESCE(keep_loc,''), COALESCE(keep_spot,0), COALESCE(keep_bait,''),
 		       COALESCE(keep_level,''), COALESCE(ts,0)
@@ -244,24 +220,17 @@ func (d *DB) KeepnetListTx(ctx context.Context, tx *sql.Tx, uid int64) ([]*Keepn
 
 // KeepnetGet 按 echo_guid 取。
 func (d *DB) KeepnetGet(ctx context.Context, uid int64, echoGUID string) (*KeepnetEntry, error) {
-	row := d.SQL.QueryRowContext(ctx, `
-		SELECT echo_guid, uid, COALESCE(species,''), COALESCE(name_zh,''), weight_g, length_m,
-		       cat, COALESCE(keep_loc,''), COALESCE(keep_spot,0), COALESCE(keep_bait,''),
-		       COALESCE(keep_level,''), COALESCE(ts,0)
-		FROM keepnet_items WHERE uid=? AND echo_guid=?`, uid, echoGUID)
-	e := &KeepnetEntry{}
-	err := row.Scan(&e.EchoGUID, &e.UID, &e.Species, &e.NameZh, &e.WeightG, &e.LengthM,
-		&e.Cat, &e.KeepLoc, &e.KeepSpot, &e.KeepBait, &e.KeepLevel, &e.TS)
-	if err != nil {
-		return nil, err
-	}
-	return e, nil
+	return keepnetGet(ctx, d.SQL, uid, echoGUID)
 }
 
 // KeepnetGetTx KeepnetGet 的事务版：标本制作等需要在同一事务内
 // "读取-校验-消费"鱼护条目时使用。
 func (d *DB) KeepnetGetTx(ctx context.Context, tx *sql.Tx, uid int64, echoGUID string) (*KeepnetEntry, error) {
-	row := tx.QueryRowContext(ctx, `
+	return keepnetGet(ctx, tx, uid, echoGUID)
+}
+
+func keepnetGet(ctx context.Context, q dbtx, uid int64, echoGUID string) (*KeepnetEntry, error) {
+	row := q.QueryRowContext(ctx, `
 		SELECT echo_guid, uid, COALESCE(species,''), COALESCE(name_zh,''), weight_g, length_m,
 		       cat, COALESCE(keep_loc,''), COALESCE(keep_spot,0), COALESCE(keep_bait,''),
 		       COALESCE(keep_level,''), COALESCE(ts,0)
@@ -280,17 +249,14 @@ func (d *DB) KeepnetDelete(ctx context.Context, uid int64, echoGUIDs []string) e
 	if len(echoGUIDs) == 0 {
 		return nil
 	}
-	tx, err := d.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, guid := range echoGUIDs {
-		if _, err := d.DeleteKeepnetTx(ctx, tx, uid, guid); err != nil {
-			return err
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		for _, guid := range echoGUIDs {
+			if _, err := d.DeleteKeepnetTx(ctx, tx, uid, guid); err != nil {
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // ---- 钓获日志 ----
@@ -428,15 +394,16 @@ func (d *DB) UpdateItemWire(ctx context.Context, guid, wireClass string, typeID 
 
 // UpdateItemFields 更新字段快照/数量/耐久/工艺/装配。
 func (d *DB) UpdateItemFields(ctx context.Context, guid string, fieldsJSON string, qty int64, durability, workmanship float64, rigGUID string) error {
-	_, err := d.SQL.ExecContext(ctx, `
-		UPDATE item SET fields_json=?, qty=?, durability=?, workmanship=?, rig_guid=?
-		WHERE guid=?`, fieldsJSON, qty, durability, workmanship, nullIfEmpty(rigGUID), guid)
-	return err
+	return updateItemFields(ctx, d.SQL, guid, fieldsJSON, qty, durability, workmanship, rigGUID)
 }
 
 // UpdateItemFieldsTx 在事务内更新字段快照、数量、耐久、工艺和装配。
 func (d *DB) UpdateItemFieldsTx(ctx context.Context, tx *sql.Tx, guid string, fieldsJSON string, qty int64, durability, workmanship float64, rigGUID string) error {
-	_, err := tx.ExecContext(ctx, `
+	return updateItemFields(ctx, tx, guid, fieldsJSON, qty, durability, workmanship, rigGUID)
+}
+
+func updateItemFields(ctx context.Context, q dbtx, guid string, fieldsJSON string, qty int64, durability, workmanship float64, rigGUID string) error {
+	_, err := q.ExecContext(ctx, `
 		UPDATE item SET fields_json=?, qty=?, durability=?, workmanship=?, rig_guid=?
 		WHERE guid=?`, fieldsJSON, qty, durability, workmanship, nullIfEmpty(rigGUID), guid)
 	return err
@@ -592,13 +559,16 @@ func (d *DB) ListItemDefsByCategory(ctx context.Context, category int64) ([]*Ite
 
 // GetItemByGUID 取单个物品行。
 func (d *DB) GetItemByGUID(ctx context.Context, guid string) (*Item, error) {
-	row := d.SQL.QueryRowContext(ctx, `SELECT `+itemCols+` FROM item WHERE guid=?`, guid)
-	return scanItem(row)
+	return getItemByGUID(ctx, d.SQL, guid)
 }
 
 // GetItemByGUIDTx 在事务内读取单个物品行。
 func (d *DB) GetItemByGUIDTx(ctx context.Context, tx *sql.Tx, guid string) (*Item, error) {
-	row := tx.QueryRowContext(ctx, `SELECT `+itemCols+` FROM item WHERE guid=?`, guid)
+	return getItemByGUID(ctx, tx, guid)
+}
+
+func getItemByGUID(ctx context.Context, q dbtx, guid string) (*Item, error) {
+	row := q.QueryRowContext(ctx, `SELECT `+itemCols+` FROM item WHERE guid=?`, guid)
 	return scanItem(row)
 }
 
@@ -1067,16 +1037,17 @@ func (d *DB) PlaySeconds(ctx context.Context, uid int64) int64 {
 
 // QueuePush 管理指令入队（admin 进程投递）。
 func (d *DB) QueuePush(ctx context.Context, payload string) error {
-	_, err := d.SQL.ExecContext(ctx,
-		`INSERT INTO admin_queue(payload, created_ts) VALUES(?,?)`,
-		payload, float64(time.Now().Unix()))
-	return err
+	return queuePush(ctx, d.SQL, payload)
 }
 
 // QueuePushTx 在调用方事务里投递管理指令。管理后台把审计行与指令放进同一事务
 // 提交：任一写入失败都整笔回滚，避免接口已回成功而指令未入队。
 func (d *DB) QueuePushTx(ctx context.Context, tx *sql.Tx, payload string) error {
-	_, err := tx.ExecContext(ctx,
+	return queuePush(ctx, tx, payload)
+}
+
+func queuePush(ctx context.Context, q dbtx, payload string) error {
+	_, err := q.ExecContext(ctx,
 		`INSERT INTO admin_queue(payload, created_ts) VALUES(?,?)`,
 		payload, float64(time.Now().Unix()))
 	return err

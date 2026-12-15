@@ -105,22 +105,9 @@ func happyHourStatus(enabled bool, ent HappyHourEntitlement, started, active boo
 	return r
 }
 
-func happyHourEntitlementTx(ctx context.Context, tx *sql.Tx, uid, now int64) (HappyHourEntitlement, error) {
+func happyHourEntitlement(ctx context.Context, q dbtx, uid, now int64) (HappyHourEntitlement, error) {
 	var kind, expires int64
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(membership,0),COALESCE(membership_exp,0) FROM profile WHERE uid=?`, uid).
-		Scan(&kind, &expires)
-	if errors.Is(err, sql.ErrNoRows) {
-		return HappyHourEntitlement{}, nil
-	}
-	if err != nil {
-		return HappyHourEntitlement{}, err
-	}
-	return HappyHourEntitled(kind, expires, now), nil
-}
-
-func (d *DB) happyHourEntitlement(ctx context.Context, uid, now int64) (HappyHourEntitlement, error) {
-	var kind, expires int64
-	err := d.SQL.QueryRowContext(ctx, `SELECT COALESCE(membership,0),COALESCE(membership_exp,0) FROM profile WHERE uid=?`, uid).
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(membership,0),COALESCE(membership_exp,0) FROM profile WHERE uid=?`, uid).
 		Scan(&kind, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return HappyHourEntitlement{}, nil
@@ -158,7 +145,7 @@ func (d *DB) AdvanceHappyHour(ctx context.Context, uid int64, owner string, now 
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return HappyHourStatus{}, err
 	}
-	ent, err := happyHourEntitlementTx(ctx, tx, uid, now.Unix())
+	ent, err := happyHourEntitlement(ctx, tx, uid, now.Unix())
 	if err != nil {
 		return HappyHourStatus{}, err
 	}
@@ -220,7 +207,7 @@ func (d *DB) GetHappyHourStatus(ctx context.Context, uid int64, now time.Time) (
 	} else if found {
 		daily = happyHourDailyMillis(raw)
 	}
-	ent, err := d.happyHourEntitlement(ctx, uid, now.Unix())
+	ent, err := happyHourEntitlement(ctx, d.SQL, uid, now.Unix())
 	if err != nil {
 		return HappyHourStatus{}, err
 	}

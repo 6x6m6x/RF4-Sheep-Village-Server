@@ -407,9 +407,9 @@ func (s *Server) releaseDedupedComponent(ctx context.Context, uid int64, parentG
 	}
 }
 
-// rigReleased 描述一个被去重清理的组件的去向：
+// rigReleased 描述被替换或去重清理的组件的去向：
 //   - Returned=true：普通物品退回背包，ReturnTree 是退回后的新树（快照 f1 素材）；
-//   - Returned=false：拆分子实例被删除、来源堆 +1，SourceGUID/SourceTree 用于
+//   - Returned=false：拆分子实例被删除、来源堆加回剩余份数，SourceGUID/SourceTree 用于
 //     回包后的来源堆刷新（4/21 移除旧栈 + 4/22 加入新树）。
 type rigReleased struct {
 	GUID       string
@@ -845,22 +845,8 @@ func (s *Server) BackfillRigProjections(ctx context.Context) (int, error) {
 	if s.DB == nil {
 		return 0, fmt.Errorf("数据库未连接")
 	}
-	rows, err := s.DB.SQL.QueryContext(ctx,
-		`SELECT guid FROM item WHERE wire_class=?`, "cnolibojkao")
+	guids, err := s.scanItemsByWireClass(ctx, "cnolibojkao")
 	if err != nil {
-		return 0, err
-	}
-	var guids []string
-	for rows.Next() {
-		var g string
-		if err := rows.Scan(&g); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		guids = append(guids, g)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return 0, err
 	}
 	done := 0
@@ -1555,34 +1541,29 @@ func (s *Server) rigSetComponent(ctx context.Context, uid int64, parentGUID stri
 	if slot == catBait || slot == catLure {
 		oldHook, _ = s.DB.GetRodSetting(ctx, parentGUID, "bait_hook:"+oldGUID)
 	}
+	var released []*rigReleased
 	if oldGUID != "" && oldGUID != itemGUID {
 		if prev, oerr := s.DB.GetItemByGUID(ctx, oldGUID); oerr == nil && prev != nil {
-			if s.refundableSplitChild(ctx, prev) {
-				// 原有挂载是拆分子实例：整条删除，并把钩上剩余份数退回来源堆。
-				srcGUID := splitSourceGUID(prev)
-				refund := s.stackCountOf(ctx, prev)
-				if refund < 1 {
-					refund = 1
-				}
-				_ = s.DB.DeleteItems(ctx, []string{oldGUID})
-				removed = append(removed, oldGUID)
-				if srcGUID != "" {
-					if src, serr := s.DB.GetItemByGUID(ctx, srcGUID); serr == nil && src != nil {
-						s.setStackCount(ctx, src, s.stackCountOf(ctx, src)+refund)
-						if fresh, ferr := s.DB.GetItemByGUID(ctx, srcGUID); ferr == nil && fresh != nil {
-							if t, terr := s.itemTree(ctx, fresh); terr == nil {
-								updated = append(updated, t)
-							}
-						}
-					}
+			rel := s.releaseRigComponentItem(ctx, prev)
+			if rel.Returned {
+				res.ReplacedToBackpack = oldGUID
+				if rel.ReturnTree != nil {
+					updated = append(updated, rel.ReturnTree)
 				}
 			} else {
-				// 普通物品退回背包并清空父引用，避免继续显示为已挂载。
-				s.returnToBackpack(ctx, prev)
-				res.ReplacedToBackpack = oldGUID
-				if fresh, ferr := s.DB.GetItemByGUID(ctx, oldGUID); ferr == nil && fresh != nil {
-					if t, terr := s.itemTree(ctx, fresh); terr == nil {
-						updated = append(updated, t)
+				removed = append(removed, oldGUID)
+				if rel.SourceTree != nil {
+					if rel.SourceGUID == res.SourceGUID {
+						// 同堆重挂先拆后退，快照和推送都只能使用退回后的数量。
+						for i, tree := range updated {
+							if tree == res.SourceTree {
+								updated[i] = rel.SourceTree
+							}
+						}
+						res.SourceTree = rel.SourceTree
+					} else {
+						updated = append(updated, rel.SourceTree)
+						released = append(released, rel)
 					}
 				}
 			}
@@ -1600,10 +1581,8 @@ func (s *Server) rigSetComponent(ctx context.Context, uid int64, parentGUID stri
 	// 顺序反过来会导致拆卸只删索引，实例中仍保留组件。
 	// 收集去重退回的组件：替换卸下的旧组件已在上面的 updated 段，
 	// 这里只补去重路径的退回（换类型收敛、互斥槽清理等）。
-	var released []*rigReleased
 	s.rigComponentWriteAt(ctx, parentGUID, slot, ordinal, itemGUID, extra, &released)
 	res.Released = released
-	res.UpdatedTrees = append(res.UpdatedTrees, releasedReturnTrees(released)...)
 	_ = s.DB.SetItemRigLink(ctx, itemGUID, parentGUID, slot)
 	if slot == 27 && !opts.KeepRebait {
 		_, _ = s.DB.SQL.ExecContext(ctx, `DELETE FROM rod_setting WHERE guid=? AND key=?`, parentGUID, fmt.Sprintf("rebait:%d", ordinal))

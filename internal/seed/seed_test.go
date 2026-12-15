@@ -48,7 +48,7 @@ func TestEnsureStaticIsAtomicAndContentVersioned(t *testing.T) {
 		t.Fatalf("读取 seed 版本: ok=%v err=%v", ok, err)
 	}
 	bad := copyFile(t, source, filepath.Join(t.TempDir(), "bad-static.sqlite3"))
-	badDB, err := sql.Open("sqlite", sqliteReadOnlyURI(bad))
+	badDB, err := sql.Open("sqlite", store.SQLiteReadOnlyURI(bad))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func copyFile(t *testing.T, src, dst string) string {
 }
 
 func readMeta(path string) (datasetMeta, bool, error) {
-	db, err := sql.Open("sqlite", sqliteReadOnlyURI(path))
+	db, err := sql.Open("sqlite", store.SQLiteReadOnlyURI(path))
 	if err != nil {
 		return datasetMeta{}, false, err
 	}

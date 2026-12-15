@@ -282,21 +282,17 @@ func (s *Server) useSkillBook(ctx *Ctx) ([]byte, bool) {
 		return nil, false
 	}
 	storage, hasStorage := ctx.ArgInt(0)
-	if ctx.Tree == nil || ctx.Tree.Kind != proto.KindArgs || len(ctx.Tree.Items) != 2 {
+	if !hasItemUseArgs(ctx.Tree) {
 		return nil, false
 	}
-	arg := ctx.Tree.ArgItem(1)
-	if arg == nil || arg.Kind != proto.KindGuid || !validRigGUID(arg.Hex) {
+	arg := itemUseGUIDArg(ctx.Tree)
+	if arg == nil {
 		return nil, false
 	}
 
 	var tx *sql.Tx
 	fail := func(message string) ([]byte, bool) {
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-		ctx.ReplyFailure("System.InvalidOperationException", message)
-		return nil, true
+		return failItemUse(ctx, tx, message)
 	}
 	failed := func(err error) ([]byte, bool) {
 		ctx.Log.Warn("阅读技能书未完成", "err", err)
@@ -318,29 +314,16 @@ func (s *Server) useSkillBook(ctx *Ctx) ([]byte, bool) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	row, err := getItemTx(cctx, tx, arg.Hex)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false
-	}
+	row, def, err := resolveBackpackItemTx(cctx, tx, arg.Hex)
 	if err != nil {
 		return failed(err)
 	}
-	def, err := itemDefByNumericIDTx(cctx, tx, row.NumericID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false
-	}
-	if err != nil {
-		return failed(err)
-	}
-	if def.Category != skillBookCategory {
+	if def == nil || def.Category != skillBookCategory {
 		return nil, false
 	}
 	bookClass := categoryWireClass[skillBookCategory]
-	if ctx.Sess.Closed() {
-		return fail("会话已关闭，请重新连接")
-	}
-	if !hasStorage || storage != 0 || row.UID != uid || row.Container != "backpack" || row.RigGUID != "" {
-		return fail("只能阅读自己背包中的技能书")
+	if message := validateOwnedBackpackItem(ctx, row, uid, storage, hasStorage, "只能阅读自己背包中的技能书"); message != "" {
+		return fail(message)
 	}
 	if row.WireClass != bookClass.Class || row.TypeID != bookClass.TypeID {
 		return fail("技能书状态无效，请刷新背包")
@@ -384,18 +367,9 @@ func (s *Server) useSkillBook(ctx *Ctx) ([]byte, bool) {
 		return failed(err)
 	}
 
-	var updated []*proto.Value
-	var removed []string
-	if row.Qty == 0 {
-		removed = []string{row.GUID}
-	} else {
-		fields, err := FieldsFromJSON(row.FieldsJSON)
-		if err != nil {
-			return failed(err)
-		}
-		tree := proto.Obj(row.WireClass, uint32(row.TypeID), fields...)
-		stateFlagsZeroFill(row.WireClass, tree, def)
-		updated = []*proto.Value{tree}
+	updated, removed, err := buildConsumedItemSnapshot(row, def)
+	if err != nil {
+		return failed(err)
 	}
 	body, err := proto.EncodeValue(buildRigSnapshot800(nil, updated, removed), ctx.Sess.Table())
 	if err != nil {
@@ -404,11 +378,7 @@ func (s *Server) useSkillBook(ctx *Ctx) ([]byte, bool) {
 	if err := tx.Commit(); err != nil {
 		return failed(err)
 	}
-	change := baitChange{Removed: removed}
-	if len(updated) > 0 {
-		change.Updated = []string{row.GUID}
-	}
-	ctx.AfterResponse(func() {
+	scheduleBaitChangePush(ctx, row.GUID, updated, removed, func(change baitChange) {
 		ctx.Sess.Push2_4SkillTree("阅读 " + def.ItemID)
 		ctx.Sess.pushBaitChange(change)
 	})

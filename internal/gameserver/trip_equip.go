@@ -143,7 +143,7 @@ func (s *Server) grantTripEquipment(ctx context.Context, uid int64, place string
 			s.log.Warn("钓鱼游装备发放登记失败，回滚已发放物品", "place", place, "err", gerr)
 			for _, g := range guids {
 				if derr := s.DB.DeleteItemCascade(ctx, g); derr != nil {
-					s.log.Warn("钓鱼游装备回滚删除失败", "place", place, "guid", guidShort(g), "err", derr)
+					s.log.Warn("钓鱼游装备回滚删除失败", "place", place, "guid", shortGUID(g), "err", derr)
 				}
 			}
 			for _, sess := range s.sessionsForUID(uid) {
@@ -186,7 +186,7 @@ func (s *Server) markTripTourFlag(ctx context.Context, row *store.Item) {
 	}
 	if uerr := s.DB.UpdateItemFields(ctx, row.GUID, fj, row.Qty,
 		row.Durability, row.Workmanship, row.RigGUID); uerr != nil {
-		s.log.Warn("钓鱼游装备 f12 标志落库失败", "guid", guidShort(row.GUID), "err", uerr)
+		s.log.Warn("钓鱼游装备 f12 标志落库失败", "guid", shortGUID(row.GUID), "err", uerr)
 		return
 	}
 	row.FieldsJSON = fj
@@ -218,7 +218,7 @@ func (s *Server) recallTripEquipment(ctx context.Context, uid int64, place strin
 			}
 		}
 		if err := s.DB.DeleteItemCascade(ctx, row.GUID); err != nil {
-			s.log.Warn("钓鱼游装备回收删除失败", "place", place, "guid", guidShort(row.GUID), "err", err)
+			s.log.Warn("钓鱼游装备回收删除失败", "place", place, "guid", shortGUID(row.GUID), "err", err)
 			continue
 		}
 		removed = append(removed, row.GUID)

@@ -511,20 +511,8 @@ func (s *Server) syncReelPerformance(ctx context.Context, row *store.Item) (*sto
 
 // RebuildReelPerformance 为现有轮子补齐/刷新物理参数表。
 func (s *Server) RebuildReelPerformance(ctx context.Context) (int, error) {
-	rows, err := s.DB.SQL.QueryContext(ctx, `SELECT guid FROM item WHERE wire_class=?`, "dgjinoebdop")
+	guids, err := s.scanItemsByWireClass(ctx, "dgjinoebdop")
 	if err != nil {
-		return 0, err
-	}
-	var guids []string
-	for rows.Next() {
-		var guid string
-		if err := rows.Scan(&guid); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		guids = append(guids, guid)
-	}
-	if err := rows.Close(); err != nil {
 		return 0, err
 	}
 	count := 0

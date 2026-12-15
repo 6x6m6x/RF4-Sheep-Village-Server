@@ -49,15 +49,9 @@ const setPlayerLocationSQL = `
 // profile 时建立最小档案；正常登录路径仍会先调用 EnsureLoginProfile。
 // 内部走一个短事务：先取写锁再查墓碑，避免与删除事务交错后把档案建回来。
 func (d *DB) SetPlayerLocation(ctx context.Context, uid int64, levelKey, scene string, spot int64) error {
-	tx, err := d.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := d.SetPlayerLocationTx(ctx, tx, uid, levelKey, scene, spot); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		return d.SetPlayerLocationTx(ctx, tx, uid, levelKey, scene, spot)
+	})
 }
 
 // SetPlayerLocationTx 事务版本：切图时位置写回与银币扣款、txn 流水共用同一个

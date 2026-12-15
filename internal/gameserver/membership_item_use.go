@@ -3,7 +3,6 @@ package gameserver
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 
@@ -24,22 +23,18 @@ func (s *Server) useMembershipItem(ctx *Ctx) ([]byte, bool) {
 	if !s.requireDB(ctx) {
 		return nil, false
 	}
-	if ctx.Tree == nil || ctx.Tree.Kind != proto.KindArgs || len(ctx.Tree.Items) != 2 {
+	if !hasItemUseArgs(ctx.Tree) {
 		return nil, false
 	}
 	storage, hasStorage := ctx.ArgInt(0)
-	arg := ctx.Tree.ArgItem(1)
-	if arg == nil || arg.Kind != proto.KindGuid || !validRigGUID(arg.Hex) {
+	arg := itemUseGUIDArg(ctx.Tree)
+	if arg == nil {
 		return nil, false
 	}
 
 	var tx *sql.Tx
 	fail := func(message string) ([]byte, bool) {
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-		ctx.ReplyFailure("System.InvalidOperationException", message)
-		return nil, true
+		return failItemUse(ctx, tx, message)
 	}
 	failed := func(err error) ([]byte, bool) {
 		ctx.Log.Warn("会员物品使用未完成", "err", err)
@@ -54,28 +49,15 @@ func (s *Server) useMembershipItem(ctx *Ctx) ([]byte, bool) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	row, err := getItemTx(cctx, tx, arg.Hex)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false
-	}
+	row, def, err := resolveBackpackItemTx(cctx, tx, arg.Hex)
 	if err != nil {
 		return failed(err)
 	}
-	def, err := itemDefByNumericIDTx(cctx, tx, row.NumericID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if def == nil || def.Category != membershipItemCategory {
 		return nil, false
 	}
-	if err != nil {
-		return failed(err)
-	}
-	if def.Category != membershipItemCategory {
-		return nil, false
-	}
-	if ctx.Sess.Closed() {
-		return fail("会话已关闭，请重新连接")
-	}
-	if !hasStorage || storage != 0 || row.UID != uid || row.Container != "backpack" || row.RigGUID != "" {
-		return fail("只能使用自己背包中的会员物品")
+	if message := validateOwnedBackpackItem(ctx, row, uid, storage, hasStorage, "只能使用自己背包中的会员物品"); message != "" {
+		return fail(message)
 	}
 	days, ok := defAttrU64(def, membershipDaysAttr)
 	if !ok || days == 0 || days > 3660 {
@@ -94,18 +76,9 @@ func (s *Server) useMembershipItem(ctx *Ctx) ([]byte, bool) {
 		return failed(err)
 	}
 
-	var updated []*proto.Value
-	var removed []string
-	if row.Qty == 0 {
-		removed = []string{row.GUID}
-	} else {
-		fields, err := FieldsFromJSON(row.FieldsJSON)
-		if err != nil {
-			return failed(err)
-		}
-		tree := proto.Obj(row.WireClass, uint32(row.TypeID), fields...)
-		stateFlagsZeroFill(row.WireClass, tree, def)
-		updated = []*proto.Value{tree}
+	updated, removed, err := buildConsumedItemSnapshot(row, def)
+	if err != nil {
+		return failed(err)
 	}
 	body, err := proto.EncodeValue(buildRigSnapshot800(nil, updated, removed), ctx.Sess.Table())
 	if err != nil {
@@ -114,11 +87,7 @@ func (s *Server) useMembershipItem(ctx *Ctx) ([]byte, bool) {
 	if err := tx.Commit(); err != nil {
 		return failed(err)
 	}
-	change := baitChange{Removed: removed}
-	if len(updated) > 0 {
-		change.Updated = []string{row.GUID}
-	}
-	ctx.AfterResponse(func() {
+	scheduleBaitChangePush(ctx, row.GUID, updated, removed, func(change baitChange) {
 		ctx.Sess.Push2_1()
 		ctx.Sess.pushBaitChange(change)
 	})

@@ -314,7 +314,7 @@ func (s *Server) groundbaitPaceFactor(ctx context.Context, uid int64, loc string
 	S := s.groundbaitStrength(st.units)
 	P := s.groundbaitOverdoseP(st.units)
 	gain := s.tunableF("pace_groundbait_gain", 0.62)
-	return groundbaitClamp(1-gain*S*P, s.tunableF("pace_groundbait_min_factor", 0.35), 1)
+	return clampFloat(1-gain*S*P, s.tunableF("pace_groundbait_min_factor", 0.35), 1)
 }
 
 // paceRosterDietFor 名册食性聚合（30 秒进程内缓存，按 statLoc 独立过期，

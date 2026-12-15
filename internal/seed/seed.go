@@ -10,9 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/url"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -149,7 +147,7 @@ func NeedsSeedForSource(cfg *config.Config, staticPath string) bool {
 	if err != nil {
 		return true
 	}
-	db, err := sql.Open("sqlite", sqliteReadOnlyURI(cfg.SQLite.Path))
+	db, err := sql.Open("sqlite", store.SQLiteReadOnlyURI(cfg.SQLite.Path))
 	if err != nil {
 		return true
 	}
@@ -184,7 +182,7 @@ func inspectStatic(path string) (*datasetSnapshot, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("静态配置库不存在: %s（仓库自带 server_data/static.sqlite3，请在仓库根运行）", path)
 	}
-	db, err := sql.Open("sqlite", sqliteReadOnlyURI(path))
+	db, err := sql.Open("sqlite", store.SQLiteReadOnlyURI(path))
 	if err != nil {
 		return nil, fmt.Errorf("打开静态配置库: %w", err)
 	}
@@ -440,26 +438,10 @@ func importStatic(db *store.DB, sqlitePath string, source *datasetSnapshot, log 
 }
 
 func attachStaticReadOnly(ctx context.Context, conn *sql.Conn, path string) error {
-	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS src`, sqliteReadOnlyURI(path)); err != nil {
+	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS src`, store.SQLiteReadOnlyURI(path)); err != nil {
 		return fmt.Errorf("ATTACH 静态配置库（只读）: %w", err)
 	}
 	return nil
-}
-
-func sqliteReadOnlyURI(path string) string {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		abs = path
-	}
-	slash := filepath.ToSlash(abs)
-	if !strings.HasPrefix(slash, "/") {
-		slash = "/" + slash
-	}
-	u := url.URL{Scheme: "file", Path: slash}
-	q := u.Query()
-	q.Set("mode", "ro")
-	u.RawQuery = q.Encode()
-	return u.String()
 }
 
 func quoteIdent(v string) string {

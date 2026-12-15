@@ -352,7 +352,7 @@ func TestItemMarksReadFailureLogsWarn(t *testing.T) {
 		t.Fatal("读库失败时仍应回 800 快照")
 	}
 	logText := sink.String()
-	for _, want := range []string{"4/9 读取物品失败", "guid=" + guidShort(g), "cmd=4/9"} {
+	for _, want := range []string{"4/9 读取物品失败", "guid=" + shortGUID(g), "cmd=4/9"} {
 		if !strings.Contains(logText, want) {
 			t.Fatalf("读库失败日志缺少 %q，实得: %s", want, logText)
 		}
@@ -375,7 +375,7 @@ func TestItemMarksPushFailureLogsWarn(t *testing.T) {
 	for _, want := range []string{
 		"4/9 推送 4/21 失败", "cmd=4/21",
 		"4/9 推送 4/22 失败", "cmd=4/22",
-		"guid=" + guidShort(g),
+		"guid=" + shortGUID(g),
 	} {
 		if !strings.Contains(logText, want) {
 			t.Fatalf("推送失败日志缺少 %q，实得: %s", want, logText)
@@ -406,7 +406,7 @@ func TestItemMarksPushRebuildFailuresLogWarn(t *testing.T) {
 			t.Fatal("推送重读失败时仍应回 800 快照")
 		}
 		logText := sink.String()
-		for _, want := range []string{"4/9 推送重读物品失败", "guid=" + guidShort(g), "cmd=4/9"} {
+		for _, want := range []string{"4/9 推送重读物品失败", "guid=" + shortGUID(g), "cmd=4/9"} {
 			if !strings.Contains(logText, want) {
 				t.Fatalf("推送重读失败日志缺少 %q，实得: %s", want, logText)
 			}
@@ -434,7 +434,7 @@ func TestItemMarksPushRebuildFailuresLogWarn(t *testing.T) {
 			t.Fatal("构树失败时仍应回 800 快照")
 		}
 		logText := sink.String()
-		for _, want := range []string{"4/9 构建推送物品树失败", "guid=" + guidShort(g), "cmd=4/22"} {
+		for _, want := range []string{"4/9 构建推送物品树失败", "guid=" + shortGUID(g), "cmd=4/22"} {
 			if !strings.Contains(logText, want) {
 				t.Fatalf("构树失败日志缺少 %q，实得: %s", want, logText)
 			}

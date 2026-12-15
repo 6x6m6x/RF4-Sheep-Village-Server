@@ -40,10 +40,7 @@ func (d *DB) GetSkillDef(ctx context.Context, catID, nodeID int64) (*SkillDef, e
 
 // GetSkillPoints 返回技能大类熟练度；无记录时返回 0。
 func (d *DB) GetSkillPoints(ctx context.Context, uid, skillID int64) (float64, error) {
-	var pts float64
-	err := d.SQL.QueryRowContext(ctx,
-		`SELECT MIN(points, ?) FROM skill WHERE uid=? AND skill_id=?`,
-		maxSkillPoints, uid, skillID).Scan(&pts)
+	pts, err := readSkillPoints(ctx, d.SQL, uid, skillID)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return 0, nil
@@ -51,6 +48,14 @@ func (d *DB) GetSkillPoints(ctx context.Context, uid, skillID int64) (float64, e
 		return 0, err
 	}
 	return pts, nil
+}
+
+func readSkillPoints(ctx context.Context, q dbtx, uid, skillID int64) (float64, error) {
+	var pts float64
+	err := q.QueryRowContext(ctx,
+		`SELECT MIN(points, ?) FROM skill WHERE uid=? AND skill_id=?`,
+		maxSkillPoints, uid, skillID).Scan(&pts)
+	return pts, err
 }
 
 // GetSkillNode 返回节点当前等级；无记录时返回 0。
@@ -68,18 +73,15 @@ func (d *DB) SetSkillNode(ctx context.Context, uid, nodeID, level int64) error {
 	if err != nil {
 		return err
 	}
-	tx, err := d.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, node := range ident.Group(nodeID) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO skill_node(uid,node_id,level) VALUES(?,?,?)
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		for _, node := range ident.Group(nodeID) {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO skill_node(uid,node_id,level) VALUES(?,?,?)
 			ON CONFLICT(uid,node_id) DO UPDATE SET level=excluded.level`, uid, node, level); err != nil {
-			return err
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // SkillNodeLevelSum 返回永久已投入点数，共享节点只计一份。
@@ -165,25 +167,22 @@ func (d *DB) ListRecipes(ctx context.Context) ([]*Recipe, error) {
 // DeleteItemCascade 删除物品及其 container_slot、rig_component 关联行。
 // 三张表必须同时清理，否则已删除的 GUID 仍会残留在槽位或钓组中。
 func (d *DB) DeleteItemCascade(ctx context.Context, guid string) error {
-	if _, err := d.SQL.ExecContext(ctx, `DELETE FROM item WHERE guid=?`, guid); err != nil {
-		return err
-	}
-	if _, err := d.SQL.ExecContext(ctx, `DELETE FROM container_slot WHERE guid=?`, guid); err != nil {
-		return err
-	}
-	_, err := d.SQL.ExecContext(ctx, `DELETE FROM rig_component WHERE guid=?`, guid)
-	return err
+	return deleteItemCascade(ctx, d.SQL, guid)
 }
 
 // DeleteItemCascadeTx 在事务内删除物品及其槽位、钓组关联行。
 func (d *DB) DeleteItemCascadeTx(ctx context.Context, tx *sql.Tx, guid string) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM item WHERE guid=?`, guid); err != nil {
+	return deleteItemCascade(ctx, tx, guid)
+}
+
+func deleteItemCascade(ctx context.Context, q dbtx, guid string) error {
+	if _, err := q.ExecContext(ctx, `DELETE FROM item WHERE guid=?`, guid); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM container_slot WHERE guid=?`, guid); err != nil {
+	if _, err := q.ExecContext(ctx, `DELETE FROM container_slot WHERE guid=?`, guid); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM rig_component WHERE guid=?`, guid)
+	_, err := q.ExecContext(ctx, `DELETE FROM rig_component WHERE guid=?`, guid)
 	return err
 }
 

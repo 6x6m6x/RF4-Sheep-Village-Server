@@ -90,19 +90,16 @@ func (d *DB) AddTripGrants(ctx context.Context, uid int64, place string, guids, 
 		return errors.New("trip_grant 参数不配对")
 	}
 	now := float64(time.Now().Unix())
-	tx, err := d.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for i, g := range guids {
-		if _, err := tx.ExecContext(ctx, `
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		for i, g := range guids {
+			if _, err := tx.ExecContext(ctx, `
 			INSERT OR IGNORE INTO trip_grant(uid, place, guid, item_id, recalled, granted_ts)
 			VALUES(?,?,?,?,0,?)`, uid, place, g, itemIDs[i], now); err != nil {
-			return err
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // UnrecalledTripGrants 某地点未回收的发放记录。
@@ -139,19 +136,16 @@ func (d *DB) MarkTripGrantsRecalled(ctx context.Context, uid int64, place string
 	if len(guids) == 0 {
 		return nil
 	}
-	tx, err := d.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, g := range guids {
-		if _, err := tx.ExecContext(ctx, `
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		for _, g := range guids {
+			if _, err := tx.ExecContext(ctx, `
 			UPDATE trip_grant SET recalled=1 WHERE uid=? AND place=? AND guid=?`,
-			uid, place, g); err != nil {
-			return err
+				uid, place, g); err != nil {
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // UnrecalledTripGrantPlaces 存在未回收发放的地点列表（去重）。

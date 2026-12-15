@@ -2,6 +2,8 @@ package gameserver
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
@@ -151,5 +153,73 @@ func TestRepairItemPhysics(t *testing.T) {
 	lineStrength = float64(proto.F32FromBits(uint32(u64Of(lineFields[fieldIdxByCS(line.WireClass, csStrength)].Num))))
 	if lineStrength <= 0 {
 		t.Fatalf("已有完成标记后新增异常行未被修复: strength=%f", lineStrength)
+	}
+}
+
+// 标记读取失败时不能继续扫描，也不能把失败当成迁移完成。
+func TestItemMigrationMarkerReadError(t *testing.T) {
+	t.Parallel()
+	srv, _ := newDetachTestServer(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	fixed, err := srv.migrateLegacyZeroDragForce(ctx)
+	if fixed != 0 || !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "读取摩擦片迁移标记: ") {
+		t.Fatalf("标记读取失败时 fixed=%d err=%v", fixed, err)
+	}
+}
+
+func TestRepairItemPhysicsStopsAtFailedMigrationMarker(t *testing.T) {
+	t.Parallel()
+	srv, db := newDetachTestServer(t)
+	ctx := t.Context()
+	// 拟饵标记写入失败时，摩擦片应已完成，手把节还未开始。
+	if _, err := db.SQL.ExecContext(ctx, `CREATE TRIGGER fail_lure_marker BEFORE INSERT ON kv
+		WHEN NEW.k='migration:lure_hook_slots:v5' BEGIN SELECT RAISE(ABORT, 'fail lure marker'); END`); err != nil {
+		t.Fatal(err)
+	}
+	err := srv.RepairItemPhysics(ctx)
+	if err == nil || !strings.Contains(err.Error(), "写入拟饵钩槽迁移标记: ") || !strings.Contains(err.Error(), "fail lure marker") {
+		t.Fatalf("未返回拟饵标记写入错误: %v", err)
+	}
+	if v, _, err := db.KVGet(ctx, reelFrictionZeroMigrationKey); err != nil || v != "done" {
+		t.Fatalf("摩擦片标记=%q err=%v", v, err)
+	}
+	for _, key := range []string{lureHookSlotsMigrationKey, rodHandleDurabilityMigrationKey} {
+		if _, _, err := db.KVGet(ctx, key); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("标记 %s 应不存在: %v", key, err)
+		}
+	}
+	if _, err := db.SQL.ExecContext(ctx, "DROP TRIGGER fail_lure_marker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.RepairItemPhysics(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{lureHookSlotsMigrationKey, rodHandleDurabilityMigrationKey} {
+		if v, _, err := db.KVGet(ctx, key); err != nil || v != "done" {
+			t.Fatalf("重试后标记 %s=%q err=%v", key, v, err)
+		}
+	}
+}
+
+func TestMigrateRodHandleMarksSkippedRowsDone(t *testing.T) {
+	t.Parallel()
+	srv, db := newDetachTestServer(t)
+	ctx := t.Context()
+	rod, err := srv.CreateItem(ctx, 1000001, "feeder_10126_FD390", "backpack", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateItemFields(ctx, rod.GUID, "[]", rod.Qty, rod.Durability, rod.Workmanship, rod.RigGUID); err != nil {
+		t.Fatal(err)
+	}
+	if fixed, err := srv.migrateLegacyRodHandleDurability(ctx); err != nil || fixed != 0 {
+		t.Fatalf("缺少手把节时 fixed=%d err=%v", fixed, err)
+	}
+	if got := mustItem(t, db, rod.GUID).FieldsJSON; got != "[]" {
+		t.Fatalf("跳过的竿被改写: %s", got)
+	}
+	if v, _, err := db.KVGet(ctx, rodHandleDurabilityMigrationKey); err != nil || v != "done" {
+		t.Fatalf("跳过后标记=%q err=%v", v, err)
 	}
 }

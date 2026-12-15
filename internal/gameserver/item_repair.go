@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"rf4server/internal/proto"
+	"rf4server/internal/store"
 )
 
 // itemPhysicsRepairKey 记录最近一次物理字段修复的版本与统计。
@@ -24,10 +25,93 @@ const reelFrictionZeroMigrationKey = "migration:reel_friction_zero:v1"
 // 钩（:r 命名空间）与幻影空槽（:e 命名空间）元素，恢复真实占用状态。
 const lureHookSlotsMigrationKey = "migration:lure_hook_slots:v5"
 
+// rodHandleDurabilityMigrationKey 标记"存量手把节耐久归位"迁移只执行一次。
+const rodHandleDurabilityMigrationKey = "migration:rod_handle_durability:v1"
+
 // lureRetrieveSinkF1 是收线下沉力的当前标定值。
 // 真机实测：0 不下沉、579.5 过快、1.0 接近官服手感。
 // 活动钩下标已迁到 lure_state 从表（迁移 00104），f1 只承载这个物理语义。
 const lureRetrieveSinkF1 = 1.0
+
+// scanItemsByWireClass 按查询顺序收集 GUID，先关闭游标再逐件读写，避免占住 SQLite 连接。
+func (s *Server) scanItemsByWireClass(ctx context.Context, wireClass string) ([]string, error) {
+	rows, err := s.DB.SQL.QueryContext(ctx, `SELECT guid FROM item WHERE wire_class=?`, wireClass)
+	if err != nil {
+		return nil, err
+	}
+	var guids []string
+	for rows.Next() {
+		var guid string
+		if err := rows.Scan(&guid); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		guids = append(guids, guid)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return guids, nil
+}
+
+// runOnceItemMigration 仅在整批处理成功后写标记。失败时保留已修复的条数，重跑时修复逻辑须幂等。
+func (s *Server) runOnceItemMigration(ctx context.Context, markerKey, name, wireClass string, migrate func(guid string) (bool, error)) (int, error) {
+	_, done, err := s.DB.KVGet(ctx, markerKey)
+	if err == nil && done {
+		return 0, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("读取%s迁移标记: %w", name, err)
+	}
+	guids, err := s.scanItemsByWireClass(ctx, wireClass)
+	if err != nil {
+		return 0, err
+	}
+	fixed := 0
+	for _, guid := range guids {
+		changed, err := migrate(guid)
+		if err != nil {
+			return fixed, err
+		}
+		if changed {
+			fixed++
+		}
+	}
+	if err := s.DB.KVSet(ctx, markerKey, "done"); err != nil {
+		return fixed, fmt.Errorf("写入%s迁移标记: %w", name, err)
+	}
+	return fixed, nil
+}
+
+// readMigrationItem 读取或解析失败时返回 nil，由各迁移决定是否统计跳过数。
+func (s *Server) readMigrationItem(ctx context.Context, guid string) (*store.Item, []proto.Field) {
+	row, err := s.DB.GetItemByGUID(ctx, guid)
+	if err != nil || row == nil {
+		return nil, nil
+	}
+	fields, err := FieldsFromJSON(row.FieldsJSON)
+	if err != nil {
+		return nil, nil
+	}
+	return row, fields
+}
+
+// writeMigratedItem 编码失败时跳过该件，写库失败则中止迁移。成功后同步行快照供后续计算使用。
+func (s *Server) writeMigratedItem(ctx context.Context, row *store.Item, fields []proto.Field) (bool, error) {
+	bumpCreatedTicks(fields, row.WireClass)
+	fj, err := FieldsToJSON(fields)
+	if err != nil {
+		return false, nil
+	}
+	if err := s.DB.UpdateItemFields(ctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID); err != nil {
+		return false, err
+	}
+	row.FieldsJSON = fj
+	return true, nil
+}
 
 // repairLureHookSlots 清理拟饵钩槽数组的历史实验残留。
 //
@@ -37,49 +121,18 @@ const lureRetrieveSinkF1 = 1.0
 // （Length==0 时客户端物品状态行报「钩未安装」），不做任何补齐。
 // 历史 null/elem_null 损坏形态已由 v1~v4 迁移清干净，此处不再处理。
 func (s *Server) repairLureHookSlots(ctx context.Context) (int, error) {
-	_, done, err := s.DB.KVGet(ctx, lureHookSlotsMigrationKey)
-	if err == nil && done {
-		return 0, nil
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("读取拟饵钩槽迁移标记: %w", err)
-	}
-	rows, err := s.DB.SQL.QueryContext(ctx, `SELECT guid FROM item WHERE wire_class=?`, lureWireClass)
-	if err != nil {
-		return 0, err
-	}
-	var guids []string
-	for rows.Next() {
-		var guid string
-		if err := rows.Scan(&guid); err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		guids = append(guids, guid)
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	fixed := 0
-	for _, guid := range guids {
-		row, rerr := s.DB.GetItemByGUID(ctx, guid)
-		if rerr != nil || row == nil {
-			continue
-		}
-		fields, ferr := FieldsFromJSON(row.FieldsJSON)
-		if ferr != nil || len(fields) == 0 {
-			continue
+	migrate := func(guid string) (bool, error) {
+		row, fields := s.readMigrationItem(ctx, guid)
+		if row == nil || len(fields) == 0 {
+			return false, nil
 		}
 		idx := lureHookFieldIndex(row.WireClass)
 		if idx < 0 || idx >= len(fields) {
-			continue
+			return false, nil
 		}
 		list := fields[idx].Val
 		if list == nil || list.Kind != proto.KindArgs || len(list.Items) == 0 {
-			continue
+			return false, nil
 		}
 		items := list.Items
 		stripped := make([]*proto.Value, 0, len(items))
@@ -95,7 +148,7 @@ func (s *Server) repairLureHookSlots(ctx context.Context) (int, error) {
 			keptOld = append(keptOld, i)
 		}
 		if dropped == 0 {
-			continue
+			return false, nil
 		}
 		list.Items = stripped
 		fields[idx] = proto.Field{Op: "VAL", Val: list}
@@ -104,25 +157,65 @@ func (s *Server) repairLureHookSlots(ctx context.Context) (int, error) {
 		// 不写进拟饵 wire f1。
 		active, err := s.lureActiveOrdinal(ctx, row, len(items))
 		if err != nil {
-			return fixed, fmt.Errorf("读取拟饵活动钩下标: %w", err)
+			return false, fmt.Errorf("读取拟饵活动钩下标: %w", err)
 		}
 		active = lureActiveOrdinalAfterStrip(active, keptOld)
 		if err := s.setLureActiveOrdinal(ctx, row, active); err != nil {
-			return fixed, fmt.Errorf("写入拟饵活动钩下标: %w", err)
+			return false, fmt.Errorf("写入拟饵活动钩下标: %w", err)
 		}
-		bumpCreatedTicks(fields, row.WireClass)
-		fj, jerr := FieldsToJSON(fields)
-		if jerr != nil {
-			continue
+		written, err := s.writeMigratedItem(ctx, row, fields)
+		if err != nil || !written {
+			return false, err
 		}
-		if uerr := s.DB.UpdateItemFields(ctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID); uerr != nil {
-			return fixed, uerr
-		}
-		fixed++
 		s.log.Info("拟饵钩槽数组残留已剥离", "guid", guid, "item", row.ItemID, "dropped", dropped, "kept", len(stripped))
+		return true, nil
 	}
-	if err := s.DB.KVSet(ctx, lureHookSlotsMigrationKey, "done"); err != nil {
-		return fixed, fmt.Errorf("写入拟饵钩槽迁移标记: %w", err)
+	return s.runOnceItemMigration(ctx, lureHookSlotsMigrationKey, "拟饵钩槽", lureWireClass, migrate)
+}
+
+// migrateLegacyRodHandleDurability 把存量竿的手把节（竿树 f1）耐久归位为 1。
+//
+// 旧物化把 f1 写成建竿那一刻的竿本体耐久：那时竿体已经磨损的档，f1 会永远
+// 停在小于 1 的值上，而竿本体之后继续磨损、手把节却再也不会被写。断竿门槛
+// 改按 f1 计算后，这些陈旧值会把门槛永久压低，玩家只能自掏工坊费用修回来。
+// 手把节官服实测不磨损，正确初值就是满耐久，因此一次性归 1；工坊修复本来
+// 也把它置 1，与运行期语义一致。必须靠 KV 标记保证只执行一次，否则玩家
+// 通过工坊修到损坏之后又被复活。
+func (s *Server) migrateLegacyRodHandleDurability(ctx context.Context) (int, error) {
+	skipped, scanned := 0, 0
+	migrate := func(guid string) (bool, error) {
+		scanned++
+		row, fields := s.readMigrationItem(ctx, guid)
+		if row == nil {
+			skipped++
+			return false, nil
+		}
+		idx := fieldIdxByCS(row.WireClass, "ofpkgghjmmf")
+		if idx < 0 || idx >= len(fields) || fields[idx].Val == nil {
+			skipped++
+			return false, nil
+		}
+		child := fields[idx].Val
+		if child.Kind != proto.KindObj || reelChildDurability(child) >= 1 {
+			return false, nil
+		}
+		if !setReelChildDurability(child, 1) {
+			skipped++
+			return false, nil
+		}
+		written, err := s.writeMigratedItem(ctx, row, fields)
+		if !written && err == nil {
+			skipped++
+		}
+		return written, err
+	}
+	fixed, err := s.runOnceItemMigration(ctx, rodHandleDurabilityMigrationKey, "手把节耐久", "cnolibojkao", migrate)
+	if err != nil {
+		return fixed, err
+	}
+	if skipped > 0 && s.log != nil {
+		// 打出来才能分清「本来就没竿」与「全被跳过」。
+		s.log.Warn("手把节耐久归位跳过了部分竿", "rods_fixed", fixed, "rods_skipped", skipped, "scanned", scanned)
 	}
 	return fixed, nil
 }
@@ -134,72 +227,36 @@ func (s *Server) repairLureHookSlots(ctx context.Context) (int, error) {
 // 就泄力失效。这里统一补回额定值。迁移完成后 0 是权威的"已磨穿"状态，
 // 必须靠 KV 标记保证不再重复执行，否则磨穿的轮子会被复活。
 func (s *Server) migrateLegacyZeroDragForce(ctx context.Context) (int, error) {
-	_, done, err := s.DB.KVGet(ctx, reelFrictionZeroMigrationKey)
-	if err == nil && done {
-		return 0, nil
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("读取摩擦片迁移标记: %w", err)
-	}
-	rows, err := s.DB.SQL.QueryContext(ctx, `SELECT guid FROM item WHERE wire_class=?`, "dgjinoebdop")
-	if err != nil {
-		return 0, err
-	}
-	var guids []string
-	for rows.Next() {
-		var guid string
-		if err := rows.Scan(&guid); err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		guids = append(guids, guid)
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
-	fixed := 0
-	for _, guid := range guids {
-		row, rerr := s.DB.GetItemByGUID(ctx, guid)
-		if rerr != nil || row == nil {
-			continue
-		}
-		fields, ferr := FieldsFromJSON(row.FieldsJSON)
-		if ferr != nil {
-			continue
+	migrate := func(guid string) (bool, error) {
+		row, fields := s.readMigrationItem(ctx, guid)
+		if row == nil {
+			return false, nil
 		}
 		child, def, _, ok := s.selectedReelPart(ctx, fields, 9)
 		if !ok || child == nil || def == nil {
-			continue
+			return false, nil
 		}
 		cur, present, idx := frictionWasherDrag(child)
 		if !present || cur != 0 {
-			continue
+			return false, nil
 		}
 		want := itemDefF32(def, gearAttrDragMax) * row.Workmanship
 		if want <= 0 || idx < 0 || idx >= len(child.Fields) {
-			continue
+			return false, nil
 		}
 		if !setWireFloat(child.Fields, child.Class, idx, want) {
-			continue
+			return false, nil
 		}
-		bumpCreatedTicks(fields, row.WireClass)
-		fj, jerr := FieldsToJSON(fields)
-		if jerr != nil {
-			continue
+		written, err := s.writeMigratedItem(ctx, row, fields)
+		if err != nil || !written {
+			return false, err
 		}
-		if uerr := s.DB.UpdateItemFields(ctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID); uerr != nil {
-			return fixed, uerr
+		if _, err := s.syncReelPerformance(ctx, row); err != nil {
+			return false, err
 		}
-		row.FieldsJSON = fj
-		if _, perr := s.syncReelPerformance(ctx, row); perr != nil {
-			return fixed, perr
-		}
-		fixed++
+		return true, nil
 	}
-	if err := s.DB.KVSet(ctx, reelFrictionZeroMigrationKey, "done"); err != nil {
-		return fixed, fmt.Errorf("写入摩擦片迁移标记: %w", err)
-	}
-	return fixed, nil
+	return s.runOnceItemMigration(ctx, reelFrictionZeroMigrationKey, "摩擦片", "dgjinoebdop", migrate)
 }
 
 // RepairItemPhysics 修复已落库物品的物理字段快照：
@@ -228,6 +285,13 @@ func (s *Server) RepairItemPhysics(ctx context.Context) error {
 		return fmt.Errorf("物品物理状态修复：拟饵钩槽迁移: %w", err)
 	} else if fixed > 0 {
 		s.log.Info("拟饵钩槽迁移完成", "lures_fixed", fixed)
+	}
+	// 旧物化把竿根 f1 手把节耐久抄成建竿时的竿本体耐久，磨损过的老档会
+	// 永久带着偏低的断竿门槛。手把节官服不磨损，归 1 才是正确初值。
+	if fixed, err := s.migrateLegacyRodHandleDurability(ctx); err != nil {
+		return fmt.Errorf("物品物理状态修复：手把节耐久迁移: %w", err)
+	} else if fixed > 0 {
+		s.log.Info("手把节耐久归位完成", "rods_fixed", fixed)
 	}
 	// 拟饵 f1 归位与活动钩下标回填由启动迁移 00104 统一处理：
 	// 建 lure_state 从表、从旧 f1 回填下标、f1 改写为物理值 1.0f，

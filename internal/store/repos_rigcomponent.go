@@ -63,15 +63,9 @@ func (d *DB) UpsertRigComponentAuto(ctx context.Context, rigGUID string, slot in
 // ReplaceRigComponents 原子替换一个 rig 的全部派生组件行。空列表也会清空，
 // 这是“派生表永不留幽灵行”的唯一重建入口。
 func (d *DB) ReplaceRigComponents(ctx context.Context, rigGUID string, comps []RigComponent) error {
-	tx, err := d.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := d.ReplaceRigComponentsTx(ctx, tx, rigGUID, comps); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		return d.ReplaceRigComponentsTx(ctx, tx, rigGUID, comps)
+	})
 }
 
 // ReplaceRigComponentsTx 在调用方事务内全量重建派生组件行。

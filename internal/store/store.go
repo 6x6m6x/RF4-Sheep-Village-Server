@@ -104,11 +104,7 @@ func (d *DB) Migrate() error {
 const migrationLockTimeout = 5 * time.Minute
 
 // migrationExecer 是迁移期间用到的 SQL 能力，事务连接与连接池句柄都满足。
-type migrationExecer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
+type migrationExecer = dbtx
 
 // isMigrationLockBusy 判断 BEGIN IMMEDIATE 失败是否由写锁被其他进程占用或等锁超时引起。
 func isMigrationLockBusy(err error) bool {

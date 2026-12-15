@@ -258,7 +258,10 @@ func TestGatewayBannedLoginAndRealtimeRejection(t *testing.T) {
 	}
 	httpsBody, _ := io.ReadAll(httpsResp.Body)
 	_ = httpsResp.Body.Close()
-	if httpsResp.StatusCode != 200 || string(httpsBody) != `<logon success="false"><error>7</error><region>CN</region></logon>` {
+	// PR775：封禁响应附带 block_reason（解封时间+理由），字段顺序用 Contains 校验。
+	if httpsResp.StatusCode != 200 || !strings.Contains(string(httpsBody), `<logon success="false">`) ||
+		!strings.Contains(string(httpsBody), `<error>7</error>`) || !strings.Contains(string(httpsBody), `<region>CN</region>`) ||
+		!strings.Contains(string(httpsBody), `<block_reason>`) {
 		t.Fatalf("HTTPS 封禁登录响应不符: status=%d body=%s", httpsResp.StatusCode, httpsBody)
 	}
 
@@ -269,7 +272,9 @@ func TestGatewayBannedLoginAndRealtimeRejection(t *testing.T) {
 	}
 	plainBody, _ := io.ReadAll(plainResp.Body)
 	_ = plainResp.Body.Close()
-	if plainResp.StatusCode != 200 || !strings.Contains(string(plainBody), `<response success="false"><error>7</error><region>CN</region></response>`) {
+	if plainResp.StatusCode != 200 || !strings.Contains(string(plainBody), `<response success="false">`) ||
+		!strings.Contains(string(plainBody), `<error>7</error>`) || !strings.Contains(string(plainBody), `<region>CN</region>`) ||
+		!strings.Contains(string(plainBody), `<block_reason>`) {
 		t.Fatalf("明文兼容口封禁登录响应不符: status=%d body=%s", plainResp.StatusCode, plainBody)
 	}
 

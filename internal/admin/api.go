@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
 
@@ -851,6 +852,8 @@ type playerRow struct {
 	Bank        int64   `json:"bank"`
 	Avatar      string  `json:"avatar"` // 头像 URL：玩家列表也下发，便于他人查看
 	Banned      bool    `json:"banned"`
+	BanUntil    int64   `json:"ban_until"`
+	BanReason   string  `json:"ban_reason"`
 	Online      bool    `json:"online"`
 	OnlineKnown bool    `json:"online_known"`
 	Updated     float64 `json:"updated_ts"`
@@ -868,7 +871,7 @@ func (s *Server) handlePlayers(w http.ResponseWriter, r *http.Request) {
 		avatarSel = "'' AS avatar, "
 	}
 	selectCols := `SELECT uid, name, level, xp, silver, gold, bank, ` + avatarSel +
-		`COALESCE(banned,0), COALESCE(updated_ts,0) FROM profile`
+		store.ActiveBanSQL + `, COALESCE(ban_until,0), COALESCE(ban_reason,''), COALESCE(updated_ts,0) FROM profile p`
 	if q == "" {
 		err = queryPlayers(ctx, s.db, &rows, selectCols+` ORDER BY uid LIMIT 100`)
 	} else {
@@ -927,7 +930,7 @@ func queryPlayers(ctx context.Context, db *store.DB, out *[]playerRow, q string,
 	for rows.Next() {
 		var p playerRow
 		var banned int64
-		if err := rows.Scan(&p.UID, &p.Name, &p.Level, &p.XP, &p.Silver, &p.Gold, &p.Bank, &p.Avatar, &banned, &p.Updated); err != nil {
+		if err := rows.Scan(&p.UID, &p.Name, &p.Level, &p.XP, &p.Silver, &p.Gold, &p.Bank, &p.Avatar, &banned, &p.BanUntil, &p.BanReason, &p.Updated); err != nil {
 			return err
 		}
 		p.Banned = banned != 0
@@ -945,6 +948,15 @@ func (s *Server) handlePlayerDetail(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 404, "玩家不存在")
 		return
 	}
+	// 列表未包含选中玩家时，轮询只需核对档案身份与当前封禁状态。
+	if r.URL.Query().Get("ban_only") == "1" {
+		ban, _ := s.db.PlayerBan(ctx, uid)
+		writeJSON(w, map[string]any{
+			"uid": p.UID, "banned": ban.Active,
+			"ban_until": ban.Until, "ban_reason": ban.Reason,
+		})
+		return
+	}
 	items, _ := s.db.ListPlayerItemsAdmin(ctx, uid)
 	keepnet, _ := s.db.KeepnetList(ctx, uid)
 	mails, _ := s.db.MailList(ctx, uid, false)
@@ -958,6 +970,7 @@ func (s *Server) handlePlayerDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	skillTotal, skillSpent, skillBonus, skillAvail := s.db.SkillPointsAvailable(ctx, uid)
 	happy, _ := s.db.GetHappyHourStatus(ctx, uid, time.Now())
+	ban, _ := s.db.PlayerBan(ctx, uid)
 	writeJSON(w, map[string]any{
 		"uid": p.UID, "name": p.Name, "level": p.Level, "xp": p.XP,
 		"silver": p.Silver, "gold": p.Gold, "bank": p.Bank,
@@ -965,6 +978,7 @@ func (s *Server) handlePlayerDetail(w http.ResponseWriter, r *http.Request) {
 		"membership_active": store.MembershipAt(p.Membership, p.MembershipExp, time.Now().Unix()).Active,
 		"stars":             p.Stars, "email": p.Email, "avatar": p.Avatar,
 		"role": p.Role, "banned": p.Banned,
+		"ban_until": ban.Until, "ban_reason": ban.Reason,
 		"item_count": len(items), "keepnet_count": len(keepnet), "mail_count": len(mails),
 		"items": items, "keepnet": keepnet, "mails": mailRows, "skills": skills,
 		"skill_total": skillTotal, "skill_spent": skillSpent,
@@ -1313,10 +1327,23 @@ func (s *Server) handleHappyHourReset(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBan(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		UID    int64 `json:"uid"`
-		Banned bool  `json:"banned"`
+		UID    int64  `json:"uid"`
+		Banned *bool  `json:"banned"`
+		Until  int64  `json:"ban_until"`
+		Reason string `json:"ban_reason"`
 	}
-	if err := readJSON(r, &req); err != nil || req.UID == 0 {
+	if err := readJSON(r, &req); err != nil || req.UID <= 0 || req.Banned == nil {
+		httpError(w, 400, "参数错误")
+		return
+	}
+	ban := store.Ban{Active: *req.Banned}
+	if ban.Active {
+		ban.Until = req.Until
+		ban.Reason = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(req.Reason, "\r\n", "\n"), "\r", "\n"))
+	}
+	invalidTime := ban.Until != 0 && (ban.Until <= time.Now().Unix() || ban.Until > 253402300799)
+	invalidText := strings.IndexFunc(ban.Reason, func(r rune) bool { return (r < 32 && r != '\n' && r != '\t') || r == 0xfffe || r == 0xffff }) >= 0
+	if invalidTime || invalidText || utf8.RuneCountInString(ban.Reason) > 600 {
 		httpError(w, 400, "参数错误")
 		return
 	}
@@ -1324,8 +1351,8 @@ func (s *Server) handleBan(w http.ResponseWriter, r *http.Request) {
 	var revoked []string
 	aw.exec(func(ctx context.Context, tx *sql.Tx) error {
 		var err error
-		revoked, err = s.db.SetBannedTx(ctx, tx, req.UID, req.Banned)
-		if err != nil || !req.Banned {
+		revoked, err = s.db.SetBanTx(ctx, tx, req.UID, ban)
+		if err != nil || !ban.Active {
 			return err
 		}
 		return s.db.QueuePushTx(ctx, tx, mustJSON(map[string]any{
@@ -1334,10 +1361,10 @@ func (s *Server) handleBan(w http.ResponseWriter, r *http.Request) {
 		}))
 	})
 	action := "unban"
-	if req.Banned {
+	if ban.Active {
 		action = "ban"
 	}
-	aw.audit(action, strconv.FormatInt(req.UID, 10), "")
+	aw.audit(action, strconv.FormatInt(req.UID, 10), ban.Reason)
 	if !s.commitAdmin(r.Context(), w, aw) {
 		return
 	}

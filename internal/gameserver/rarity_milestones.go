@@ -3,10 +3,7 @@ package gameserver
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
-	"strconv"
-	"time"
 
 	"rf4server/internal/store"
 )
@@ -126,47 +123,14 @@ func (s *Server) rarityMilestoneAfterCatch(ctx context.Context, uid int64) (rare
 // issueRarityMilestone 发放一档奖座：kv 幂等标记与物品同一事务提交。
 // 已发过（或标记丢了但奖座还在）返回 (nil, nil)。
 func (s *Server) issueRarityMilestone(ctx context.Context, uid int64, kind string, m rarityMilestone) (*store.Item, error) {
-	key := fmt.Sprintf(rarityMilestoneKeyFmt, uid, kind, m.Species)
-	if _, done, kerr := s.DB.KVGet(ctx, key); kerr != nil && !errors.Is(kerr, sql.ErrNoRows) {
-		return nil, kerr
-	} else if done {
-		return nil, nil
-	}
-	// 标记丢了但奖座还在（手工改库/回滚）时只补标记，不再发第二枚。
-	var owned int64
-	if err := s.DB.SQL.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM item WHERE uid=? AND item_id=?`, uid, m.ItemID).Scan(&owned); err != nil {
-		return nil, err
-	}
-	if owned > 0 {
-		_ = s.DB.KVSet(ctx, key, "present")
-		return nil, nil
-	}
-	it, err := s.prepareNewItem(ctx, uid, m.ItemID, rarityMilestoneContainer, 1, "")
-	if err != nil {
-		return nil, err
-	}
-	tx, err := beginEconomyTx(ctx, s.DB)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO kv(k,v) VALUES(?,?)`,
-		key, strconv.FormatInt(time.Now().Unix(), 10))
-	if err != nil {
-		return nil, err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return nil, err
-	} else if n == 0 {
-		// 并发（结算 + 登录巡检）已经抢到这一档，静默跳过。
-		return nil, nil
-	}
-	row, _, err := grantPreparedItemTx(ctx, tx, it, false)
-	if err != nil {
-		return nil, fmt.Errorf("稀有鱼里程碑奖座入包失败: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
+	row, err := s.issueUniqueAwardItem(ctx, uniqueAwardOpts{
+		uid:         uid,
+		key:         fmt.Sprintf(rarityMilestoneKeyFmt, uid, kind, m.Species),
+		itemID:      m.ItemID,
+		container:   rarityMilestoneContainer,
+		grantErrMsg: "稀有鱼里程碑奖座入包失败",
+	})
+	if err != nil || row == nil {
 		return nil, err
 	}
 	s.log.Info("发放稀有鱼里程碑奖座", "uid", uid, "kind", kind, "species", m.Species,

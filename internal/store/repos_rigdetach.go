@@ -16,9 +16,7 @@ func (d *DB) DetachReturnToBackpack(ctx context.Context, guid string) error {
 	if guid == "" {
 		return nil
 	}
-	_, err := d.SQL.ExecContext(ctx,
-		`UPDATE item SET rig_guid=NULL, container='backpack', slot=0 WHERE guid=?`, guid)
-	return err
+	return detachReturnToBackpack(ctx, d.SQL, guid)
 }
 
 // DetachReturnToBackpackTx 是 DetachReturnToBackpack 的事务内版本，
@@ -27,7 +25,11 @@ func (d *DB) DetachReturnToBackpackTx(ctx context.Context, tx *sql.Tx, guid stri
 	if guid == "" {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx,
+	return detachReturnToBackpack(ctx, tx, guid)
+}
+
+func detachReturnToBackpack(ctx context.Context, q dbtx, guid string) error {
+	_, err := q.ExecContext(ctx,
 		`UPDATE item SET rig_guid=NULL, container='backpack', slot=0 WHERE guid=?`, guid)
 	return err
 }

@@ -865,15 +865,9 @@ func (d *DB) FinishCompetitionIfDue(ctx context.Context, compID string, now floa
 }
 
 func (d *DB) SaveCompetitionResults(ctx context.Context, compID string, rows []CompetitionResult) error {
-	tx, err := d.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := saveCompetitionResultsTx(ctx, tx, compID, rows); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		return saveCompetitionResultsTx(ctx, tx, compID, rows)
+	})
 }
 
 // SaveCompetitionResultsOnce 原子地保存一场竞赛结果，并只在首次结算时累加

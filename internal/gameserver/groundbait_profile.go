@@ -380,5 +380,5 @@ func groundbaitAppetite(bait, fish map[string]float64, accepted map[string]bool,
 		return appetite, 0
 	}
 	margin := (fish[dom] - mean) / math.Max(0.25, top-mean)
-	return appetite, groundbaitClamp(margin, 0, 1)
+	return appetite, clampFloat(margin, 0, 1)
 }

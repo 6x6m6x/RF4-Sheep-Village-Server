@@ -30,10 +30,7 @@ func (d *DB) SpeciesRarity(ctx context.Context, fishKey string) int64 {
 	if d == nil || fishKey == "" {
 		return 0
 	}
-	var rarity int64
-	_ = d.SQL.QueryRowContext(ctx,
-		`SELECT rarity FROM species_rarity WHERE fish_key=?`, fishKey).Scan(&rarity)
-	return rarity
+	return speciesRarity(ctx, d.SQL, fishKey)
 }
 
 // SpeciesRarityTx 事务内查稀有度。连接池上限为 1（staticdb），经济事务
@@ -42,8 +39,12 @@ func SpeciesRarityTx(ctx context.Context, tx *sql.Tx, fishKey string) int64 {
 	if tx == nil || fishKey == "" {
 		return 0
 	}
+	return speciesRarity(ctx, tx, fishKey)
+}
+
+func speciesRarity(ctx context.Context, q dbtx, fishKey string) int64 {
 	var rarity int64
-	_ = tx.QueryRowContext(ctx,
+	_ = q.QueryRowContext(ctx,
 		`SELECT rarity FROM species_rarity WHERE fish_key=?`, fishKey).Scan(&rarity)
 	return rarity
 }

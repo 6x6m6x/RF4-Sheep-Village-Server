@@ -74,16 +74,28 @@ func activeBaitGroup(rot baitRotation, now time.Time) []string {
 // resolveBaitRule 取该鱼种当前生效的规则与轮换配置：
 // 有后台覆盖用覆盖，否则回落到编译期内置规则表。
 func (s *Server) resolveBaitRule(ctx context.Context, fishZh string) (fishBaitRule, baitRotation) {
-	key := ruleName(fishZh)
-	if ov, ok := s.baitOverrides(ctx)[key]; ok {
-		return ov.rule, ov.rot
+	rule, rot, _ := s.lookupOverrideOrBuiltinRule(ctx, []string{fishZh})
+	return rule, rot
+}
+
+// lookupOverrideOrBuiltinRule 先查完所有名字的后台覆盖，再按内置攻略查。
+// 启用的覆盖即使 allow 为空也替换整条规则，不能用 allow 长度判断是否命中——
+// 否则窝料投票里 eco 名命中覆盖却被判为未收录，整条规则被静默丢弃。
+func (s *Server) lookupOverrideOrBuiltinRule(ctx context.Context, names []string) (fishBaitRule, baitRotation, bool) {
+	overrides := s.baitOverrides(ctx)
+	for _, name := range names {
+		key := ruleName(name)
+		if ov, ok := overrides[key]; ok {
+			return ov.rule, ov.rot, true
+		}
 	}
-	// 库里的鱼名并不统一（泥鳅鱼/泥鳅、大西洋鲑/大西洋鲑鱼），必须走归一查找，
-	// 否则同一条鱼会因为名字取到哪一版而时有时无地丢掉整条规则。
-	if r, ok := lookupFishBaitRule(fishZh); ok {
-		return r, baitRotation{}
+	for _, name := range names {
+		// 库里的鱼名并不统一（泥鳅鱼/泥鳅、大西洋鲑/大西洋鲑鱼），必须走归一查找。
+		if r, ok := lookupFishBaitRule(name); ok {
+			return r, baitRotation{}, true
+		}
 	}
-	return fishBaitRule{}, baitRotation{}
+	return fishBaitRule{}, baitRotation{}, false
 }
 
 // baitOverrides 读取后台覆盖并缓存；写操作会主动清缓存，这里再兜一层 TTL。

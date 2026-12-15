@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -255,19 +256,86 @@ func (d *DB) RevokePlayerTokensTx(ctx context.Context, tx *sql.Tx, uid int64) ([
 	return revoked, nil
 }
 
-// SetBannedTx 在事务内设置封禁标记；封禁时一并吊销该玩家的全部网关凭据与重连状态。
-func (d *DB) SetBannedTx(ctx context.Context, tx *sql.Tx, uid int64, banned bool) ([]string, error) {
-	v := int64(0)
-	if banned {
-		v = 1
+// ActiveBanSQL 在读取时判断期限，签发凭据的原子写入也使用同一条件。profile 别名为 p。
+const ActiveBanSQL = "(COALESCE(p.banned,0) != 0 AND (p.ban_until = 0 OR p.ban_until > unixepoch()))"
+
+// Ban 是给玩家展示的封禁状态（供在线提示、游戏登录、启动器共用）。
+type Ban struct {
+	Active bool
+	Until  int64 // Unix 秒，0 为永久
+	Reason string
+}
+
+// Message 生成给玩家看的封禁说明，固定 UTC+8 避免本机时区影响。
+func (ban Ban) Message() string {
+	until := "永久封禁"
+	if ban.Until != 0 {
+		until = "解封时间：" + time.Unix(ban.Until, 0).In(time.FixedZone("UTC+8", 8*3600)).Format("2006-01-02 15:04:05 MST")
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE profile SET banned=? WHERE uid=?`, v, uid); err != nil {
+	reason := ban.Reason
+	if reason == "" {
+		reason = "未提供"
+	}
+	return until + "\n封禁理由：" + reason
+}
+
+// saveBanNotice 记录原有效签发项的摘要，仅用于封禁后的拒绝提示，不参与认证。
+func saveBanNotice(ctx context.Context, tx *sql.Tx, uid int64, issued, key string) error {
+	sum := sha256.Sum256([]byte(key))
+	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO ban_login_notice(digest,uid,expires)
+		SELECT ?,?,expires FROM gw_token WHERE token=? AND expires>unixepoch()`, sum[:], uid, issued)
+	return err
+}
+
+// BanLoginNotice 仅可用于拒绝请求。摘要不进入 gw_token，不能签发新凭据。
+func (d *DB) BanLoginNotice(ctx context.Context, token string) (int64, Ban, error) {
+	sum := sha256.Sum256([]byte(token))
+	var uid int64
+	var b Ban
+	err := d.SQL.QueryRowContext(ctx, `SELECT p.uid,p.ban_until,p.ban_reason
+		FROM ban_login_notice n JOIN profile p ON p.uid=n.uid
+		WHERE n.digest=? AND n.expires>unixepoch() AND `+ActiveBanSQL, sum[:]).Scan(&uid, &b.Until, &b.Reason)
+	if err != nil {
+		return 0, Ban{}, err
+	}
+	b.Active = true
+	return uid, b, nil
+}
+
+// SetBanTx 在事务内设置封禁（含期限和理由）；封禁时吊销全部凭据并保存登录提示映射。
+func (d *DB) SetBanTx(ctx context.Context, tx *sql.Tx, uid int64, ban Ban) ([]string, error) {
+	if !ban.Active {
+		ban = Ban{}
+	}
+	// 解封或到期后重新封禁不能串用旧的提示映射。
+	if _, err := tx.ExecContext(ctx, `DELETE FROM ban_login_notice WHERE expires<=unixepoch()
+		OR (uid=? AND (NOT ? OR NOT EXISTS (SELECT 1 FROM profile p WHERE p.uid=? AND `+ActiveBanSQL+`)))`,
+		uid, ban.Active, uid); err != nil {
 		return nil, err
 	}
-	if banned {
+	// 封禁前先保存原有效凭据的摘要映射，供后续登录拒绝提示使用。
+	if ban.Active {
+		if issued, err := playerTokens(ctx, tx, uid); err == nil {
+			for _, token := range issued {
+				_ = saveBanNotice(ctx, tx, uid, token, token)
+				if len(token) > 64 && token[64] == '|' {
+					_ = saveBanNotice(ctx, tx, uid, token, token[:64])
+				}
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE profile SET banned=?,ban_until=?,ban_reason=? WHERE uid=?`, ban.Active, ban.Until, ban.Reason, uid); err != nil {
+		return nil, err
+	}
+	if ban.Active {
 		return d.RevokePlayerTokensTx(ctx, tx, uid)
 	}
 	return nil, nil
+}
+
+// SetBannedTx 兼容旧调用：仅开关封禁
+func (d *DB) SetBannedTx(ctx context.Context, tx *sql.Tx, uid int64, banned bool) ([]string, error) {
+	return d.SetBanTx(ctx, tx, uid, Ban{Active: banned})
 }
 
 // SetBanned 设置封禁标记；封禁时在同一事务内吊销全部网关凭据与重连状态。
@@ -283,14 +351,20 @@ func (d *DB) SetBanned(ctx context.Context, uid int64, banned bool) error {
 	return tx.Commit()
 }
 
-// IsBanned 查封禁。
+// IsBanned 查封禁（兼容旧调用）。
 func (d *DB) IsBanned(ctx context.Context, uid int64) (bool, error) {
-	var v int64
-	err := d.SQL.QueryRowContext(ctx, `SELECT COALESCE(banned,0) FROM profile WHERE uid=?`, uid).Scan(&v)
-	if err != nil {
-		return false, err
+	ban, err := d.PlayerBan(ctx, uid)
+	return ban.Active, err
+}
+
+// PlayerBan 从同一快照读取生效状态与给玩家的说明；未封禁或到期返回空 Ban。
+func (d *DB) PlayerBan(ctx context.Context, uid int64) (Ban, error) {
+	var b Ban
+	err := d.SQL.QueryRowContext(ctx, `SELECT `+ActiveBanSQL+`,ban_until,ban_reason FROM profile p WHERE uid=?`, uid).Scan(&b.Active, &b.Until, &b.Reason)
+	if err != nil || !b.Active {
+		return Ban{}, err
 	}
-	return v != 0, nil
+	return b, nil
 }
 
 // ---- 管理员 ----
@@ -362,16 +436,17 @@ func (d *DB) AdminVerify(ctx context.Context, username, password string) (bool, 
 
 // AuditLogWrite 记操作审计。
 func (d *DB) AuditLogWrite(ctx context.Context, admin, action, target, detail string) error {
-	_, err := d.SQL.ExecContext(ctx, `
-		INSERT INTO audit_log(admin, action, target, detail, ts) VALUES(?,?,?,?,?)`,
-		admin, action, target, detail, float64(time.Now().Unix()))
-	return err
+	return auditLogWrite(ctx, d.SQL, admin, action, target, detail)
 }
 
 // AuditLogWriteTx 在调用方事务里写审计行，供需要与业务写入同批提交的管理操作
 // 使用：同连接、同提交或同回滚。
 func (d *DB) AuditLogWriteTx(ctx context.Context, tx *sql.Tx, admin, action, target, detail string) error {
-	_, err := tx.ExecContext(ctx, `
+	return auditLogWrite(ctx, tx, admin, action, target, detail)
+}
+
+func auditLogWrite(ctx context.Context, q dbtx, admin, action, target, detail string) error {
+	_, err := q.ExecContext(ctx, `
 		INSERT INTO audit_log(admin, action, target, detail, ts) VALUES(?,?,?,?,?)`,
 		admin, action, target, detail, float64(time.Now().Unix()))
 	return err

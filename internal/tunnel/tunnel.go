@@ -65,6 +65,9 @@ func (t RecordType) String() string {
 	return fmt.Sprintf("0x%02x", uint8(t))
 }
 
+// BanNoticePrefix 仅用于主服到网关的 CLOSE，后接只给本会话的最终推送信封。
+const BanNoticePrefix = "banned\x00"
+
 // OpenPayload OPEN 记录的 payload。
 type OpenPayload struct {
 	Token     string `json:"token"`

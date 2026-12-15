@@ -49,11 +49,7 @@ func (s *Server) useAlcoholDrink(ctx *Ctx) ([]byte, bool) {
 	}
 	var tx *sql.Tx
 	fail := func(message string) ([]byte, bool) {
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-		ctx.ReplyFailure("System.InvalidOperationException", message)
-		return nil, true
+		return failItemUse(ctx, tx, message)
 	}
 	failed := func(err error) ([]byte, bool) {
 		ctx.Log.Warn("饮用未完成", "err", err)
@@ -216,18 +212,9 @@ func (s *Server) useAlcoholDrink(ctx *Ctx) ([]byte, bool) {
 		}
 	}
 
-	var updated []*proto.Value
-	var removed []string
-	if row.Qty == 0 {
-		removed = []string{row.GUID}
-	} else {
-		fields, err = FieldsFromJSON(row.FieldsJSON)
-		if err != nil {
-			return failed(err)
-		}
-		tree := proto.Obj(row.WireClass, uint32(row.TypeID), fields...)
-		stateFlagsZeroFill(row.WireClass, tree, def)
-		updated = []*proto.Value{tree}
+	updated, removed, err := buildConsumedItemSnapshot(row, def)
+	if err != nil {
+		return failed(err)
 	}
 	body, err := proto.EncodeValue(buildRigSnapshot800(nil, updated, removed), ctx.Sess.Table())
 	if err != nil {
@@ -246,11 +233,7 @@ func (s *Server) useAlcoholDrink(ctx *Ctx) ([]byte, bool) {
 	if err := tx.Commit(); err != nil {
 		return failed(err)
 	}
-	change := baitChange{Removed: removed}
-	if len(updated) > 0 {
-		change.Updated = []string{row.GUID}
-	}
-	ctx.AfterResponse(func() {
+	scheduleBaitChangePush(ctx, row.GUID, updated, removed, func(change baitChange) {
 		ctx.Sess.pushBaitChange(change)
 		if isDrink {
 			// 酒兴播报：喝酒当刻即时推一条（开关默认关）。合并进已有的

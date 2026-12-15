@@ -2,13 +2,9 @@ package gameserver
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
-	"time"
 
 	"rf4server/internal/store"
 )
@@ -142,49 +138,14 @@ func (s *Server) grantWaterwayTrophy(ctx context.Context, uid int64, locLevel st
 // issueWaterwayTrophy 是真正的发放：kv 幂等标记与物品在同一事务里提交。调用方必须
 // 已经确认「集齐」（p.Done >= p.Total），这里只做幂等与入包。
 func (s *Server) issueWaterwayTrophy(ctx context.Context, uid int64, locLevel, itemID string, p waterwayTrophyProgress) (*store.Item, error) {
-	key := fmt.Sprintf(waterwayTrophyKeyTemplate, uid, locLevel)
-	if _, done, kerr := s.DB.KVGet(ctx, key); kerr != nil && !errors.Is(kerr, sql.ErrNoRows) {
-		return nil, kerr
-	} else if done {
-		return nil, nil
-	}
-	// 标记丢了但奖杯还在（手工改库/回滚）时只补标记，不再发第二枚。
-	var owned int64
-	if err := s.DB.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM item WHERE uid=? AND item_id=?`, uid, itemID).Scan(&owned); err != nil {
-		return nil, err
-	}
-	if owned > 0 {
-		_ = s.DB.KVSet(ctx, key, "present")
-		return nil, nil
-	}
-	it, err := s.prepareNewItem(ctx, uid, itemID, waterwayTrophyContainer, 1, "")
-	if err != nil {
-		return nil, err
-	}
-	// prepareNewItem 只构造物品对象，不落库——真正写进 item 表必须走
-	// grantPreparedItemTx，并且和 kv 幂等标记放在同一个事务里，否则会出现
-	// 「标记写了、物品没进包」的半成品状态（之后巡检认为已发，永久不发）。
-	tx, err := beginEconomyTx(ctx, s.DB)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO kv(k,v) VALUES(?,?)`,
-		key, strconv.FormatInt(time.Now().Unix(), 10))
-	if err != nil {
-		return nil, err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return nil, err
-	} else if n == 0 {
-		// 并发巡检/结算已经抢到这一枚，静默跳过。
-		return nil, nil
-	}
-	row, _, err := grantPreparedItemTx(ctx, tx, it, false)
-	if err != nil {
-		return nil, fmt.Errorf("奖杯入包失败: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
+	row, err := s.issueUniqueAwardItem(ctx, uniqueAwardOpts{
+		uid:         uid,
+		key:         fmt.Sprintf(waterwayTrophyKeyTemplate, uid, locLevel),
+		itemID:      itemID,
+		container:   waterwayTrophyContainer,
+		grantErrMsg: "奖杯入包失败",
+	})
+	if err != nil || row == nil {
 		return nil, err
 	}
 	s.log.Info("发放水域奖杯", "uid", uid, "water", locLevel, "item", itemID,

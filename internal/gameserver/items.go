@@ -974,39 +974,10 @@ func (s *Server) buildFactoryChild(ctx context.Context, rod *store.Item, sysID s
 	if err != nil {
 		return nil, err
 	}
-	setState := func(v uint64) {
-		if idx := fieldIdxByCS(cls.Class, csStateEnum); idx >= 0 {
-			obj.Fields[idx].Num = ptrU64(v)
-		}
-	}
-	setGUID := func() {
-		if idx := fieldIdxByCS(cls.Class, csGUID); idx >= 0 {
-			obj.Fields[idx].Hex = childGUID
-		} else if fieldOpAt(cls.Class, 0) == "GUID16" {
-			obj.Fields[0].Hex = childGUID
-		}
-	}
-	setNum := func(cs string, v uint64) {
-		if idx := fieldIdxByCS(cls.Class, cs); idx >= 0 {
-			obj.Fields[idx].Num = ptrU64(v)
-		}
-	}
-	setFloat := func(cs string, v float64) {
-		idx := fieldIdxByCS(cls.Class, cs)
-		if idx < 0 {
-			return
-		}
-		if fieldIsFloat(cls.Class, idx) {
-			obj.Fields[idx].Float = v
-			return
-		}
-		if fieldOpAt(cls.Class, idx) == "U32" {
-			obj.Fields[idx].Num = ptrU64(uint64(math.Float32bits(float32(v))))
-		}
-	}
-	setGUID()
-	setNum(csNumericID, uint64(def.NumericID)) // numeric_id（基类 cs）
-	setNum(csSlotEnum, 4)                      // 装配子件：容器为 rig(4)
+	b := wireObjBuilder{class: cls.Class, obj: obj}
+	b.setGUID(childGUID)
+	b.setNumByCS(csNumericID, uint64(def.NumericID)) // numeric_id（基类 cs）
+	b.setNumByCS(csSlotEnum, 4)                      // 装配子件：容器为 rig(4)
 	// 类前缀字段按 attrs 回填；状态位来源是**部件独立定义行**。
 	s.applyDefAttrs(def, cls.Class, obj)
 	base := u64Of(firstNonNil(obj.Fields, fieldIdxByCS(cls.Class, csStateEnum)).Num)
@@ -1019,20 +990,19 @@ func (s *Server) buildFactoryChild(ctx context.Context, rod *store.Item, sysID s
 	if partIdx == 0 {
 		base |= 2048
 	}
-	setFloat(csWorkmanship, rod.Workmanship)
+	b.setFloatByCS(csWorkmanship, rod.Workmanship)
 	if def.Category == reelPartCatRodHandle {
-		setFloat(csDurability, 1)
+		b.setFloatByCS(csDurability, 1)
 	} else {
-		setFloat(csDurability, rod.Durability)
+		b.setFloatByCS(csDurability, rod.Durability)
 	}
-	setState(base)
+	b.setNumByCS(csStateEnum, base)
 	// parent 指向竿
 	if idx := fieldIdxByCS(cls.Class, csParent); idx >= 0 {
 		obj.Fields[idx].Hex = rod.GUID
 	} else if fieldOpAt(cls.Class, 1) == "GUID16" || fieldOpAt(cls.Class, 1) == "OPTGUID" {
 		obj.Fields[1].Hex = rod.GUID
 	}
-	_ = setNum
 	return obj, nil
 }
 

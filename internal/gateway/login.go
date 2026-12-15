@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -28,6 +29,7 @@ import (
 	"rf4server/internal/metrics"
 	"rf4server/internal/portal"
 	"rf4server/internal/proto"
+	"rf4server/internal/store"
 )
 
 // 指标（NewLoginServer 里注册；nil 时为 no-op 计数器）。
@@ -206,6 +208,19 @@ func (s *LoginServer) isUserBanned(ctx context.Context, userid int64) (bool, err
 	return banned, err
 }
 
+// userBan 读封禁状态与给玩家看的说明（供 writeBannedLogin 用）。
+func (s *LoginServer) userBan(ctx context.Context, userid int64) (store.Ban, error) {
+	storage, ok := s.store.(*SQLiteStore)
+	if !ok || storage == nil || storage.DB == nil {
+		return store.Ban{}, nil
+	}
+	ban, err := storage.DB.PlayerBan(ctx, userid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.Ban{}, nil
+	}
+	return ban, err
+}
+
 // saveLoginTokens 同请求签两个凭据；第二个失败时不留半套状态（我方 Store 无 DeleteToken，
 // 用 LookupToken 存在性判定原凭据是否残留，避免引入账号体系接口变更）。
 func (s *LoginServer) saveLoginTokens(ctx context.Context, token, logintoken string, info TokenInfo, ttl time.Duration) error {
@@ -218,27 +233,41 @@ func (s *LoginServer) saveLoginTokens(ctx context.Context, token, logintoken str
 	return nil
 }
 
-// writeBannedLogin 给被封玩家返回 error=7 封禁 XML（PR713），避免发可用 token 导致卡「载入个人资料」。
+// writeBannedLogin 给被封玩家返回 error=7 封禁 XML，附带解封时间与理由供启动器展示。
 func (s *LoginServer) writeBannedLogin(w http.ResponseWriter, r *http.Request, userid int64) {
 	region := strings.TrimSpace(s.cfg.Region)
 	if region == "" {
 		region = "CN"
 	}
-	var xml string
-	if r.TLS == nil {
-		xml = fmt.Sprintf(legacyBannedLoginXMLTpl, region)
+	ban, _ := s.userBan(r.Context(), userid)
+	reply := struct {
+		XMLName xml.Name
+		Success bool   `xml:"success,attr"`
+		Error   int    `xml:"error"`
+		Region  string `xml:"region"`
+		Reason  string `xml:"block_reason"`
+	}{XMLName: xml.Name{Local: "logon"}, Error: 7, Region: region, Reason: ban.Message()}
+	plain := r.TLS == nil
+	if plain {
+		reply.XMLName.Local = "response"
+	}
+	body, err := xml.Marshal(reply)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if plain {
+		body = append([]byte(xml.Header), body...)
 		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Pragma", "no-cache")
 	} else {
-		xml = fmt.Sprintf(bannedLoginXMLTpl, region)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(xml)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(xml))
-	s.log.Info("封禁玩家拒绝登录", "remote", r.RemoteAddr, "userid", userid, "region", region)
+	_, _ = w.Write(body)
 }
 
 func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
