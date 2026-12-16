@@ -40,6 +40,8 @@ type Handoff struct {
 // Store 是会话凭据与重连接管的存储抽象。
 // 生产环境使用 SQLiteStore；测试可使用 MemStore。
 type Store interface {
+	GameLocale(ctx context.Context, uid int64) (gameLocale, error)
+	SetGameLocale(ctx context.Context, uid int64, p gameLocale) error
 	SaveToken(ctx context.Context, token string, info TokenInfo, ttl time.Duration) error
 	LookupToken(ctx context.Context, token string) (TokenInfo, bool, error)
 	SaveHandoff(ctx context.Context, token string, h Handoff, ttl time.Duration) error
@@ -61,6 +63,7 @@ type Store interface {
 // MemStore 进程内存储（非持久；测试与小规模本地开发用）。
 type MemStore struct {
 	mu       sync.Mutex
+	locales map[int64]gameLocale
 	tokens   map[string]tokenEntry
 	handoff  map[string]Handoff
 	accounts map[string]accountEntry

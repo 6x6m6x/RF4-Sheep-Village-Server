@@ -368,7 +368,13 @@ func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.writeBannedLogin(w, r, userid)
 		return
 	}
-	info := TokenInfo{Userid: userid, IssuedAt: time.Now().Unix(), Region: s.cfg.Region}
+	// 玩家地区记忆：优先账号持久化的地区，其次客户端上报，最后回退服务端默认。
+	region, rerr := s.gameLoginRegion(r, userid, s.cfg.Region)
+	if rerr != nil {
+		s.log.Warn("读取游戏地区偏好失败，回退默认", "userid", userid, "err", rerr)
+		region = s.cfg.Region
+	}
+	info := TokenInfo{Userid: userid, IssuedAt: time.Now().Unix(), Region: region}
 	ttl := time.Duration(s.cfg.TokenTTL) * 24 * time.Hour
 	expires := time.Now().Add(ttl).Unix()
 	var token, logintoken, xml string
@@ -391,7 +397,7 @@ func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		xml = fmt.Sprintf(legacyLoginXMLTpl,
 			token, s.cfg.AdvertiseHost, s.cfg.AdvertisePort,
-			s.cfg.Region, userid, logintoken, expires)
+			region, userid, logintoken, expires)
 	} else {
 		token = NewToken(userid)
 		// HTTPS 作者通道继续使用 4 段 logintoken。realtime 认证只认 gw_token 里的
@@ -411,7 +417,7 @@ func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		xml = fmt.Sprintf(loginXMLTpl,
 			s.cfg.AdvertiseHost, s.cfg.AdvertisePort,
-			s.cfg.Region, s.cfg.ServerName, userid,
+			region, s.cfg.ServerName, userid,
 			token, logintoken, expires)
 	}
 	loginIssued.Inc()
@@ -429,7 +435,7 @@ func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("登录",
 		"method", r.Method, "request_uri", r.RequestURI, "path", r.URL.Path,
 		"raw_path", r.URL.RawPath, "remote", r.RemoteAddr,
-		"login", username, "userid", userid, "region", s.cfg.Region, "realtime", s.cfg.AdvertiseHost)
+		"login", username, "userid", userid, "region", region, "realtime", s.cfg.AdvertiseHost)
 }
 
 // replyXML 按客户端通道返回登录结果：HTTPS 用 <logon>，明文兼容口用 <response>。

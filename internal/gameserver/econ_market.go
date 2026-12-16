@@ -1146,6 +1146,11 @@ func hWorkshopDiag(ctx *Ctx) ([]byte, bool) {
 			return nil, false
 		}
 		rates := book.rates(row.ItemID, workshopMultiplier(ctx))
+		// PR795 我方适配：秒修复开关打开时，工单工时报 0，玩家付款即完工。
+		instant, ierr := workshopInstant(cctx, srv.DB.SQL)
+		if ierr != nil {
+			instant = false
+		}
 		for _, p := range srv.repairPartsOf(cctx, row) {
 			// 用户补丁：摇柄(34)与渔轮本体(6)按官服行为整行隐藏，不下发到诊断列表。
 			if workshopHiddenInUI(p.Cat) {
@@ -1153,6 +1158,13 @@ func hWorkshopDiag(ctx *Ctx) ([]byte, bool) {
 			}
 			// PR747：工单列表由新价目表算出，金额只在工单 f2。
 			jobs := srv.partAlternatives(cctx, row.ItemID, p, rates)
+			if instant {
+				for _, job := range jobs {
+					if len(job.Fields) > 3 {
+						job.Fields[3].Num = ptrU64(0)
+					}
+				}
+			}
 			if len(jobs) == 0 {
 				continue
 			}

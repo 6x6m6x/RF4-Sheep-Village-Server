@@ -41,7 +41,7 @@ var expectedBoolTunableKeys = []string{
 	// PR648
 	"sonar_echo",
 	// 账号体系登录模式开关
-	"require_account_login",
+	"require_account_login", "workshop_instant_repair",
 }
 
 func TestBoolTunableKeysCoverExpectedSwitches(t *testing.T) {
