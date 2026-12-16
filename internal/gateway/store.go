@@ -63,7 +63,7 @@ type Store interface {
 // MemStore 进程内存储（非持久；测试与小规模本地开发用）。
 type MemStore struct {
 	mu       sync.Mutex
-	locales map[int64]gameLocale
+	locales  map[int64]gameLocale
 	tokens   map[string]tokenEntry
 	handoff  map[string]Handoff
 	accounts map[string]accountEntry

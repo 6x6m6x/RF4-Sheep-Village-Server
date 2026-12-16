@@ -514,7 +514,7 @@ func (s *Server) validateEventStageGiftItems(ctx context.Context, value string) 
 // 包含上游 15 项 + 我方定制 4 项 + PR648 的 sonar_echo。
 var boolTunableKeys = map[string]bool{
 	"workshop_instant_repair": true, // PR795 工坊秒修复
-	"fish_ecology_enabled": true, "fish_bait_rules_enabled": true,
+	"fish_ecology_enabled":    true, "fish_bait_rules_enabled": true,
 	"fish_distribution_enabled": true, "fish_weather_enabled": true,
 	"marine_layer_enabled": true, "happy_hour_enabled": true,
 	"grade_ratio_enabled": true, "fish_hunt_enabled": true,

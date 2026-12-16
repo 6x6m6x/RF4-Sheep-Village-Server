@@ -53,7 +53,7 @@ func TestFeatureHandlerRegistrations(t *testing.T) {
 	}
 
 	for key, want := range map[key2]ResponseContractRule{
-		{21, 5}: {Kind: proto.KindArgs, ArgCode: "145", ArgItemTypeIDs: []uint32{506}},
+		{21, 5}: {Kind: proto.KindArgs, ArgCode: "145"}, // 我方定稿：21/5 工坊兑换返空 args(145)，无物品白名单
 		{22, 5}: {Kind: proto.KindArgs, ArgCode: "149", ArgItemTypeIDs: []uint32{560}},
 	} {
 		if got := d.responses[key]; !reflect.DeepEqual(got, want) {
