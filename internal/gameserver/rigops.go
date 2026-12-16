@@ -26,7 +26,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"rf4server/internal/proto"
 	"rf4server/internal/store"
@@ -304,6 +303,10 @@ func uniqueIndices(idxs []int64) []int64 {
 // collect 可选：传入切片指针时，每个被退回组件的去向（rigReleased）会追加进去，
 // 供调用方并入响应快照/安排来源堆刷新；交互路径必须收集，启动回填可忽略。
 func (s *Server) dedupeRigComponents(ctx context.Context, uid int64, parentGUID string, rigType int64, comps map[int64]rigComp, collect ...*[]*rigReleased) bool {
+	return dedupeRigSlots(rigType, comps, func(guid string) { s.releaseDedupedComponent(ctx, uid, parentGUID, guid, collect...) })
+}
+
+func dedupeRigSlots(rigType int64, comps map[int64]rigComp, release func(string)) bool {
 	keys := make([]int64, 0, len(comps))
 	for key := range comps {
 		keys = append(keys, key)
@@ -337,14 +340,14 @@ func (s *Server) dedupeRigComponents(ctx context.Context, uid int64, parentGUID 
 				// 当前组件才是当前模板合法索引，替换掉旧的。
 				delete(comps, kept.key)
 				if kept.guid != "" && kept.guid != comp.GUID {
-					s.releaseDedupedComponent(ctx, uid, parentGUID, kept.guid, collect...)
+					release(kept.guid)
 				}
 				seen[index] = keptSlot{key: key, guid: comp.GUID, targetValid: targetValid}
 			} else {
 				// 都有效/都无效时保留先遍历到的（低品类、低 ordinal）。
 				delete(comps, key)
 				if comp.GUID != "" && comp.GUID != kept.guid {
-					s.releaseDedupedComponent(ctx, uid, parentGUID, comp.GUID, collect...)
+					release(comp.GUID)
 				}
 			}
 			changed = true
@@ -1026,7 +1029,7 @@ func (s *Server) setStackCount(ctx context.Context, row *store.Item, count int64
 // 数量并回来源堆，必须与删除子实例同事务提交。
 func (s *Server) setStackCountTx(ctx context.Context, tx *sql.Tx, row *store.Item, count int64) error {
 	if row == nil || row.GUID == "" {
-		return nil
+		return fmt.Errorf("来源堆缺失")
 	}
 	if count < 0 {
 		count = 0
@@ -1035,7 +1038,9 @@ func (s *Server) setStackCountTx(ctx context.Context, tx *sql.Tx, row *store.Ite
 	if err != nil {
 		return err
 	}
-	setStackCountFields(row.WireClass, fields, count)
+	if !setMountedCount(row.WireClass, fields, count) {
+		return fmt.Errorf("数量字段无效: %s", row.ItemID)
+	}
 	bumpCreatedTicks(fields, row.WireClass)
 	fj, jerr := FieldsToJSON(fields)
 	if jerr != nil {
@@ -1138,178 +1143,6 @@ func (s *Server) isSplitChild(ctx context.Context, row *store.Item) bool {
 	return len(splitSourceGUID(row)) == 32
 }
 
-// splitMountableChild 将计件物品拆出 n 份挂载子实例（n=挂饵方式的一钩份数，
-// 见 baitHookCount），返回 (子实例 GUID, 已删除来源堆 GUID)。
-//   - 来源堆仍有剩余：保留在背包、数量减 n，子实例携带来源堆引用（f2），
-//     同种饵还能挂到其他竿上；
-//   - 整堆上钩：删除来源堆并清掉子实例的来源堆引用（与 materializeHanditemChild
-//     同款语义，避免客户端移除来源堆时级联删除钩上子实例）。
-//
-// 子实例自身 GUID 字段必须改成新 GUID，否则客户端索引冲突。
-func (s *Server) splitMountableChild(ctx context.Context, uid int64, parentGUID, itemGUID string, n int64) (string, string) {
-	row, err := s.DB.GetItemByGUID(ctx, itemGUID)
-	if err != nil || row == nil {
-		return itemGUID, ""
-	}
-	if !s.stackableItem(ctx, row) {
-		return itemGUID, "" // 非计件物品（钓线的同名字段是"米数"）不拆，整件挂装
-	}
-	count := s.stackCountOf(ctx, row)
-	if count <= 1 {
-		return itemGUID, ""
-	}
-	if n < 1 {
-		n = 1
-	}
-	if n > count {
-		n = count
-	}
-	fullTake := n >= count
-	fields, err := FieldsFromJSON(row.FieldsJSON)
-	if err != nil {
-		return itemGUID, ""
-	}
-	childFields := cloneFields(fields)
-	if childFields == nil {
-		return itemGUID, ""
-	}
-	childGUID := NewItemGUID()
-	// 小药等双数量字段物品的挂载实例不能沿用来源堆的显示数量。
-	if !setStackCountFields(row.WireClass, childFields, n) {
-		s.log.Warn("计件挂载拆分失败：数量字段无效", "item", shortGUID(itemGUID),
-			"class", row.WireClass)
-		return itemGUID, ""
-	}
-	if p := fieldIdxByCS(row.WireClass, csParent); p >= 0 && p < len(childFields) {
-		childFields[p].Hex = parentGUID // parent=竿
-	}
-	if si := fieldIdxByCS(row.WireClass, csSplitSource); si >= 0 && si < len(childFields) {
-		if fullTake {
-			childFields[si].Hex = "" // 整堆上钩不写来源堆引用（见函数头注）
-		} else {
-			childFields[si].Hex = itemGUID // f2=来源堆 guid
-		}
-	}
-	if c := fieldIdxByCS(row.WireClass, csCreated); c >= 0 && c < len(childFields) {
-		childFields[c].Num = ptrU64(uint64(netTicksNow())) // 创建时间=现在
-	}
-	if g := fieldIdxByCS(row.WireClass, csGUID); g >= 0 && g < len(childFields) {
-		childFields[g].Hex = childGUID // 嵌入 guid 必须=自己的新 guid
-	}
-	fj, jerr := FieldsToJSON(childFields)
-	if jerr != nil {
-		return itemGUID, ""
-	}
-	child := &store.Item{
-		GUID: childGUID, UID: uid, ItemID: row.ItemID, NumericID: row.NumericID,
-		WireClass: row.WireClass, TypeID: row.TypeID, Container: "rig", Slot: 0,
-		RigGUID: parentGUID, Qty: n, FieldsJSON: fj,
-		Durability: row.Durability, Workmanship: row.Workmanship,
-		CreatedTS: float64(time.Now().Unix()),
-	}
-	if err := s.DB.InsertItem(ctx, child); err != nil {
-		s.log.Warn("计件挂载拆分失败", "item", shortGUID(itemGUID), "err", err)
-		return itemGUID, ""
-	}
-	if err := s.cloneGroundbaitRecipe(ctx, itemGUID, childGUID); err != nil {
-		_ = s.DB.DeleteItems(ctx, []string{childGUID})
-		return itemGUID, ""
-	}
-	if fullTake {
-		_ = s.DB.DeleteItems(ctx, []string{itemGUID})
-		s.log.Info("计件物品整堆上钩", "item", shortGUID(itemGUID), "count", count,
-			"child", shortGUID(childGUID), "parent", shortGUID(parentGUID))
-		return childGUID, itemGUID
-	}
-	// 来源堆数量减 n，剩余留在背包（调用方负责推更新树）。
-	s.setStackCount(ctx, row, count-n)
-	s.log.Info("计件物品挂载拆分", "item", shortGUID(itemGUID), "count", count, "take", n,
-		"child", shortGUID(childGUID), "parent", shortGUID(parentGUID))
-	return childGUID, ""
-}
-
-// materializeHanditemChild 将装填物搬入新的子实例。缺省只装 1 份
-// （handitem_load_one=1），剩余留在背包；弹弓客户端按装填数量逐颗渲染并抛出
-// （反编译 0xdf2db0 刷新按数量建球进皮兜、0xdf5230 抛投遍历整袋逐颗发射），
-// 整堆装填会一次抛出一大堆而背包只扣 1。抛完由 reloadHanditemAfterThrow
-// 自动从背包补 1 份。handitem_load_one=0 回退整堆装填（来源堆删除）。
-// 返回新子实例 GUID 和已删除的来源堆 GUID（仅整堆搬走时非空）。
-// 必须创建新物品，客户端只在创建时建立父子归属。子实例不写来源堆引用，
-// 换弹时旧子实例按普通物品退回背包（不被 refundableSplitChild 回收）。
-func (s *Server) materializeHanditemChild(ctx context.Context, uid int64, parentGUID, itemGUID string) (string, string) {
-	row, err := s.DB.GetItemByGUID(ctx, itemGUID)
-	if err != nil || row == nil {
-		return itemGUID, ""
-	}
-	if !s.stackableItem(ctx, row) {
-		return itemGUID, "" // 非计件（单件工具）：就地挂，没有可搬的堆
-	}
-	count := s.stackCountOf(ctx, row)
-	if count < 1 {
-		return itemGUID, ""
-	}
-	load := count
-	if s.tunableF("handitem_load_one", 1) != 0 {
-		load = 1 // 弹弓只装 1 颗 ready 球，剩余留背包，抛完自动补 1
-	}
-	fields, err := FieldsFromJSON(row.FieldsJSON)
-	if err != nil {
-		return itemGUID, ""
-	}
-	childFields := cloneFields(fields)
-	if childFields == nil {
-		return itemGUID, ""
-	}
-	childGUID := NewItemGUID()
-	if q := stackQtyFieldIdx(row.WireClass); q >= 0 && q < len(childFields) {
-		childFields[q].Num = ptrU64(uint64(load)) // 装填份数（缺省 1，整堆模式为 count）
-	}
-	if p := fieldIdxByCS(row.WireClass, csParent); p >= 0 && p < len(childFields) {
-		childFields[p].Hex = parentGUID
-	}
-	if si := fieldIdxByCS(row.WireClass, csSplitSource); si >= 0 && si < len(childFields) {
-		childFields[si].Hex = "" // ⚠️ 不写 f2 来源堆引用（来源堆已删除，见上）
-	}
-	if c := fieldIdxByCS(row.WireClass, csCreated); c >= 0 && c < len(childFields) {
-		childFields[c].Num = ptrU64(uint64(netTicksNow()))
-	}
-	if g := fieldIdxByCS(row.WireClass, csGUID); g >= 0 && g < len(childFields) {
-		childFields[g].Hex = childGUID
-	}
-	fj, jerr := FieldsToJSON(childFields)
-	if jerr != nil {
-		return itemGUID, ""
-	}
-	child := &store.Item{
-		GUID: childGUID, UID: uid, ItemID: row.ItemID, NumericID: row.NumericID,
-		WireClass: row.WireClass, TypeID: row.TypeID, Container: "rig", Slot: 0,
-		RigGUID: parentGUID, Qty: load, FieldsJSON: fj,
-		Durability: row.Durability, Workmanship: row.Workmanship,
-		CreatedTS: float64(time.Now().Unix()),
-	}
-	if err := s.DB.InsertItem(ctx, child); err != nil {
-		s.log.Warn("手持物装填失败", "item", shortGUID(itemGUID), "err", err)
-		return itemGUID, ""
-	}
-	if err := s.cloneGroundbaitRecipe(ctx, itemGUID, childGUID); err != nil {
-		_ = s.DB.DeleteItems(ctx, []string{childGUID})
-		return itemGUID, ""
-	}
-	if load >= count {
-		// 整堆搬走（整堆模式，或来源堆只剩这一份）：删除来源堆，
-		// 否则同一批饵会显示两次。
-		_ = s.DB.DeleteItems(ctx, []string{itemGUID})
-		s.log.Info("手持物装填：整堆搬进新子实例", "src", shortGUID(itemGUID),
-			"count", count, "child", shortGUID(childGUID), "parent", shortGUID(parentGUID))
-		return childGUID, itemGUID
-	}
-	// 只装 1 份：剩余留在背包，数量减 load（调用方负责推更新树刷新计数）。
-	s.setStackCount(ctx, row, count-load)
-	s.log.Info("手持物装填：只装一份，剩余留背包", "src", shortGUID(itemGUID),
-		"count", count, "load", load, "child", shortGUID(childGUID), "parent", shortGUID(parentGUID))
-	return childGUID, ""
-}
-
 // setHanditemLoadedRef 将手持工具字段 f1 设为当前装填物 GUID；空字符串表示清空。
 // 客户端通过该字段判断装填状态。
 func (s *Server) setHanditemLoadedRef(ctx context.Context, parentGUID, itemGUID string) {
@@ -1366,6 +1199,7 @@ type rigSetOpts struct {
 // rigSetResult 保存装配结果和 800 快照素材。
 type rigSetResult struct {
 	Rejected     bool
+	Err          error  // 持久化失败，禁止回退到整件挂装或成功快照
 	MountedGUID  string // 实际挂进钓组的 guid（计件拆分时 = 子实例，非调用方原 guid）
 	ReplacedGUID string // 被替换卸下的旧组件 guid
 	// ReplacedToBackpack 是被替换后退回背包的旧组件 guid（仅退回背包分支赋值）。
@@ -1385,6 +1219,12 @@ func (r *rigSetResult) hasMaterials() bool {
 	return r != nil && (r.AddedTrees != nil || len(r.UpdatedTrees) > 0 || len(r.RemovedGUIDs) > 0)
 }
 
+// handled=false 会进入协议兜底并生成成功快照。使用现有失败信封让回执层原样重放。
+func replyMountFailure(ctx *Ctx) ([]byte, bool) {
+	ctx.ReplyFailure("System.IO.IOException", "装配失败，请刷新背包")
+	return nil, true
+}
+
 // rigSetComponent 将一个物品装到竿、轮、拟饵或手持工具上。
 func (s *Server) rigSetComponent(ctx context.Context, uid int64, parentGUID string, slot int64, itemGUID string, extra int64, opts rigSetOpts) *rigSetResult {
 	res := &rigSetResult{UpdatedTrees: []*proto.Value{}}
@@ -1397,10 +1237,14 @@ func (s *Server) rigSetComponent(ctx context.Context, uid int64, parentGUID stri
 	if err != nil || it == nil {
 		s.log.Warn("装配被拒：物品不在库中", "item", shortGUID(itemGUID), "parent", shortGUID(parentGUID))
 		res.Rejected = true
+		res.Err = err
 		return res
 	}
 
 	itemCat, hasCat := s.itemCategoryOf(ctx, it)
+	if !hasCat && (opts.SplitStack || opts.HanditemFullStack) {
+		return &rigSetResult{Rejected: true, Err: fmt.Errorf("无法读取装配物品定义")}
+	}
 	if s.itemBrokenForMount(ctx, it) {
 		s.log.Warn("装配被拒：物品已损坏或鱼线长度耗尽", "item", shortGUID(itemGUID),
 			"durability", it.Durability, "category", itemCat)
@@ -1459,6 +1303,20 @@ func (s *Server) rigSetComponent(ctx context.Context, uid int64, parentGUID stri
 		}
 	}
 
+	// 计件换装需先退后拆。旧件和索引均不能在事务外提前写入。
+	if (opts.SplitStack || opts.HanditemFullStack) && countableCategories[itemCat] {
+		n := int64(1)
+		if itemCat == catBait && opts.SplitStack {
+			n = s.baitHookCount(ctx, parentGUID, it)
+		}
+		result, err := s.mountStack(ctx, uid, parentGUID, itemGUID, slot, extra, n, opts)
+		if err != nil {
+			s.log.Warn("计件装配失败", "item", shortGUID(itemGUID), "err", err)
+			return &rigSetResult{Rejected: true, Err: err}
+		}
+		return result
+	}
+
 	// 确保父对象存在索引行；钓组类型从实例 f5 读取，不能用命令族号代替。
 	if prow, perr := s.DB.GetItemByGUID(ctx, parentGUID); perr == nil && prow != nil {
 		_ = s.DB.UpsertRig(ctx, parentGUID, uid, s.rigTypeOfItem(ctx, prow), "", "{}")
@@ -1470,71 +1328,6 @@ func (s *Server) rigSetComponent(ctx context.Context, uid int64, parentGUID stri
 	added := []*proto.Value(nil)
 	updated := []*proto.Value{}
 	var removed []string
-	materialized := false
-	// 计件物品挂载分三种：
-	//   * 饵料（qty>1）：按玩家在该竿选定的挂饵方式拆份数上钩（官方模型，
-	//     baitHookCount）：默认一钩一份；玉米浮+蛆15 拆 15 份蛆等。
-	//     来源堆保留在背包，同种饵可挂到其他竿；咬口由 consumeBaitEvent
-	//     逐份扣减，用尽后写 rebait 记录、抛竿前自动补挂。
-	//   * 其余计件物品（钩、窝料等）：拆出数量为 1 的挂载子实例；
-	//     沉底族多钩需按钩逐份配饵。
-	//   * 手持工具（13/x）：创建装填子实例（materializeHanditemChild）；
-	//     缺省只装 1 份，整堆模式由 handitem_load_one=0 显式回退。
-	// 注：曾短暂实现过浮钓/沉底单钩「整包装填」（来源堆整包搬上钩），
-	// 被反编译证伪：客户端发丝族按子实例数量渲染并计重，整包上钩直接超重；
-	// 整包删源栈还会让第二根竿选不到同种饵。已回归官方的按挂饵方式数量拆分。
-	if opts.SplitStack && itemCat == catBait && s.stackCountOf(ctx, it) > 1 {
-		n := s.baitHookCount(ctx, parentGUID, it)
-		sourceGUID := itemGUID
-		g, srcRemoved := s.splitMountableChild(ctx, uid, parentGUID, itemGUID, n)
-		itemGUID = g
-		if srcRemoved != "" {
-			removed = append(removed, srcRemoved)
-			materialized = true
-		} else if itemGUID != sourceGUID {
-			// 来源堆留在背包：数量减了 n。客户端只按「新增/移除」更新背包
-			// 计数，这里同时提供新树（回包 f1）和回包后的移除+重加刷新。
-			if src, serr := s.DB.GetItemByGUID(ctx, sourceGUID); serr == nil && src != nil {
-				if t, terr := s.itemTree(ctx, src); terr == nil {
-					res.SourceGUID = sourceGUID
-					res.SourceTree = t
-					updated = append(updated, t)
-				}
-			}
-		}
-	} else if opts.SplitStack {
-		sourceGUID := itemGUID
-		itemGUID, _ = s.splitMountableChild(ctx, uid, parentGUID, itemGUID, 1)
-		if itemGUID != sourceGUID {
-			// 拆分把来源堆数量减一。客户端只按「新增/移除」更新背包计数，
-			// 这里同时提供新树（回包 f1）和回包后的移除+重加刷新。
-			if src, serr := s.DB.GetItemByGUID(ctx, sourceGUID); serr == nil && src != nil {
-				if t, terr := s.itemTree(ctx, src); terr == nil {
-					res.SourceGUID = sourceGUID
-					res.SourceTree = t
-					updated = append(updated, t)
-				}
-			}
-		}
-	} else if opts.HanditemFullStack {
-		sourceGUID := itemGUID
-		g, srcRemoved := s.materializeHanditemChild(ctx, uid, parentGUID, itemGUID)
-		itemGUID = g
-		if itemGUID != sourceGUID {
-			materialized = true // 新子实例必须进 f0，客户端才建立父子归属
-			if srcRemoved != "" {
-				removed = append(removed, srcRemoved)
-			} else if src, serr := s.DB.GetItemByGUID(ctx, sourceGUID); serr == nil && src != nil {
-				// 只装 1 份：来源堆留背包、数量减 1，提供新树刷新客户端计数。
-				if t, terr := s.itemTree(ctx, src); terr == nil {
-					res.SourceGUID = sourceGUID
-					res.SourceTree = t
-					updated = append(updated, t)
-				}
-			}
-		}
-	}
-
 	// 同品类多槽时由实例 f5 选择空闲序号；只有目标序号已占用时才替换现有组件。
 	ordinal, oldGUID := s.rigSetTarget(ctx, parentGUID, slot, itemGUID, extra)
 	oldHook := ""
@@ -1552,19 +1345,9 @@ func (s *Server) rigSetComponent(ctx context.Context, uid int64, parentGUID stri
 				}
 			} else {
 				removed = append(removed, oldGUID)
-				if rel.SourceTree != nil {
-					if rel.SourceGUID == res.SourceGUID {
-						// 同堆重挂先拆后退，快照和推送都只能使用退回后的数量。
-						for i, tree := range updated {
-							if tree == res.SourceTree {
-								updated[i] = rel.SourceTree
-							}
-						}
-						res.SourceTree = rel.SourceTree
-					} else {
-						updated = append(updated, rel.SourceTree)
-						released = append(released, rel)
-					}
+				if rel.SourceTree != nil && (!opts.SplitStack || rel.SourceGUID != itemGUID) {
+					updated = append(updated, rel.SourceTree)
+					released = append(released, rel)
 				}
 			}
 		}
@@ -1608,16 +1391,11 @@ func (s *Server) rigSetComponent(ctx context.Context, uid int64, parentGUID stri
 	//   * 拆分子实例同样进入 f0。
 	res.MountedGUID = itemGUID
 	if mounted, merr := s.DB.GetItemByGUID(ctx, itemGUID); merr == nil && mounted != nil {
-		switch {
-		case materialized:
-			if t, terr := s.itemTree(ctx, mounted); terr == nil {
-				added = append(added, t)
-			}
-		case !s.isSplitChild(ctx, mounted):
+		if !s.isSplitChild(ctx, mounted) {
 			if t, terr := s.itemTree(ctx, mounted); terr == nil {
 				updated = append([]*proto.Value{t}, updated...)
 			}
-		default:
+		} else {
 			if t, terr := s.itemTree(ctx, mounted); terr == nil {
 				added = append(added, t)
 			}
@@ -1667,6 +1445,17 @@ func (s *Server) rigSetTarget(ctx context.Context, parentGUID string, slot int64
 			}
 		}
 	}
+	rt := s.rigTypeForWrite(ctx, parentGUID)
+	var limit int
+	if slot == catLure && len(uniqueIndices(slotIndicesFor(rt, slot))) < 2 {
+		if row, err := s.DB.GetItemByGUID(ctx, itemGUID); err == nil && row != nil {
+			limit = int(s.baitMountComponentLimit(ctx, parentGUID, row))
+		}
+	}
+	return selectRigTarget(comps, rt, slot, itemGUID, extra, limit)
+}
+
+func selectRigTarget(comps map[int64]rigComp, rt, slot int64, itemGUID string, extra int64, limit int) (int64, string) {
 	if key, comp, ok := rigCompKeyForGUID(comps, itemGUID); ok {
 		return rigCompOrdinal(key), comp.GUID
 	}
@@ -1676,7 +1465,6 @@ func (s *Server) rigSetTarget(ctx context.Context, parentGUID string, slot int64
 		}
 		return 0, ""
 	}
-	rt := s.rigTypeForWrite(ctx, parentGUID)
 	// 模板声明了饵位（rig55/56 的 350/351、rig57 的 300–302）时走通用路径：
 	// 同索引换饵、新索引分配空闲序号。只有未声明饵位的旧钓组沿用
 	// 「350+序号」的兼容规则，避免把第二份饵并进第一饵。
@@ -1688,17 +1476,7 @@ func (s *Server) rigSetTarget(ctx context.Context, parentGUID string, slot int64
 		return ordinal, comps[rigCompKey(slot, ordinal)].GUID
 	}
 	idxs := uniqueIndices(slotIndicesFor(rt, slot))
-	limit := len(idxs)
-	if slot == catLure && limit < 2 {
-		if row, err := s.DB.GetItemByGUID(ctx, itemGUID); err == nil && row != nil {
-			if n := s.baitMountComponentLimit(ctx, parentGUID, row); n > int64(limit) {
-				limit = int(n)
-			}
-		}
-	}
-	if limit < 1 {
-		limit = 1
-	}
+	limit = max(limit, len(idxs), 1)
 	// 统计同品类已装件数与已占用的序号。
 	// f5 数组顺序由规范索引决定，读回时 rigCompsOf 按同品类出现次序重新编号，
 	// 所以写入序号必须是「未被占用的最小序号」，不能直接用槽位在模板中的位置：
@@ -1783,6 +1561,49 @@ func (s *Server) rigComponentWriteAt(ctx context.Context, parentGUID string, slo
 	}
 }
 
+func placeRigComponent(comps map[int64]rigComp, curType int64, comp rigComp, release func(string)) {
+	key := rigCompKey(comp.Category, comp.Ordinal)
+	if existingKey, _, ok := rigCompKeyForGUID(comps, comp.GUID); ok {
+		key = existingKey
+	}
+	next := rigComp{
+		Category: comp.Category, Ordinal: rigCompOrdinal(key), GUID: comp.GUID,
+		Extra: canonicalIndexForOrdinal(comp.Category, comp.Extra, curType, rigCompOrdinal(key)),
+	}
+	// 正常装配到共用槽位时，新组件必须替换该规范索引上的旧组件。
+	// 先去重兜底会按品类顺序保留旧组件并丢弃刚装的新组件，表现为
+	// “装配成功但没换上去”。这里在写入新组件前清掉所有同索引
+	// 占用者，确保最后一次装配生效。
+	for otherKey, other := range comps {
+		if otherKey == key {
+			continue
+		}
+		otherCat, otherOrdinal := rigCompCategory(otherKey), rigCompOrdinal(otherKey)
+		if len(slotIndicesFor(curType, otherCat)) == 0 {
+			continue
+		}
+		if canonicalIndexForOrdinal(otherCat, other.Extra, curType, otherOrdinal) != next.Extra {
+			continue
+		}
+		delete(comps, otherKey)
+		if other.GUID != "" && other.GUID != next.GUID {
+			release(other.GUID)
+		}
+	}
+	comps[key] = next
+}
+
+func fitMountedRig(def *store.ItemDef, comps map[int64]rigComp) (int64, bool) {
+	fitted, ok := firstCompatibleRigType(rodRigAllowed[rodDefRodType(def)], comps)
+	if ok {
+		for key, c := range comps {
+			c.Extra = canonicalIndexForOrdinal(rigCompCategory(key), c.Extra, fitted, rigCompOrdinal(key))
+			comps[key] = c
+		}
+	}
+	return fitted, ok
+}
+
 // rigItemMutate 修改竿实例的装配结果并落库。
 // 钓线写入 f3，渔轮写入 f4，其余组件写入 f5；空 GUID 表示拆下。
 // f5 缺失时按竿型派生默认钓组。换类型时资源名与枚举必须同步，
@@ -1852,51 +1673,19 @@ func (s *Server) mutateRodRig(ctx context.Context, rodGUID string, slot *int64, 
 			}
 			delete(comps, keys[0])
 		default:
-			key := rigCompKey(*slot, comp.Ordinal)
-			if existingKey, _, ok := rigCompKeyForGUID(comps, comp.GUID); ok {
-				key = existingKey
-			}
-			next := rigComp{
-				Category: *slot, Ordinal: rigCompOrdinal(key), GUID: comp.GUID,
-				Extra: canonicalIndexForOrdinal(*slot, comp.Extra, curType, rigCompOrdinal(key)),
-			}
-			// 正常装配到共用槽位时，新组件必须替换该规范索引上的旧组件。
-			// 先去重兜底会按品类顺序保留旧组件并丢弃刚装的新组件，表现为
-			// “装配成功但没换上去”。这里在写入新组件前清掉所有同索引
-			// 占用者，确保最后一次装配生效。
-			for otherKey, other := range comps {
-				if otherKey == key {
-					continue
-				}
-				otherCat, otherOrdinal := rigCompCategory(otherKey), rigCompOrdinal(otherKey)
-				if len(slotIndicesFor(curType, otherCat)) == 0 {
-					continue
-				}
-				if canonicalIndexForOrdinal(otherCat, other.Extra, curType, otherOrdinal) != next.Extra {
-					continue
-				}
-				delete(comps, otherKey)
-				if other.GUID != "" && other.GUID != next.GUID {
-					s.releaseDedupedComponent(ctx, row.UID, rodGUID, other.GUID, collect...)
-				}
-			}
-			comps[key] = next
+			placeRigComponent(comps, curType, *comp, func(guid string) { s.releaseDedupedComponent(ctx, row.UID, rodGUID, guid, collect...) })
 		}
 		// 装配写侧收口：组件一装上就必须与当前钓组模板兼容，不能先把冲突组合
 		// 落库、再等下一次 ensureRig 修。FD390 装食笼(31) 时由 12 自动切到 16。
 		if comp != nil && rigType == nil && !s.rigTypeExplicit(ctx, rodGUID) &&
 			!rigTypeFitsInstalledComps(curType, comps) {
 			if def, derr := s.DB.GetItemDef(ctx, row.NumericID); derr == nil && def != nil {
-				if fitted, ok := firstCompatibleRigType(rodRigAllowed[rodDefRodType(def)], comps); ok {
+				if fitted, ok := fitMountedRig(def, comps); ok {
 					curType = fitted
 					if mapped := rigNameForType(curType); mapped != "" {
 						name = mapped
 					}
-					for key, c := range comps {
-						cat, ordinal := rigCompCategory(key), rigCompOrdinal(key)
-						c.Extra = canonicalIndexForOrdinal(cat, c.Extra, curType, ordinal)
-						comps[key] = c
-					}
+
 				}
 			}
 		}
@@ -3124,6 +2913,9 @@ func hRodSetComp(ctx *Ctx) ([]byte, bool) {
 	// 这里不做水域装备校验；拦截统一放在 14/2 抛竿入口。
 	res := srv.rigSetComponent(cctx, ctx.Sess.Userid, parentGUID, 0, itemGUID, extra,
 		rigSetOpts{ParentType: familyRod, EnforceCategory: true, SplitStack: true})
+	if res.Err != nil {
+		return replyMountFailure(ctx)
+	}
 	var snap *proto.Value
 	if res.hasMaterials() {
 		snap = buildRigSnapshot800(res.AddedTrees, res.UpdatedTrees, res.RemovedGUIDs)
@@ -3340,6 +3132,9 @@ func hLureSetComp(ctx *Ctx) ([]byte, bool) {
 	cctx := ctx.Sess.pushCtx()
 	res := srv.rigSetComponent(cctx, ctx.Sess.Userid, guids[0], 0, guids[1], extra,
 		rigSetOpts{ParentType: familyLure, EnforceCategory: true, SplitStack: true})
+	if res.Err != nil {
+		return replyMountFailure(ctx)
+	}
 	// 三段增量响应（与 17/2 装配件同构）：f0=新装钩树+出厂钩退包新物品，
 	// f1=拟饵/退回旧钩树。全量快照会把同 guid 树放进 f0 新增段，客户端
 	// 面板与背包都不按预期刷新（rigops.go 13/1 教训）。
@@ -3389,6 +3184,9 @@ func hReelSetComp(ctx *Ctx) ([]byte, bool) {
 	cctx := ctx.Sess.pushCtx()
 	res := srv.rigSetComponent(cctx, ctx.Sess.Userid, guids[0], 0, guids[1], 0,
 		rigSetOpts{ParentType: familyReel, EnforceCategory: true, SplitStack: true})
+	if res.Err != nil {
+		return replyMountFailure(ctx)
+	}
 	body, err := proto.EncodeValue(srv.buildRigSnapshotFull(cctx, ctx.Sess.Userid), ctx.Sess.Table())
 	if err != nil {
 		return nil, false
@@ -3533,6 +3331,9 @@ func hHanditemSetComp(ctx *Ctx) ([]byte, bool) {
 	res := srv.rigSetComponent(cctx, ctx.Sess.Userid, parentGUID, 0, itemGUID, 0,
 		rigSetOpts{ParentType: familyHanditem, EnforceCategory: true,
 			SplitStack: false, HanditemFullStack: true})
+	if res.Err != nil {
+		return replyMountFailure(ctx)
+	}
 	if res.hasMaterials() {
 		srv.pushHanditemInventory(ctx, res, itemGUID)
 		// 返回三段增量：f0 新子实例，f1 来源堆和父对象，f2 移除项。

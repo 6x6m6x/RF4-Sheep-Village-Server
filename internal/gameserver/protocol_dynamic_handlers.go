@@ -836,6 +836,9 @@ func (s *Server) reloadHanditemAfterThrow(ctx context.Context, uid int64, parent
 		}
 		res := s.rigSetComponent(ctx, uid, parentGUID, 0, g, 0,
 			rigSetOpts{ParentType: familyHanditem, EnforceCategory: true, HanditemFullStack: true})
+		if res.Err != nil {
+			return nil
+		}
 		if res.Rejected || res.MountedGUID == "" {
 			continue
 		}

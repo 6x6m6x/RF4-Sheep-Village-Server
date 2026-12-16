@@ -81,11 +81,19 @@ func (d *DB) ReplaceRigComponentsTx(ctx context.Context, tx *sql.Tx, rigGUID str
 	if _, err := tx.ExecContext(ctx, `DELETE FROM rig_component WHERE rig_guid=?`, rigGUID); err != nil {
 		return err
 	}
+	// 静默跳过删除会让旧投影与本次重建混在一起。
+	var remaining bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM rig_component WHERE rig_guid=?)", rigGUID).Scan(&remaining); err != nil {
+		return err
+	}
+	if remaining {
+		return fmt.Errorf("未能清空旧装配投影")
+	}
 	for _, c := range comps {
-		if _, err := tx.ExecContext(ctx, `
+		if err := requireItemWrite(tx.ExecContext(ctx, `
 			INSERT INTO rig_component(rig_guid, slot, ordinal, guid, extra)
 			VALUES(?,?,?,?,?)`,
-			rigGUID, c.Slot, c.Ordinal, nullIfEmpty(c.GUID), c.Extra); err != nil {
+			rigGUID, c.Slot, c.Ordinal, nullIfEmpty(c.GUID), c.Extra)); err != nil {
 			return err
 		}
 	}

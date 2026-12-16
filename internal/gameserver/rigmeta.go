@@ -105,10 +105,11 @@ func (s *Server) defaultRigTypeForRod(ctx context.Context, rodItemID string) int
 	if err != nil || def == nil {
 		return 1
 	}
-	rodType := int64(0)
-	if v, ok := defAttrF64(def, "fopbhlmkcpe"); ok {
-		rodType = int64(v)
-	}
+	return defaultRigTypeForDef(def)
+}
+
+func defaultRigTypeForDef(def *store.ItemDef) int64 {
+	rodType := rodDefRodType(def)
 	if allowed, ok := rodRigAllowed[rodType]; ok {
 		if preferred, ok := rodDefaultRigType[rodType]; ok &&
 			allowedContains(allowed, preferred) && rigTypeNames[preferred] != "" {

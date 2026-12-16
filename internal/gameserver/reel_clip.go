@@ -18,6 +18,27 @@ const (
 	defaultReelSpeed int64 = 15
 )
 
+// rigF5Field 取装备实例的 f5 钓组对象字段（缺失返回 nil）。
+// PR785 抽取的 f5 重建入口；PR815 的原子拆分装配依赖它。
+func rigF5Field(fields []proto.Field, wireClass string) *proto.Field {
+	idx := fieldIdxByCS(wireClass, csRigObject)
+	if idx < 0 || idx >= len(fields) {
+		return nil
+	}
+	return &fields[idx]
+}
+
+// rigF5Depth 读既有钓组深度，缺失时用名称/类型的默认值。
+func rigF5Depth(stored *proto.Value, name string, rigType int64) int64 {
+	return rigDepthOf(stored, defaultDepthFor(name, rigType))
+}
+
+// rigF5Rebuild 用选定名称/类型/组件/深度/轮管卡重建 f5，沿用 buildRig153Like
+// 的空名回退、原样深度、轮管卡限幅与 f8/f9 联动。
+func rigF5Rebuild(stored *proto.Value, name string, rigType int64, comps map[int64]rigComp, depth, clipM int64) *proto.Value {
+	return buildRig153Like(stored, name, rigType, comps, depth, clipM)
+}
+
 func clampReelClipM(v int64) int64 {
 	if v < 0 {
 		return 0

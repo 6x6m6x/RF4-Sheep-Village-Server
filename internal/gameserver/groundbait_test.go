@@ -251,11 +251,17 @@ func TestGroundbaitCatapultThrowDepositsSpot(t *testing.T) {
 	}
 	s.setStackCount(ctx, stack, 5)
 	gbRecordRecipe(t, s, stack.GUID, []string{"mix_groundpeas", "feedadds_corn", "aroma_vanila"})
-	loaded, _ := s.materializeHanditemChild(ctx, uid, hand.GUID, stack.GUID)
+	res, err := s.mountStack(ctx, uid, hand.GUID, stack.GUID, 46, 0, 1, splitOptions(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := res.MountedGUID
 	if got := s.groundbaitInstanceMaterials(ctx, loaded); len(got) != 3 {
 		t.Fatalf("装填子实例没有继承配方: %v", got)
 	}
-	s.setHanditemLoadedRef(ctx, hand.GUID, loaded)
+	if s.handitemLoadedGuid(ctx, hand.GUID) != loaded {
+		t.Fatal("装填引用未保存")
+	}
 
 	st := s.stateFor(uid)
 	st.mu.Lock()
@@ -308,7 +314,11 @@ func TestGroundbaitRecipeFollowsSplitMountableChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, _ := s.splitMountableChild(ctx, uid, parent.GUID, stack.GUID, 2)
+	res, err := s.mountStack(ctx, uid, parent.GUID, stack.GUID, 46, 0, 2, splitOptions(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := res.MountedGUID
 	if child == stack.GUID {
 		t.Fatal("没有拆出新实例")
 	}

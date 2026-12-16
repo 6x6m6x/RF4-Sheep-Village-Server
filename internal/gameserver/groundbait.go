@@ -373,14 +373,38 @@ func (s *Server) groundbaitInstanceMaterials(ctx context.Context, guid string) [
 	return groundbaitDecodeMaterials(raw)
 }
 
-// cloneGroundbaitRecipe 把自制窝料用料复制到装填或挂饵拆出的子实例。
-func (s *Server) cloneGroundbaitRecipe(ctx context.Context, sourceGUID, childGUID string) error {
-	if s.DB == nil || sourceGUID == "" || childGUID == "" || sourceGUID == childGUID {
+// cloneGroundbaitRecipeTx 允许普通商品没有配方。有配方时必须复制成功，整堆取用同时清理原记录。
+func cloneGroundbaitRecipeTx(ctx context.Context, tx *sql.Tx, source, child string, full bool) error {
+	var mats string
+	var ts float64
+	err := tx.QueryRowContext(ctx, "SELECT mats_json,created_ts FROM groundbait_recipe WHERE instance_guid=?", source).Scan(&mats, &ts)
+	if err == sql.ErrNoRows {
 		return nil
 	}
-	_, err := s.DB.SQL.ExecContext(ctx, `INSERT OR IGNORE INTO groundbait_recipe(instance_guid,mats_json,created_ts)
-		SELECT ?, mats_json, created_ts FROM groundbait_recipe WHERE instance_guid=?`, childGUID, sourceGUID)
-	return err
+	if err != nil {
+		return err
+	}
+	if err := expectOne(tx.ExecContext(ctx, "INSERT INTO groundbait_recipe(instance_guid,mats_json,created_ts) VALUES(?,?,?)", child, mats, ts)); err != nil {
+		return err
+	}
+	if full {
+		return deleteMountRecipeTx(ctx, tx, source)
+	}
+	return nil
+}
+
+func deleteMountRecipeTx(ctx context.Context, tx *sql.Tx, guid string) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM groundbait_recipe WHERE instance_guid=?", guid); err != nil {
+		return err
+	}
+	var remaining bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM groundbait_recipe WHERE instance_guid=?)", guid).Scan(&remaining); err != nil {
+		return err
+	}
+	if remaining {
+		return fmt.Errorf("未能清理已移除物品的配方")
+	}
+	return nil
 }
 
 // groundbaitSpotState 是一个窝格子的即时状态。

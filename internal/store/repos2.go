@@ -368,19 +368,33 @@ func (d *DB) UpdateItemWire(ctx context.Context, guid, wireClass string, typeID 
 
 // UpdateItemFields 更新字段快照/数量/耐久/工艺/装配。
 func (d *DB) UpdateItemFields(ctx context.Context, guid string, fieldsJSON string, qty int64, durability, workmanship float64, rigGUID string) error {
-	return updateItemFields(ctx, d.SQL, guid, fieldsJSON, qty, durability, workmanship, rigGUID)
+	_, err := updateItemFields(ctx, d.SQL, guid, fieldsJSON, qty, durability, workmanship, rigGUID)
+	return err
 }
 
 // UpdateItemFieldsTx 在事务内更新字段快照、数量、耐久、工艺和装配。
 func (d *DB) UpdateItemFieldsTx(ctx context.Context, tx *sql.Tx, guid string, fieldsJSON string, qty int64, durability, workmanship float64, rigGUID string) error {
-	return updateItemFields(ctx, tx, guid, fieldsJSON, qty, durability, workmanship, rigGUID)
+	return requireItemWrite(updateItemFields(ctx, tx, guid, fieldsJSON, qty, durability, workmanship, rigGUID))
 }
 
-func updateItemFields(ctx context.Context, q dbtx, guid string, fieldsJSON string, qty int64, durability, workmanship float64, rigGUID string) error {
-	_, err := q.ExecContext(ctx, `
+func updateItemFields(ctx context.Context, q dbtx, guid string, fieldsJSON string, qty int64, durability, workmanship float64, rigGUID string) (sql.Result, error) {
+	return q.ExecContext(ctx, `
 		UPDATE item SET fields_json=?, qty=?, durability=?, workmanship=?, rig_guid=?
 		WHERE guid=?`, fieldsJSON, qty, durability, workmanship, nullIfEmpty(rigGUID), guid)
-	return err
+}
+
+func requireItemWrite(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("物品写入行数异常: %d", n)
+	}
+	return nil
 }
 
 // DeleteItems 删除物品。
@@ -582,8 +596,17 @@ type RigComponent struct {
 }
 
 func (d *DB) ListRigComponents(ctx context.Context, rigGUID string) ([]*RigComponent, error) {
-	rows, err := d.SQL.QueryContext(ctx, `
-		SELECT slot, ordinal, COALESCE(guid,''), extra FROM rig_component
+	return listRigComponents(ctx, d.SQL, rigGUID)
+}
+
+// ListRigComponentsTx 用于没有 f5 的容器在换装事务中读取原槽位。
+func (d *DB) ListRigComponentsTx(ctx context.Context, tx *sql.Tx, rigGUID string) ([]*RigComponent, error) {
+	return listRigComponents(ctx, tx, rigGUID)
+}
+
+func listRigComponents(ctx context.Context, q dbtx, rigGUID string) ([]*RigComponent, error) {
+	rows, err := q.QueryContext(ctx, `
+  SELECT slot, ordinal, COALESCE(guid,''), extra FROM rig_component
 		WHERE rig_guid=? ORDER BY extra, slot, ordinal, guid`,
 		rigGUID)
 	if err != nil {

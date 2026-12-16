@@ -491,7 +491,14 @@ func (s *Server) baitHookAssignments(ctx context.Context, rod string, comps map[
 // 都写成同一个钩，等钩装到 4 个就变成"钩位=4 已挂饵钩位=1"。配不到序号就
 // 不写，交给 baitHookAssignments 在读时按结构配对补算。
 func (s *Server) rememberMountedBaitHook(ctx context.Context, rod, bait, previousHook string, category, ordinal int64) error {
-	comps := s.storedRigComponents(ctx, rod)
+	hook := mountedBaitHook(s.storedRigComponents(ctx, rod), previousHook, ordinal)
+	if hook == "" {
+		return nil
+	}
+	return s.DB.UpsertRodSetting(ctx, rod, "bait_hook:"+bait, hook)
+}
+
+func mountedBaitHook(comps map[int64]rigComp, previousHook string, ordinal int64) string {
 	hook := ""
 	hooks := rigCompKeysOfCategory(comps, catHook)
 	for _, key := range hooks {
@@ -505,10 +512,7 @@ func (s *Server) rememberMountedBaitHook(ctx context.Context, rod, bait, previou
 			hook = row.GUID
 		}
 	}
-	if hook == "" {
-		return nil
-	}
-	return s.DB.UpsertRodSetting(ctx, rod, "bait_hook:"+bait, hook)
+	return hook
 }
 
 func (s *Server) applyBaitedHookSpec(ctx context.Context, group baitedHookSet, spec *gearPhysicsSpec) bool {
@@ -1084,6 +1088,9 @@ func (s *Server) reloadBaitForCast(ctx context.Context, uid int64, rod string) (
 				continue
 			}
 			result := s.rigSetComponent(ctx, uid, rod, 27, guid, baitSlotBase(rigType)+mountOrdinal, rigSetOpts{ParentType: familyRod, EnforceCategory: true, SplitStack: true, KeepRebait: true})
+			if result.Err != nil {
+				return out, result.Err
+			}
 			if result.Rejected || result.MountedGUID == "" {
 				return out, fmt.Errorf("自动补饵失败")
 			}

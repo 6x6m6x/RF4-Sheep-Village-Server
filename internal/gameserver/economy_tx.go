@@ -217,13 +217,27 @@ func insertItemTx(ctx context.Context, tx *sql.Tx, it *store.Item) error {
 	if it.RigGUID != "" {
 		rigArg = it.RigGUID
 	}
-	_, err := tx.ExecContext(ctx, `
+	return expectOne(tx.ExecContext(ctx, `
 		INSERT INTO item(guid, uid, item_id, numeric_id, wire_class, type_id, container, slot,
 		                 rig_guid, qty, buy_price, fields_json, created_ts, durability, workmanship)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		it.GUID, it.UID, itemArg, it.NumericID, it.WireClass, it.TypeID, it.Container, it.Slot,
-		rigArg, it.Qty, it.BuyPrice, it.FieldsJSON, it.CreatedTS, it.Durability, it.Workmanship)
-	return err
+		rigArg, it.Qty, it.BuyPrice, it.FieldsJSON, it.CreatedTS, it.Durability, it.Workmanship))
+}
+
+// SQLite 触发器可静默跳过写入。库存转移必须确认目标行确实写入。
+func expectOne(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("预期写入一行，实际 %d 行", n)
+	}
+	return nil
 }
 
 // prepareNewItem 构造物品对象但不落库；事务内的 grantPreparedItemTx 负责 INSERT。
