@@ -195,3 +195,34 @@ func (s *SQLiteStore) NextUserid(ctx context.Context) (int64, error) {
 	}
 	return next, nil
 }
+
+// LookupAccount 按用户名查玩家账号（gw_account，COLLATE NOCASE）。
+func (s *SQLiteStore) LookupAccount(ctx context.Context, username string) (store.Account, bool, error) {
+	account, found, err := s.DB.LookupAccountByUsername(ctx, username)
+	if err != nil || !found || account == nil {
+		if err != nil {
+			return store.Account{}, false, err
+		}
+		return store.Account{}, false, nil
+	}
+	return *account, true, nil
+}
+
+// AccountLookup 兼容 Store 接口：返回 (userid, passSHA1, ok, err)。
+func (s *SQLiteStore) AccountLookup(ctx context.Context, username string) (int64, string, bool, error) {
+	return s.DB.AccountLookup(ctx, username)
+}
+
+// EnsureProfileName 仅在档案首次创建时初始化昵称（实现在 store 层）。
+func (s *SQLiteStore) EnsureProfileName(ctx context.Context, userid int64, name string) error {
+	return s.DB.EnsureProfileName(ctx, userid, name)
+}
+
+// TunableGet 读后台热更开关；未配置归一为 ok=false（不是读库失败）。
+func (s *SQLiteStore) TunableGet(ctx context.Context, key string) (string, bool, error) {
+	v, ok, err := s.DB.TunableGet(ctx, key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return v, ok, err
+}

@@ -97,10 +97,17 @@
 <div id="head_banner" hidden><button id="close-banner" type="button" aria-label="关闭">×</button></div>
 <dialog id="local-auth" aria-labelledby="local-auth-title">
   <form id="local-login">
-    <h2 id="local-auth-title">进入个人中心</h2>
-    <p class="muted">沿用游戏的设备识别方式，进入当前设备对应的角色。</p>
+    <h2 id="local-auth-title">登录个人中心</h2>
+    <p class="muted">用游戏账号登录；账号密码与游戏客户端通用。</p>
+    <label class="field"><span>用户名</span><input id="local-auth-user" class="input" type="text" autocomplete="username" maxlength="16" placeholder="登录用户名"></label>
+    <label class="field"><span>密码</span><input id="local-auth-pass" class="input" type="password" autocomplete="current-password" placeholder="密码"></label>
     <p id="local-auth-message" class="status-line" role="status"></p>
-    <div class="dialog-actions"><button class="btn sm" type="button" id="local-auth-close">关闭</button><button class="btn primary sm" type="submit">登录</button></div>
+    <div class="dialog-actions">
+      <button class="btn sm" type="button" id="local-auth-close">关闭</button>
+      <button class="btn sm" type="button" id="local-auth-register">注册账号</button>
+      <button class="btn sm" type="button" id="local-auth-password">修改密码</button>
+      <button class="btn primary sm" type="submit">登录</button>
+    </div>
   </form>
 </dialog>
 </body>

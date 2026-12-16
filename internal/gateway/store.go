@@ -9,6 +9,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"sync"
@@ -28,10 +30,10 @@ type TokenInfo struct {
 // Handoff 重连接管状态：RC4 双向流 + 出帧 wire_id 计数。
 // （服务器推送 call_id 计数在 gameserver 侧，由主服自行按 token 恢复。）
 type Handoff struct {
-	Userid     int64          `json:"userid,omitempty"`
-	RC4In      proto.RC4State `json:"rc4_in"`       // C→S 解密流
-	RC4Out     proto.RC4State `json:"rc4_out"`      // S→C 加密流
-	NextWireID uint64         `json:"next_wire_id"` // 下一发出帧的 wire_id
+	Userid     int64          `json:"userid,omitempty"` // 接管玩家 UID
+	RC4In      proto.RC4State `json:"rc4_in"`           // C→S 解密流
+	RC4Out     proto.RC4State `json:"rc4_out"`          // S→C 加密流
+	NextWireID uint64         `json:"next_wire_id"`     // 下一发出帧的 wire_id
 	SavedAt    int64          `json:"saved_at"`
 }
 
@@ -45,16 +47,25 @@ type Store interface {
 	DeleteHandoff(ctx context.Context, token string) error
 	// NextUserid 全局自增玩家 id（登录签发用）。
 	NextUserid(ctx context.Context) (int64, error)
+	// AccountLookup 按登录用户名查账号（未注册返回 ok=false）。
+	AccountLookup(ctx context.Context, username string) (userid int64, passSHA1 string, ok bool, err error)
+	// EnsureProfileName 仅在档案首次创建时把昵称初始化为账号名，已存在不覆盖。
+	EnsureProfileName(ctx context.Context, userid int64, name string) error
+	// TunableGet 读取后台热更的运行开关。登录只用它判断「是否禁止无密码 IP 免密」，
+	// 读不到（ok=false）按未设置处理；读库出错由调用方决定安全策略。
+	TunableGet(ctx context.Context, key string) (value string, ok bool, err error)
 }
 
 // ---- MemStore（测试和内存模式）----
 
 // MemStore 进程内存储（非持久；测试与小规模本地开发用）。
 type MemStore struct {
-	mu      sync.Mutex
-	tokens  map[string]tokenEntry
-	handoff map[string]Handoff
-	userid  int64
+	mu       sync.Mutex
+	tokens   map[string]tokenEntry
+	handoff  map[string]Handoff
+	accounts map[string]accountEntry
+	tunables map[string]string
+	userid   int64
 }
 
 type tokenEntry struct {
@@ -62,12 +73,19 @@ type tokenEntry struct {
 	expires time.Time
 }
 
+type accountEntry struct {
+	userid   int64
+	passSHA1 string
+}
+
 // NewMemStore 构建内存存储。
 func NewMemStore(startUserid int64) *MemStore {
 	return &MemStore{
-		tokens:  map[string]tokenEntry{},
-		handoff: map[string]Handoff{},
-		userid:  startUserid - 1,
+		tokens:   map[string]tokenEntry{},
+		handoff:  map[string]Handoff{},
+		accounts: map[string]accountEntry{},
+		tunables: map[string]string{},
+		userid:   startUserid - 1,
 	}
 }
 
@@ -125,6 +143,54 @@ func (m *MemStore) DeleteHandoff(_ context.Context, token string) error {
 
 func (m *MemStore) NextUserid(_ context.Context) (int64, error) {
 	return atomic.AddInt64(&m.userid, 1), nil
+}
+
+// AccountCreate 预置账号（测试用）。密码传明文，内部哈希为 SHA-1 小写。
+func (m *MemStore) AccountCreate(_ context.Context, username, password string, userid int64) error {
+	sum := sha1.Sum([]byte(password))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, a := range m.accounts {
+		if a.userid == userid {
+			return errors.New("userid 已被其他账号绑定")
+		}
+	}
+	if _, exists := m.accounts[username]; exists {
+		return errors.New("账号已存在")
+	}
+	m.accounts[username] = accountEntry{userid: userid, passSHA1: hex.EncodeToString(sum[:])}
+	return nil
+}
+
+func (m *MemStore) AccountLookup(_ context.Context, username string) (int64, string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.accounts[username]
+	if !ok {
+		return 0, "", false, nil
+	}
+	return a.userid, a.passSHA1, true, nil
+}
+
+// EnsureProfileName 内存实现无 profile 表，no-op。
+func (m *MemStore) EnsureProfileName(context.Context, int64, string) error { return nil }
+
+// TunableSet 供测试注入开关值；生产环境开关由后台写 tunables 表。
+func (m *MemStore) TunableSet(_ context.Context, key, value string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.tunables == nil {
+		m.tunables = map[string]string{}
+	}
+	m.tunables[key] = value
+}
+
+// TunableGet 内存实现：未设置返回 ok=false，由 resolveUserid 按「未设置=不禁止」处理。
+func (m *MemStore) TunableGet(_ context.Context, key string) (string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.tunables[key]
+	return v, ok, nil
 }
 
 // ErrNoToken token 不存在/已过期。

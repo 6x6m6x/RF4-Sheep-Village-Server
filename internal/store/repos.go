@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -77,11 +78,26 @@ func (d *DB) ensureProfile(ctx context.Context, uid int64, login bool) (*Profile
 				return nil, ErrPlayerDeleted
 			}
 		}
+		// 账号体系：有 gw_account 时用账号名当默认昵称；旧库无此表仍用 "player"。
+		profileName := "player"
+		var hasAccountTable int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name='gw_account'`).Scan(&hasAccountTable); err == nil {
+			var accUsername string
+			if err := tx.QueryRowContext(ctx, `SELECT username FROM gw_account WHERE userid=?`, uid).Scan(&accUsername); err == nil {
+				if trimmed := strings.TrimSpace(accUsername); trimmed != "" {
+					profileName = trimmed
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 		now := float64(time.Now().Unix())
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO profile(uid, name, created_ts, updated_ts)
 			VALUES(?, ?, ?, ?) ON CONFLICT (uid) DO NOTHING`,
-			uid, "player", now, now); err != nil {
+			uid, profileName, now, now); err != nil {
 			return nil, err
 		}
 	}

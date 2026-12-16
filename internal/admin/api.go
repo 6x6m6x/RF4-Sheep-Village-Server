@@ -115,6 +115,12 @@ func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server 
 	mux.HandleFunc("POST /api/players/kick", auth(s.handleKick))
 	mux.HandleFunc("POST /api/players/happy-hour/reset", auth(s.handleHappyHourReset))
 	mux.HandleFunc("POST /api/players/ban", auth(s.handleBan))
+	// 用户管理（玩家登录账号：个人中心注册与后台建号共用 gw_account）
+	mux.HandleFunc("GET /api/accounts", auth(s.handleAccountList))
+	mux.HandleFunc("POST /api/accounts", auth(s.handleAccountCreate))
+	mux.HandleFunc("POST /api/accounts/update", auth(s.handleAccountUpdate))
+	mux.HandleFunc("POST /api/accounts/delete", auth(s.handleAccountDelete))
+	mux.HandleFunc("GET /api/accounts/logs", auth(s.handleAccountLogs))
 	mux.HandleFunc("POST /api/players/achievements/complete", auth(s.handleCompleteAllAchievements))
 	mux.HandleFunc("POST /api/players/qualifications/complete", auth(s.handleCompleteAllQualifications))
 	mux.HandleFunc("GET /api/reward-trophies", auth(s.handleRewardTrophyCatalog))
@@ -521,6 +527,8 @@ var boolTunableKeys = map[string]bool{
 	"gear_assistant_enabled": true, "loot_box_trophy_guarantee": true,
 	// PR648 探鱼器回声
 	"sonar_echo": true,
+	// 账号体系：登录模式总闸（0=允许IP免密测试 / 1=必须账号密码）
+	"require_account_login": true,
 }
 
 // tunableRange 是数值型 tunable 的合法区间 [min, max]。
@@ -843,20 +851,21 @@ func (s *Server) handleSkillGainModeSet(w http.ResponseWriter, r *http.Request) 
 // ---- 玩家管理 ----
 
 type playerRow struct {
-	UID         int64   `json:"uid"`
-	Name        string  `json:"name"`
-	Level       int64   `json:"level"`
-	XP          int64   `json:"xp"`
-	Silver      int64   `json:"silver"`
-	Gold        int64   `json:"gold"`
-	Bank        int64   `json:"bank"`
-	Avatar      string  `json:"avatar"` // 头像 URL：玩家列表也下发，便于他人查看
-	Banned      bool    `json:"banned"`
-	BanUntil    int64   `json:"ban_until"`
-	BanReason   string  `json:"ban_reason"`
-	Online      bool    `json:"online"`
-	OnlineKnown bool    `json:"online_known"`
-	Updated     float64 `json:"updated_ts"`
+	UID             int64   `json:"uid"`
+	Name            string  `json:"name"`
+	AccountUsername string  `json:"account_username,omitempty"`
+	Level           int64   `json:"level"`
+	XP              int64   `json:"xp"`
+	Silver          int64   `json:"silver"`
+	Gold            int64   `json:"gold"`
+	Bank            int64   `json:"bank"`
+	Avatar          string  `json:"avatar"` // 头像 URL：玩家列表也下发，便于他人查看
+	Banned          bool    `json:"banned"`
+	BanUntil        int64   `json:"ban_until"`
+	BanReason       string  `json:"ban_reason"`
+	Online          bool    `json:"online"`
+	OnlineKnown     bool    `json:"online_known"`
+	Updated         float64 `json:"updated_ts"`
 }
 
 func (s *Server) handlePlayers(w http.ResponseWriter, r *http.Request) {
@@ -871,6 +880,7 @@ func (s *Server) handlePlayers(w http.ResponseWriter, r *http.Request) {
 		avatarSel = "'' AS avatar, "
 	}
 	selectCols := `SELECT uid, name, level, xp, silver, gold, bank, ` + avatarSel +
+		`COALESCE((SELECT username FROM gw_account WHERE userid=p.uid),''), ` +
 		store.ActiveBanSQL + `, COALESCE(ban_until,0), COALESCE(ban_reason,''), COALESCE(updated_ts,0) FROM profile p`
 	if q == "" {
 		err = queryPlayers(ctx, s.db, &rows, selectCols+` ORDER BY uid LIMIT 100`)
@@ -930,7 +940,7 @@ func queryPlayers(ctx context.Context, db *store.DB, out *[]playerRow, q string,
 	for rows.Next() {
 		var p playerRow
 		var banned int64
-		if err := rows.Scan(&p.UID, &p.Name, &p.Level, &p.XP, &p.Silver, &p.Gold, &p.Bank, &p.Avatar, &banned, &p.BanUntil, &p.BanReason, &p.Updated); err != nil {
+		if err := rows.Scan(&p.UID, &p.Name, &p.Level, &p.XP, &p.Silver, &p.Gold, &p.Bank, &p.Avatar, &p.AccountUsername, &banned, &p.BanUntil, &p.BanReason, &p.Updated); err != nil {
 			return err
 		}
 		p.Banned = banned != 0
@@ -971,6 +981,14 @@ func (s *Server) handlePlayerDetail(w http.ResponseWriter, r *http.Request) {
 	skillTotal, skillSpent, skillBonus, skillAvail := s.db.SkillPointsAvailable(ctx, uid)
 	happy, _ := s.db.GetHappyHourStatus(ctx, uid, time.Now())
 	ban, _ := s.db.PlayerBan(ctx, uid)
+	// 关联登录账号（个人中心注册 / 后台建号共用 gw_account）。
+	var account any
+	if acc, found, _ := s.db.LookupAccountByUserid(ctx, uid); found && acc != nil {
+		account = map[string]any{
+			"userid": acc.Userid, "username": acc.Username, "status": acc.Status,
+			"created_ts": acc.CreatedTS, "updated_ts": acc.UpdatedTS,
+		}
+	}
 	writeJSON(w, map[string]any{
 		"uid": p.UID, "name": p.Name, "level": p.Level, "xp": p.XP,
 		"silver": p.Silver, "gold": p.Gold, "bank": p.Bank,
@@ -984,6 +1002,7 @@ func (s *Server) handlePlayerDetail(w http.ResponseWriter, r *http.Request) {
 		"skill_total": skillTotal, "skill_spent": skillSpent,
 		"skill_bonus": skillBonus, "available_points": skillAvail,
 		"happy_hour": happy,
+		"account":    account,
 	})
 }
 
@@ -1410,6 +1429,18 @@ func (s *Server) handlePlayerDeleteV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admin := adminOf(r)
+	// 联动删除登录账号（gw_account + 网关 token）。无账号老存档忽略。
+	if acc, aerr := s.db.DeleteAccount(ctx, req.UID); aerr != nil {
+		if !errors.Is(aerr, store.ErrAccountNotFound) {
+			s.log.l.Error("删除玩家账号失败", "uid", req.UID, "err", aerr)
+			httpError(w, http.StatusInternalServerError, "删除玩家账号失败")
+			return
+		}
+	} else if acc != nil {
+		_ = s.db.AccountLog(ctx, acc.Userid, acc.Username, "delete", admin, "由后台删除玩家档案联动删除账号")
+		_ = s.db.AuditLogWrite(ctx, admin, "player_account_delete", acc.Username,
+			mustJSON(map[string]any{"userid": acc.Userid, "source": "player_delete"}))
+	}
 	aw := adminWrite{admin: admin}
 	aw.push(mustJSON(map[string]any{"op": "delete_profile", "uid": req.UID, "admin": admin}))
 	aw.audit("delete_player", strconv.FormatInt(req.UID, 10), p.Name)

@@ -63,6 +63,7 @@ func StartGatewayWithStore(t *testing.T, tunnelAddr, psk string, store gateway.S
 		Region:                "CN",
 		ServerName:            "RF4_566",
 		LoginDomain:           "api.rf4game.ru",
+		AccountsFallbackIP:    true, // 测试网关走 LAN 免密，便于专注验证握手/handoff 等非账号逻辑
 		MaxConns:              32,
 		AckClientFrames:       true,
 		TransportKeepaliveSec: 3600,

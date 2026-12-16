@@ -42,6 +42,13 @@ var (
 // GreetingUUID 客户端校验的服务端问候（协议常量，实现在 proto.GreetingUUID）。
 const GreetingUUID = proto.GreetingUUID
 
+// 登录被拒（未注册/密码错/模式关闭）：与官服一致不区分失败原因，客户端统一提示账号或密码错误。
+const (
+	loginFailureXML  = `<logon success="false"></logon>`
+	legacyFailureXML = `<?xml version="1.0" encoding="UTF-8"?>
+<response success="false"></response>`
+)
+
 const loginXMLTpl = `<logon success="true"><host>%s</host><port>%d</port>` +
 	`<region>%s</region><server>%s</server><userid>%d</userid>` +
 	`<token>%s</token><logintoken>%s</logintoken>` +
@@ -98,9 +105,9 @@ func NewLoginServer(cfg config.Gateway, store Store, log *slog.Logger, obs *metr
 			loginHost = "127.0.0.1"
 		}
 		portalBase := "https://" + loginHost
-		accountPortal := portal.New(storage.DB, s.useridForRemote, portalBase)
+		accountPortal := portal.New(storage.DB, portalBase)
 		s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/portal/") {
+			if strings.HasPrefix(r.URL.Path, "/portal/") || strings.HasPrefix(r.URL.Path, "/avatars/") || r.URL.Path == "/cn" || strings.HasPrefix(r.URL.Path, "/cn/") {
 				accountPortal.ServeHTTP(w, r)
 				return
 			}
@@ -270,14 +277,87 @@ func (s *LoginServer) writeBannedLogin(w http.ResponseWriter, r *http.Request, u
 	_, _ = w.Write(body)
 }
 
+// tunableRequireAccountLogin 后台「用户管理」热切换开关：
+//   1 = 禁止无账号/无密码按 IP 免密；0/未设置 = 按 accounts_fallback_ip 测试行为。
+// 账号密码登录路径始终可用，不受此开关影响。
+const tunableRequireAccountLogin = "require_account_login"
+
+// accountLoginRequired 读开关；读库失败按「需要账号」处理（fail-closed，防绕过）。
+func (s *LoginServer) accountLoginRequired(ctx context.Context) (bool, error) {
+	v, ok, err := s.store.TunableGet(ctx, tunableRequireAccountLogin)
+	if err != nil {
+		return true, err
+	}
+	if !ok {
+		return false, nil
+	}
+	return strings.TrimSpace(v) != "0", nil
+}
+
+// resolveUserid 决定本次登录的 userid：
+//   - 带账号密码：查 gw_account，SHA-1 匹配才放行（与开关无关）；
+//   - 无凭据：require_account_login=1 直接拒绝；否则按 accounts_fallback_ip 回退 IP。
+func (s *LoginServer) resolveUserid(ctx context.Context, r *http.Request, username, passSHA1 string) (int64, bool, error) {
+	if username != "" && passSHA1 != "" {
+		if len(passSHA1) != 40 || !isLowerHex(passSHA1) {
+			return 0, false, errors.New("密码哈希格式非法")
+		}
+		userid, stored, ok, err := s.store.AccountLookup(ctx, username)
+		if err != nil {
+			return 0, false, fmt.Errorf("查询账号: %w", err)
+		}
+		if !ok {
+			return 0, false, errors.New("未注册用户名")
+		}
+		if stored != passSHA1 {
+			return 0, false, errors.New("密码不匹配")
+		}
+		return userid, true, nil
+	}
+	required, err := s.accountLoginRequired(ctx)
+	if err != nil {
+		return 0, false, fmt.Errorf("读取账号登录开关: %w", err)
+	}
+	if required {
+		return 0, false, errors.New("当前要求正式账号登录")
+	}
+	if s.cfg.AccountsFallbackIP {
+		userid := s.useridForRemote(r.RemoteAddr)
+		if userid <= 0 {
+			userid, _ = s.nextUserid(ctx)
+		}
+		return userid, false, nil
+	}
+	return 0, false, errors.New("缺少登录凭据")
+}
+
+func isLowerHex(v string) bool {
+	for _, c := range v {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	loginRequests.Inc()
 	_ = r.Body.Close()
-	// 客户端登录不发送账号凭据；本机固定 userid，其他来源 IP 分配独立 userid，
-	// 这样同一台机器重登档案连续，Radmin/局域网多客户端也能各自有账号。
-	userid := s.useridForRemote(r.RemoteAddr)
-	if userid <= 0 {
-		userid, _ = s.nextUserid(r.Context())
+	q := r.URL.Query()
+	username := strings.TrimSpace(q.Get("login"))
+	passSHA1 := strings.ToLower(strings.TrimSpace(q.Get("password")))
+	userid, viaAccount, err := s.resolveUserid(r.Context(), r, username, passSHA1)
+	if err != nil {
+		loginErrors.Inc()
+		s.log.Warn("登录被拒", "remote", r.RemoteAddr, "username", username, "reason", err.Error())
+		s.replyXML(w, r, loginFailureXML, legacyFailureXML)
+		return
+	}
+	if viaAccount {
+		// 仅首次建档时用账号名初始化昵称，已存在的玩家改名不被覆盖。
+		if err := s.store.EnsureProfileName(r.Context(), userid, username); err != nil {
+			s.log.Warn("初始化游戏内昵称失败", "userid", userid, "err", err)
+		}
 	}
 	if banned, err := s.isUserBanned(r.Context(), userid); err != nil {
 		loginErrors.Inc()
@@ -349,7 +429,24 @@ func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("登录",
 		"method", r.Method, "request_uri", r.RequestURI, "path", r.URL.Path,
 		"raw_path", r.URL.RawPath, "remote", r.RemoteAddr,
-		"userid", userid, "region", s.cfg.Region, "realtime", s.cfg.AdvertiseHost)
+		"login", username, "userid", userid, "region", s.cfg.Region, "realtime", s.cfg.AdvertiseHost)
+}
+
+// replyXML 按客户端通道返回登录结果：HTTPS 用 <logon>，明文兼容口用 <response>。
+func (s *LoginServer) replyXML(w http.ResponseWriter, r *http.Request, httpsXML, legacyXML string) {
+	body := httpsXML
+	if r.TLS == nil {
+		body = legacyXML
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+	} else {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("Connection", "close")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(body))
 }
 
 func (s *LoginServer) nextUserid(ctx context.Context) (int64, error) {

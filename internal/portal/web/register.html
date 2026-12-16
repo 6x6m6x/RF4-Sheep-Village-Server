@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>注册账号 - 俄罗斯钓鱼4羊村服</title>
+<link rel="stylesheet" href="/portal/local.css">
+</head>
+<body class="portal-page">
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><div class="brand-mark">羊</div><div class="brand-text"><b>俄罗斯钓鱼4羊村服</b><span>服务中心 / 注册账号</span></div></div>
+    <nav class="topnav"><a href="/portal/">个人中心</a><a href="/portal/register" aria-current="page">注册账号</a></nav>
+    <div class="top-actions"><span class="lang-chip">CN</span></div>
+  </header>
+  <main class="page">
+    <div class="page-head"><div><h1>注册游戏账号</h1><p>注册即创建角色档案；账号名用于游戏与个人中心登录，游戏内昵称可在个人中心单独修改。</p></div></div>
+    <section class="section account-standalone">
+      <div class="section-head"><div><h2>创建账号</h2><p>密码只要求非空，请自行记牢；忘记密码可在个人中心凭旧密码修改。</p></div></div>
+      <div class="section-body">
+        <form id="reg-form" class="stack" style="max-width:420px">
+          <label class="field"><span>用户名</span><input id="reg-user" class="input" type="text" autocomplete="username" maxlength="16" placeholder="中英文字母、数字、空格、_ -"></label>
+          <label class="field"><span>密码</span><input id="reg-pass" class="input" type="password" autocomplete="new-password" placeholder="任意非空密码"></label>
+          <label class="field"><span>确认密码</span><input id="reg-pass2" class="input" type="password" autocomplete="new-password" placeholder="再次输入密码"></label>
+          <p id="reg-msg" class="status-line" role="status"></p>
+          <div class="row"><a class="btn sm" href="/portal/">返回个人中心</a><button class="btn primary sm" type="submit" id="reg-submit">注册并进入个人中心</button></div>
+        </form>
+      </div>
+    </section>
+  </main>
+</div>
+<script>
+'use strict';
+(()=>{
+const $=id=>document.getElementById(id),msg=$('reg-msg');
+const prefilled=new URLSearchParams(location.search).get('username');
+if(prefilled)$('reg-user').value=prefilled;
+$('reg-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const username=$('reg-user').value.trim(),password=$('reg-pass').value,confirm=$('reg-pass2').value;
+  if(!username){msg.textContent='请输入用户名';return;}
+  if(!password||password!==confirm){msg.textContent='两次输入的密码不一致';return;}
+  const btn=$('reg-submit');btn.disabled=true;msg.textContent='提交中…';
+  try{
+    const r=await fetch('/portal/api/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password}),cache:'no-store'});
+    const data=await r.json().catch(()=>({error:'服务返回异常'}));
+    if(!r.ok)throw new Error(data.error||'注册失败');
+    if(data.token)sessionStorage.setItem('rf4_portal_token',data.token);
+    msg.textContent='注册成功，正在进入个人中心…';location.replace('/portal/');
+  }catch(err){msg.textContent=err.message||'注册失败，请重试';btn.disabled=false;}
+});
+})();
+</script>
+</body>
+</html>

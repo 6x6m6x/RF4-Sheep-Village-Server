@@ -94,6 +94,7 @@ func startKickTestEnv(t *testing.T) (*LoginServer, *RealtimeServer, *SQLiteStore
 		Region:                "CN",
 		ServerName:            "RF4_566",
 		LoginDomain:           "api.rf4game.ru",
+		AccountsFallbackIP:    true,
 		MaxConns:              32,
 		AckClientFrames:       true,
 		TransportKeepaliveSec: 3600,
