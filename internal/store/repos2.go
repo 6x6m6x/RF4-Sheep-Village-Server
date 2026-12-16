@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"fmt"
 	"math"
@@ -273,31 +272,6 @@ func (d *DB) RareSpeciesCount(ctx context.Context, uid, minGrade int64) (int64, 
 	err := d.SQL.QueryRowContext(ctx,
 		`SELECT COUNT(DISTINCT fish_key) FROM catch_log WHERE uid=? AND COALESCE(grade,0)>=?`, uid, minGrade).Scan(&n)
 	return n, err
-}
-
-// CatchLogInsert 记录一次新增钓获；入护重试由 KeepFishingCatch 按鱼 GUID 去重。
-// 钓法快照未知（0）时使用，正常钓获请用 CatchLogInsertTackle。
-func (d *DB) CatchLogInsert(ctx context.Context, uid int64, loc string, spot int64, fishKey, nameZh string, weightG int64, lengthM float64, source, bait string, grade, xp, silver int64, locLevel string) error {
-	return d.CatchLogInsertTackle(ctx, uid, loc, spot, fishKey, nameZh, weightG, lengthM,
-		source, bait, grade, xp, silver, locLevel, 0)
-}
-
-// CatchLogInsertTackle 同上，并写入钓法大类快照（1=浮钓 2=路亚 3=底钓 11=海钓，0=未知）。
-// 321 统计的浮钓/路亚/底钓纪录卡与竿/钓组聚合按该列分族，缺快照只能回退旧口径。
-func (d *DB) CatchLogInsertTackle(ctx context.Context, uid int64, loc string, spot int64, fishKey, nameZh string, weightG int64, lengthM float64, source, bait string, grade, xp, silver int64, locLevel string, tackleCat int64) error {
-	var identifier [16]byte
-	if _, err := rand.Read(identifier[:]); err != nil {
-		return err
-	}
-	// 保留亚秒精度，避免同秒事件排序退化；记录卡时间可精确到 100ns。
-	ts := float64(time.Now().UnixNano()) / 1e9
-	_, err := d.SQL.ExecContext(ctx, `
-		INSERT INTO catch_log(ts, loc, spot, fish_key, name_zh, weight_g, length_m, source,
-		                      bait, grade, xp, silver, loc_level, uid, catch_guid, tackle_cat)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		ts, loc, spot, fishKey, nameZh, weightG, lengthM, source,
-		bait, grade, xp, silver, locLevel, uid, fmt.Sprintf("%x", identifier), tackleCat)
-	return err
 }
 
 // CatchLogMaxWeight 玩家某鱼种历史最大重量。
@@ -802,14 +776,34 @@ func FishDistributionPeriodSeconds(raw string) (int64, bool) {
 	return whole.Int64(), true
 }
 
-// TunableSet 写参数。
-func (d *DB) TunableSet(ctx context.Context, key, value, updatedBy string) error {
-	_, err := d.SQL.ExecContext(ctx, `
-		INSERT INTO tunables(key, value, updated_by, updated_ts) VALUES(?,?,?,?)
-		ON CONFLICT (key) DO UPDATE SET value=?, updated_by=?, updated_ts=?`,
-		key, value, updatedBy, float64(time.Now().Unix()),
-		value, updatedBy, float64(time.Now().Unix()))
+// 保留各写入路径的 SQL 缩进。技能模式标记的键是字面量，只有六个占位符。
+const (
+	tunableInsert   = "INSERT INTO tunables(key, value, updated_by, updated_ts) "
+	tunableValues   = tunableInsert + "VALUES(?,?,?,?)"
+	tunableConflict = "ON CONFLICT (key) DO UPDATE SET value=?, updated_by=?, updated_ts=?"
+
+	tunableSingleSQL    = "\n\t\t" + tunableValues + "\n\t\t" + tunableConflict
+	tunableModeSQL      = "\n\t\t\t" + tunableValues + "\n\t\t\t" + tunableConflict
+	tunableSkillPctSQL  = "\n\t\t\t\t" + tunableValues + "\n\t\t\t\t" + tunableConflict
+	tunableSkillModeSQL = "\n\t\t" + tunableInsert + "VALUES('skill_gain_mode',?,?,?)\n\t\t" + tunableConflict
+)
+
+// tunableUpsert 的 key 为 nil 时，键已写在 SQL 中。空字符串仍是合法的绑定值。
+func tunableUpsert(ctx context.Context, q dbtx, query string, key *string, value, updatedBy string, insertTS, updateTS float64) error {
+	args := []any{nil, value, updatedBy, insertTS, value, updatedBy, updateTS}
+	if key == nil {
+		args = args[1:]
+	} else {
+		args[0] = *key
+	}
+	_, err := q.ExecContext(ctx, query, args...)
 	return err
+}
+
+// TunableSet 写参数。插入和冲突更新分别取时。
+func (d *DB) TunableSet(ctx context.Context, key, value, updatedBy string) error {
+	return tunableUpsert(ctx, d.SQL, tunableSingleSQL, &key, value, updatedBy,
+		float64(time.Now().Unix()), float64(time.Now().Unix()))
 }
 
 // SpawnModeSet 原子写入发鱼模式三开关：grade_ratio_enabled、fish_hunt_enabled、
@@ -831,21 +825,14 @@ func (d *DB) SpawnModeSet(ctx context.Context, mode, updatedBy string) error {
 		return fmt.Errorf("未知发鱼模式: %s", mode)
 	}
 	now := float64(time.Now().Unix())
-	tx, err := d.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, key := range []string{"grade_ratio_enabled", "fish_hunt_enabled", "two_stage_hunt_enabled"} {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO tunables(key, value, updated_by, updated_ts) VALUES(?,?,?,?)
-			ON CONFLICT (key) DO UPDATE SET value=?, updated_by=?, updated_ts=?`,
-			key, values[key], updatedBy, now,
-			values[key], updatedBy, now); err != nil {
-			return err
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		for _, key := range []string{"grade_ratio_enabled", "fish_hunt_enabled", "two_stage_hunt_enabled"} {
+			if err := tunableUpsert(ctx, tx, tunableModeSQL, &key, values[key], updatedBy, now, now); err != nil {
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // biteModeLegacyKeys 是旧版鱼汛模式的五个开关。
@@ -908,30 +895,16 @@ func (d *DB) SkillGainModeSet(ctx context.Context, mode, updatedBy string) error
 		return fmt.Errorf("未知技能升级概率模式: %s", mode)
 	}
 	now := float64(time.Now().Unix())
-	tx, err := d.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if pct != "" {
-		for _, key := range skillGainPctKeys {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO tunables(key, value, updated_by, updated_ts) VALUES(?,?,?,?)
-				ON CONFLICT (key) DO UPDATE SET value=?, updated_by=?, updated_ts=?`,
-				key, pct, updatedBy, now,
-				pct, updatedBy, now); err != nil {
-				return err
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		if pct != "" {
+			for _, key := range skillGainPctKeys {
+				if err := tunableUpsert(ctx, tx, tunableSkillPctSQL, &key, pct, updatedBy, now, now); err != nil {
+					return err
+				}
 			}
 		}
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO tunables(key, value, updated_by, updated_ts) VALUES('skill_gain_mode',?,?,?)
-		ON CONFLICT (key) DO UPDATE SET value=?, updated_by=?, updated_ts=?`,
-		mode, updatedBy, now,
-		mode, updatedBy, now); err != nil {
-		return err
-	}
-	return tx.Commit()
+		return tunableUpsert(ctx, tx, tunableSkillModeSQL, nil, mode, updatedBy, now, now)
+	})
 }
 
 // BiteModeSet 原子切换鱼汛模式：realistic=六开，legacy=六关。
@@ -945,21 +918,14 @@ func (d *DB) BiteModeSet(ctx context.Context, mode, updatedBy string) error {
 		return fmt.Errorf("未知鱼汛模式: %s", mode)
 	}
 	now := float64(time.Now().Unix())
-	tx, err := d.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, key := range biteModeKeys {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO tunables(key, value, updated_by, updated_ts) VALUES(?,?,?,?)
-			ON CONFLICT (key) DO UPDATE SET value=?, updated_by=?, updated_ts=?`,
-			key, value, updatedBy, now,
-			value, updatedBy, now); err != nil {
-			return err
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		for _, key := range biteModeKeys {
+			if err := tunableUpsert(ctx, tx, tunableModeSQL, &key, value, updatedBy, now, now); err != nil {
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // TunableList 全量参数。

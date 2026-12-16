@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -154,6 +155,34 @@ func TestAchievementsAndFishTrophiesAreDynamic(t *testing.T) {
 	}
 	if v.Items[1].Fields[0].Str == nil || *v.Items[1].Fields[0].Str != "level_b" {
 		t.Fatalf("second trophy group=%+v", v.Items[1].Fields[0])
+	}
+}
+
+func TestSocialHandlerRegistrations(t *testing.T) {
+	d := NewDispatch(nil)
+	registerHandlers(d)
+
+	for _, tc := range []struct {
+		sub  uint8
+		want Handler
+	}{
+		{1, hSocialMove},
+		{2, hSocialCurrent},
+		{3, hSocialCurrent},
+		{4, hSocialMembers},
+		{10, hSocialPublic},
+		{12, hU32ArrEmpty},
+		{18, hSocialUserProfile},
+		{19, hSocialUserCard},
+		{20, hSocialMostExp},
+		{21, hSocialAbsoluteRecords},
+		{22, hSocialRecordFish},
+		{24, hSocialNamedFish},
+	} {
+		got := d.lookup(24, tc.sub)
+		if got == nil || reflect.ValueOf(got).Pointer() != reflect.ValueOf(tc.want).Pointer() {
+			t.Errorf("24/%d handler = %p, want %p", tc.sub, got, tc.want)
+		}
 	}
 }
 

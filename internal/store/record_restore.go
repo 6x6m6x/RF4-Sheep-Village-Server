@@ -175,8 +175,7 @@ func (d *DB) RestoreFishRecords(ctx context.Context, admin string, uid int64, le
 		if _, err := rand.Read(identifier[:]); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO catch_log(ts,loc,spot,fish_key,name_zh,weight_g,length_m,source,bait,grade,xp,silver,loc_level,uid,catch_guid)
-			VALUES(?,?,0,?,?,?,?,?,'',?,0,0,?,?,?)`, now, loc, r.FishKey, r.NameZh, r.WeightG, r.LengthM, restoredRecordSource, r.Grade, level, uid, hex.EncodeToString(identifier[:])); err != nil {
+		if err := insertRestoredCatchLogTx(ctx, tx, uid, level, loc, now, r, hex.EncodeToString(identifier[:])); err != nil {
 			return err
 		}
 	}

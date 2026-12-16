@@ -403,12 +403,10 @@ func (s *Server) insertCatchLogSettleTx(ctx context.Context, tx *sql.Tx, uid int
 			hookItem = ""
 		}
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO catch_log(
-		ts,loc,spot,fish_key,name_zh,weight_g,length_m,source,bait,grade,xp,silver,loc_level,uid,catch_guid,tackle_cat,hook,
-		rod_type,rod_power,rig_type)
-		VALUES(?,?,?,?,?,?,?,'catch',?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(uid,source,catch_guid) WHERE catch_guid IS NOT NULL DO NOTHING`,
-		ts, loc, spot, f.Species, f.Name, f.WeightG, f.LengthM, bait, f.Grade, xp, silver,
-		locLevel, uid, f.FishGUID, tackleCat, hookItem, rodType, rodPower, rigType)
-	return err
+	return store.InsertSettledCatchLogTx(ctx, tx, uid, store.CatchRecord{
+		TS: ts, Loc: loc, Spot: spot, FishKey: f.Species, NameZh: f.Name,
+		WeightG: f.WeightG, LengthM: f.LengthM, Bait: bait, Grade: f.Grade,
+		XP: xp, Silver: silver, LocLevel: locLevel, GUID: f.FishGUID,
+		RodType: rodType, RodPower: rodPower, RigType: rigType,
+	}, tackleCat, hookItem)
 }

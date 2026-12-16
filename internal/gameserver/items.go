@@ -287,6 +287,43 @@ func ensureFeedMixQty(it *store.Item, fields []proto.Field) {
 	_ = setItemQty(feedMixWireClass, fields, uint64(it.Qty))
 }
 
+// 碎饵沿用 125 的通用图标，f1 提供染色。按 f0 的原料标识补色，
+// 这样已有来源但未保存颜色的库存也能显示，未知来源保留默认图标。
+func (s *Server) projectCrushedBoilColor(ctx context.Context, obj *proto.Value) {
+	if obj.Class != "deckldefiap" || len(obj.Fields) < 2 || obj.Fields[0].Str == nil || u64Of(obj.Fields[1].Num) != 0 {
+		return
+	}
+	source := *obj.Fields[0].Str
+	if !isBoilItemID(source) {
+		return
+	}
+	def, err := s.DB.GetItemDefByItemID(ctx, source)
+	if err != nil || def == nil || def.Category != catBait {
+		return
+	}
+	color, _ := defAttrU64(def, "gnplnpfnkkj")
+	if color == 0 {
+		// 六色基础香煮成饵的定义色均为零，按品名选取近似 ARGB。
+		switch source {
+		case "boil_brown":
+			color = 0xff996633
+		case "boil_green":
+			color = 0xff008000
+		case "boil_orange":
+			color = 0xffff6600
+		case "boil_red":
+			color = 0xffff0000
+		case "boil_rose":
+			color = 0xffff6699
+		case "boil_yellow":
+			color = 0xffffff00
+		}
+	}
+	if color != 0 {
+		obj.Fields[1].Num = ptrU64(color)
+	}
+}
+
 // itemQtyValue 读取实例数量槽；没有数量字段时返回 false。
 func itemQtyValue(class string, fields []proto.Field) (uint64, bool) {
 	idx := itemQtyFieldIdx(class)
@@ -447,6 +484,9 @@ func (s *Server) ItemToTree(ctx context.Context, it *store.Item) (*proto.Value, 
 		// 这里是纯投影路径，不再改写 wire，也不落库。
 	}
 	ensureFeedMixQty(it, obj.Fields)
+	if it.ItemID == "crushed_boils" {
+		s.projectCrushedBoilColor(ctx, obj)
+	}
 	return obj, nil
 }
 
@@ -1609,6 +1649,13 @@ func (s *Server) AddToStack(ctx context.Context, uid int64, itemID, container st
 		row, err := s.DB.GetItemByGUID(ctx, g)
 		if err != nil || row.ItemID != itemID {
 			continue
+		}
+		if itemID == crushedBoilsItemID {
+			// AddToStack 发放的是无来源物品，不能并入已有口味或规格的碎饵堆。
+			source, ok := crushedBoilSource(row.FieldsJSON)
+			if !ok || source != "" {
+				continue
+			}
 		}
 		fields, _ := FieldsFromJSON(row.FieldsJSON)
 		if cur, ok := itemStackQtyValue(row.WireClass, fields); ok {

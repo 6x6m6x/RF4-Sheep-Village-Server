@@ -382,10 +382,6 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 
 	cctx := ctx.Sess.pushCtx()
 	castProf := s.castDistanceForRig(cctx, uid, gearGUID, rigType)
-	var stats813 *proto.Value
-	var profileTree *proto.Value
-	var skill312 *proto.Value
-	var qualChanges map[int64]store.QualificationState
 	hasFish := pending != nil && hooked
 
 	if pending != nil && !hooked {
@@ -394,40 +390,116 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 		ctx.Log.Info("14/4 未刺中收竿：咬饵未咬钩，官方静默",
 			"fish", shortGUID(pending.FishGUID), "species", pending.Species)
 	}
-	var res *settleXpResult
-	var qualCups []*store.Item
-	var stageGifts []*store.Item
+	settlement := reelInSettlement{
+		uid: uid, pending: pending, rigType: rigType, gearGUID: gearGUID, hasFish: hasFish,
+	}
 	if hasFish {
-		// 扣饵在搏鱼终局执行：客户端发 14/4 时已离开搏鱼态，此时扣饵推送
-		// （4/21 + 竿树重建 4/22）不会再打断搏鱼 ctor。与 14/12/14/5/14/6
-		// 共享 txn(uid,'bait_bite',FishGUID) 幂等键（specs/changes/bait-consume-fight-end）。
-		if err := s.consumeHookedBait(ctx.Sess, pending, gearGUID); err != nil {
-			ctx.Log.Warn("收竿结算鱼饵扣减失败", "fish", pending.FishGUID, "err", err)
-		}
-		// 资格事件在结算前用咬钩快照装配；判定与经验/回执在同一事务提交。
-		// 达标当尾的结算响应即带完成（增量下发），重放从回执还原同一增量。
-		ev := s.qualificationEventForCatch(cctx, pending, rigType)
-		res, qualChanges = s.settleCatchXPWithQualifications(cctx, uid, pending, rigType, &ev)
-		if res == nil {
-			ctx.ReplyFailure("System.IO.IOException", "钓获结算未能保存，请重试")
+		if !s.settlePrimaryOnReelIn(ctx, cctx, st, &settlement) {
 			return nil, true
 		}
-		stats813 = s.buildSettle813(cctx, uid, pending, res)
-		profileTree, _ = s.BuildProfile307W(cctx, uid, s.profileClockBase(cctx, uid))
-		skill312 = s.buildSingleSkill312(cctx, uid, res.skillID)
-		st.mu.Lock()
-		st.LastSkill = res.skillID
-		st.mu.Unlock()
-		// 奖杯/蓝冠与破纪录经聊天频道播报；普通鱼由结算卡展示。
-		if !res.replayed {
-			s.notifyFishLanded(ctx.Sess, pending, res.isRecord)
-			// 比赛中上鱼必须推 6/15（f0=3）给全体参赛成员：赛事频道的鱼名/
-			// 体重就靠这条事件。比赛补丁合入时 pushCompetitionCatch 从未接线，
-			// 导致比赛频道既不显示鱼也不刷新体重成绩。非比赛时该函数静默返回。
-			pushCompetitionCatch(ctx, uid, pending.Species, pending.WeightG)
-		}
+	}
+	s.settleReelInExtrasAndAwards(ctx, cctx, st, &settlement)
+
+	// 801 即使空竿也返回完整对象，f0/f6/f7 为 null。
+	f0 := proto.Null()
+	if hasFish {
+		f0 = proto.Args(proto.S("174"), settlement.stats813)
+	}
+	f6 := proto.Null()
+	if hasFish && settlement.skill312 != nil {
+		f6 = proto.Args(proto.S("121"), settlement.skill312)
+	}
+	f7 := proto.Null()
+	if hasFish && settlement.profileTree != nil {
+		f7 = settlement.profileTree
+	}
+	grants := s.buildReelInGrants(ctx, cctx, &settlement)
+	if grants == nil {
+		return nil, true
+	}
+	giftRows := s.buildReelInGiftRows(ctx, cctx, &settlement)
+	obj801, err := wiregen.MakeObj("caagocpofin", map[int]*proto.Value{
+		0:  f0,
+		1:  proto.U32(proto.F32Bits(float32(castProf.DistanceM))),
+		2:  proto.U32(f32Const801F2),
+		3:  s.build5003FromStates(settlement.qualChanges, s.buildSeason5012()),
+		4:  giftRows,
+		5:  proto.Null(),
+		6:  f6,
+		7:  f7,
+		8:  grants,
+		9:  proto.Args(proto.S("61")),
+		10: proto.Null(),
+	})
+	if err != nil {
+		return nil, false
+	}
+	body, err := proto.EncodeValue(obj801, ctx.Sess.Table())
+	if err != nil {
+		return nil, false
 	}
 
+	s.pushReelInProgress(ctx, &settlement)
+	s.evaluateReelInAchievements(ctx, cctx, &settlement, castProf, bait, pvaLoaded)
+	s.syncReelInRewards(ctx, cctx, &settlement)
+	s.reloadReelInBait(ctx, cctx, uid, gearGUID)
+	return body, true
+}
+
+// reelInSettlement 保存本杆快照和各阶段结果，供 801 和响应后的推送共用。
+type reelInSettlement struct {
+	uid      int64
+	pending  *RolledFish
+	rigType  int64
+	gearGUID string
+	hasFish  bool
+
+	res          *settleXpResult
+	stats813     *proto.Value
+	profileTree  *proto.Value
+	skill312     *proto.Value
+	qualChanges  map[int64]store.QualificationState
+	extraResults []*settleXpResult
+	qualCups     []*store.Item
+	stageGifts   []*store.Item
+	extraGifts   []*store.Item
+	cardGUIDs    []string
+}
+
+func (s *Server) settlePrimaryOnReelIn(ctx *Ctx, cctx context.Context, st *FishState, r *reelInSettlement) bool {
+	uid, pending, rigType, gearGUID := r.uid, r.pending, r.rigType, r.gearGUID
+	// 扣饵在搏鱼终局执行：客户端发 14/4 时已离开搏鱼态，此时扣饵推送
+	// （4/21 + 竿树重建 4/22）不会再打断搏鱼 ctor。与 14/12/14/5/14/6
+	// 共享 txn(uid,'bait_bite',FishGUID) 幂等键（specs/changes/bait-consume-fight-end）。
+	if err := s.consumeHookedBait(ctx.Sess, pending, gearGUID); err != nil {
+		ctx.Log.Warn("收竿结算鱼饵扣减失败", "fish", pending.FishGUID, "err", err)
+	}
+	// 资格事件在结算前用咬钩快照装配；判定与经验/回执在同一事务提交。
+	// 达标当尾的结算响应即带完成（增量下发），重放从回执还原同一增量。
+	ev := s.qualificationEventForCatch(cctx, pending, rigType)
+	res, qualChanges := s.settleCatchXPWithQualifications(cctx, uid, pending, rigType, &ev)
+	if res == nil {
+		ctx.ReplyFailure("System.IO.IOException", "钓获结算未能保存，请重试")
+		return false
+	}
+	r.res, r.qualChanges = res, qualChanges
+	r.stats813 = s.buildSettle813(cctx, uid, pending, res)
+	r.profileTree, _ = s.BuildProfile307W(cctx, uid, s.profileClockBase(cctx, uid))
+	r.skill312 = s.buildSingleSkill312(cctx, uid, res.skillID)
+	st.mu.Lock()
+	st.LastSkill = res.skillID
+	st.mu.Unlock()
+	// 奖杯/蓝冠与破纪录经聊天频道播报，比赛渔获另推 6/15 上鱼事件。
+	if !res.replayed {
+		s.notifyFishLanded(ctx.Sess, pending, res.isRecord)
+		pushCompetitionCatch(ctx, uid, pending.Species, pending.WeightG)
+	}
+	return true
+}
+
+func (s *Server) settleReelInExtrasAndAwards(ctx *Ctx, cctx context.Context, st *FishState, r *reelInSettlement) {
+	uid, rigType, gearGUID := r.uid, r.rigType, r.gearGUID
+	hasFish, res, qualChanges := r.hasFish, r.res, r.qualChanges
 	// 多钩：客户端把 14/4 当成"本杆结束"（收竿后立刻重新抛投），所以本杆
 	// 其余的鱼不能在收竿之后再接管，必须在这里一并结算；入护/放生跟着玩家
 	// 对主鱼的同一个 14/5/14/6 选择走（见 FishState.Batch）。
@@ -452,25 +524,18 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 	}
 	if hasFish && len(qualChanges) > 0 {
 		// 最后一项也可能由额外鱼完成；所有鱼结算后巡检，发杯仍按 kv 幂等。
-		qualCups = s.ensureQualificationCups(cctx, uid)
+		r.qualCups = s.ensureQualificationCups(cctx, uid)
 		if !res.replayed {
-			stageGifts = s.ensureEventStageGifts(cctx, uid)
+			r.stageGifts = s.ensureEventStageGifts(cctx, uid)
 		}
 	}
+	r.extraResults, r.qualChanges = extraResults, qualChanges
+}
 
-	// 801 即使空竿也返回完整对象，f0/f6/f7 为 null。
-	f0 := proto.Null()
-	if hasFish {
-		f0 = proto.Args(proto.S("174"), stats813)
-	}
-	f6 := proto.Null()
-	if hasFish && skill312 != nil {
-		f6 = proto.Args(proto.S("121"), skill312)
-	}
-	f7 := proto.Null()
-	if hasFish && profileTree != nil {
-		f7 = profileTree
-	}
+// buildReelInGrants 构造 801.f8，返回 nil 表示已回复卡片错误。
+func (s *Server) buildReelInGrants(ctx *Ctx, cctx context.Context, r *reelInSettlement) *proto.Value {
+	uid, hasFish, res := r.uid, r.hasFish, r.res
+	extraResults, qualCups, stageGifts := r.extraResults, r.qualCups, r.stageGifts
 	// 801 继承的 f8 是本次获得的物品。仅发送 4/22 不会把物品加入钓获结果的
 	// 奖励列表；重放已入册的卡片也不能把它移回散卡库存。
 	// 升级礼物与钓获卡片同列：礼物行来自结算直发（非重放才有）。
@@ -518,17 +583,24 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 		card, err := s.DB.GetItemByGUID(cctx, cardGUID)
 		if err != nil {
 			ctx.ReplyFailure("System.IO.IOException", "钓获卡片未能读取，请重试")
-			return nil, true
+			return nil
 		}
 		if card.UID == uid && card.Container == tradingCardContainer {
 			tree, err := s.ItemToTree(cctx, card)
 			if err != nil {
 				ctx.ReplyFailure("System.IO.IOException", "钓获卡片未能显示，请重试")
-				return nil, true
+				return nil
 			}
 			grants.Items = append(grants.Items, tree)
 		}
 	}
+	r.extraGifts, r.cardGUIDs = extraGifts, cardGUIDs
+	return grants
+}
+
+func (s *Server) buildReelInGiftRows(ctx *Ctx, cctx context.Context, r *reelInSettlement) *proto.Value {
+	uid, hasFish, res := r.uid, r.hasFish, r.res
+	extraResults, qualCups, stageGifts := r.extraResults, r.qualCups, r.stageGifts
 	// 礼物行：801.f4 = 811 数组（args 173）。升级礼物 / 稀有鱼 / 水域奖杯走 giftRows811
 	// 的 gift811Line；分支杯自带 f4=14 投影，用 qualificationGiftLine 单独构造后作为额外
 	// 的 811 元素追加到同一个数组。客户端 GameResult 按来源码各渲染礼物卡；无礼物保持
@@ -595,27 +667,11 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 			}
 		}
 	}
-	obj801, err := wiregen.MakeObj("caagocpofin", map[int]*proto.Value{
-		0:  f0,
-		1:  proto.U32(proto.F32Bits(float32(castProf.DistanceM))),
-		2:  proto.U32(f32Const801F2),
-		3:  s.build5003FromStates(qualChanges, s.buildSeason5012()),
-		4:  giftRows,
-		5:  proto.Null(),
-		6:  f6,
-		7:  f7,
-		8:  grants,
-		9:  proto.Args(proto.S("61")),
-		10: proto.Null(),
-	})
-	if err != nil {
-		return nil, false
-	}
-	body, err := proto.EncodeValue(obj801, ctx.Sess.Table())
-	if err != nil {
-		return nil, false
-	}
+	return giftRows
+}
 
+func (s *Server) pushReelInProgress(ctx *Ctx, r *reelInSettlement) {
+	hasFish, res, extraResults := r.hasFish, r.res, r.extraResults
 	// Announce one final level for the whole catch batch, including extra hooks.
 	if hasFish && res != nil {
 		var level int64
@@ -636,6 +692,11 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 			ctx.Sess.Push2_1()
 		}
 	}
+}
+
+func (s *Server) evaluateReelInAchievements(ctx *Ctx, cctx context.Context, r *reelInSettlement, castProf castDistanceProfile, bait string, pvaLoaded bool) {
+	uid, pending, rigType := r.uid, r.pending, r.rigType
+	hasFish, res := r.hasFish, r.res
 	// 上鱼事件交给成就规则判断一次；2/8 弹窗排在 801 应答之后。
 	// 连续上鱼数只有真正结算（非回执重放）才算一条；中断已在计数器写入处清零。
 	if hasFish {
@@ -663,6 +724,12 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 			})
 		}
 	}
+}
+
+func (s *Server) syncReelInRewards(ctx *Ctx, cctx context.Context, r *reelInSettlement) {
+	uid, hasFish, res := r.uid, r.hasFish, r.res
+	cardGUIDs, extraGifts := r.cardGUIDs, r.extraGifts
+	qualCups, stageGifts := r.qualCups, r.stageGifts
 	for _, cardGUID := range cardGUIDs {
 		if cardGUID == "" {
 			continue
@@ -706,6 +773,9 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 			}
 		})
 	}
+}
+
+func (s *Server) reloadReelInBait(ctx *Ctx, cctx context.Context, uid int64, gearGUID string) {
 	// 收竿时补挂同种库存，供客户端校验下一次抛竿；搏鱼中不补挂。
 	// 补挂后的钓组和背包数量在 801 响应发送后同步，避免结算覆盖数量更新。
 	if gearGUID != "" {
@@ -716,5 +786,4 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 			ctx.AfterResponse(func() { sess.pushBaitChange(change) })
 		}
 	}
-	return body, true
 }

@@ -7,16 +7,20 @@ import (
 	"rf4server/internal/proto"
 )
 
-// RegisterExtra 添加处理器注册函数，供各功能模块在初始化时注册命令。
-var extraRegistrations []func(*Dispatch)
+// registerFeatureHandlers 按固定顺序注册扩展命令。
+func registerFeatureHandlers(d *Dispatch) {
+	registerBoatHandlers(d)
+	registerCraftHandlers(d)
+	registerEconMarket(d)
+	registerMiscHandlers(d)
+	registerMissingEconHandlers(d)
+	registerRodPod(d)
+	registerSkillHandlers(d)
+}
 
-func RegisterExtra(f func(*Dispatch)) { extraRegistrations = append(extraRegistrations, f) }
-
-// registerHandlers 注册内置命令处理器。
+// registerHandlers 先注册扩展命令，命令号相同时以内置处理器为准。
 func registerHandlers(d *Dispatch) {
-	for _, f := range extraRegistrations {
-		f(d)
-	}
+	registerFeatureHandlers(d)
 	d.Register(1, 1, hGameVersion)
 	d.Register(1, 2, hGameTime)
 	d.Register(1, 4, hGameConfigs)

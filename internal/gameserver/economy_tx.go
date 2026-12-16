@@ -330,10 +330,8 @@ func grantPreparedItemTx(ctx context.Context, tx *sql.Tx, prepared *store.Item, 
 		return nil, false, err
 	}
 	if merge && countableCategories[def.Category] {
-		row, err := scanTxItem(tx.QueryRowContext(ctx, `SELECT `+txItemCols+`
-			FROM item WHERE uid=? AND container=? AND item_id=?
-			ORDER BY slot, created_ts, guid LIMIT 1`,
-			prepared.UID, prepared.Container, prepared.ItemID))
+		query, args := stackMergeTargetQuery(prepared.UID, prepared.Container, prepared.ItemID, prepared.FieldsJSON)
+		row, err := scanTxItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
 		if err == nil {
 			fields, err := FieldsFromJSON(row.FieldsJSON)
 			if err != nil {
@@ -373,6 +371,33 @@ func grantPreparedItemTx(ctx context.Context, tx *sql.Tx, prepared *store.Item, 
 		return nil, false, err
 	}
 	return prepared, false, nil
+}
+
+const crushedBoilsItemID = "crushed_boils"
+
+// stackMergeTargetQuery 限定可合并的已有堆。碎饵的 125.f0 区分原料，
+// 无来源旧堆只能与同样无来源的物品合并；发送与容量预检必须共用此条件。
+func stackMergeTargetQuery(uid int64, container, itemID, fieldsJSON string) (string, []any) {
+	query := `SELECT ` + txItemCols + ` FROM item WHERE uid=? AND container=? AND item_id=?`
+	args := []any{uid, container, itemID}
+	if itemID == crushedBoilsItemID {
+		query += ` AND COALESCE(json_extract(fields_json,'$[0].v'),'') =
+			COALESCE(json_extract(?,'$[0].v'),'')`
+		args = append(args, fieldsJSON)
+	}
+	return query, args
+}
+
+// crushedBoilSource 返回碎饵 125.f0 的来源；空字符串代表无来源旧堆。
+func crushedBoilSource(fieldsJSON string) (string, bool) {
+	fields, err := FieldsFromJSON(fieldsJSON)
+	if err != nil || len(fields) == 0 {
+		return "", false
+	}
+	if fields[0].Str == nil {
+		return "", true
+	}
+	return *fields[0].Str, true
 }
 
 func consumeItemQtyTx(ctx context.Context, tx *sql.Tx, row *store.Item, n int64) (int64, error) {

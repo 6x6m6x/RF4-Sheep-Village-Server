@@ -7,6 +7,7 @@ package gameserver
 // 四个出口共享 txn(uid,'bait_bite',FishGUID) 幂等键。
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 
@@ -182,6 +183,56 @@ func TestKeepConsumesBaitOnce(t *testing.T) {
 	}
 	if got := len(s.currentBaits(t.Context(), rod.GUID)); got != 1 {
 		t.Fatalf("14/4 auto-rebait should mount 1 bait, got %d", got)
+	}
+}
+
+func TestReelInConsumesAndReplacesDoubleCornOnce(t *testing.T) {
+	s, db := newRigTestServer(t)
+	ctx := t.Context()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stopFishingRecoveryTimers(s) })
+	sess, _ := newTunnelProbe(t, s)
+	s.sessions[sess.ID] = sess
+	if _, err := db.EnsureProfile(ctx, sess.Userid); err != nil {
+		t.Fatal(err)
+	}
+	rod := baitTestRod(t, s)
+	if !s.rigSetType(ctx, sess.Userid, rod, 26) {
+		t.Fatal("切换浮饵钓组失败")
+	}
+	hook := mountHookForBaitTest(t, s, rod, 0)
+	saveMountTypeForTest(t, s, rod, 1024)
+	source, child := baitTestMount(t, s, rod, "crn_cb_bfc", 6, 350)
+	fish := &RolledFish{FishGUID: newFishGUID(), Species: "crucian", Grade: 1,
+		WeightG: 500, LengthM: .25, XP: 10, Silver: 1,
+		HookGUID: hook, BaitsKnown: true, BaitGUIDs: child}
+	st := s.fishingStateForRod(sess.Userid, rod)
+	for i := 0; i < 2; i++ {
+		// 重放同一尾鱼的结算，不能再从背包预留一对。
+		st.mu.Lock()
+		st.GearGuid, st.RigType, st.Bait = rod, 26, "crn_cb_bfc"
+		st.Pending, st.Hooked, st.Resolved = fish, true, false
+		st.mu.Unlock()
+		end := &Ctx{Sess: sess, Main: 14, Sub: 4, ExpectResponse: true, Log: logging.Discard()}
+		if body, ok := s.fishingEndSettle(end); !ok || len(body) == 0 {
+			t.Fatal("收竿结算失败")
+		}
+		if old, err := db.GetItemByGUID(ctx, child); err != sql.ErrNoRows {
+			t.Fatalf("旧饵应耗尽，残留 %d 颗，err=%v", baitQuantity(old), err)
+		}
+		sets := s.baitedHookSets(ctx, rod)
+		if len(sets) != 1 || sets[0].hookGUID != hook || len(sets[0].baitGUIDs) != 1 {
+			t.Fatalf("应补挂到原钩，得到 %+v", sets)
+		}
+		mounted, err := db.GetItemByGUID(ctx, sets[0].baitGUIDs[0])
+		if err != nil || mounted == nil || mounted.ItemID != "crn_cb_bfc" || baitQuantity(mounted) != 2 {
+			t.Fatalf("应重新挂两颗同种玉米，得到 %+v，err=%v", mounted, err)
+		}
+		if stock, err := db.GetItemByGUID(ctx, source); err != nil || baitQuantity(stock) != 2 {
+			t.Fatalf("背包应剩 6-2-2=2 颗，得到 %d，err=%v", baitQuantity(stock), err)
+		}
 	}
 }
 

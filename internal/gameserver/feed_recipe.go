@@ -47,7 +47,7 @@ func feedRecipeMaterials(ctx context.Context, db feedRecipeQuery, guid string) (
 
 // 客户端按 $mix/$arm/$add 读取 f0/f1/f2，数组注册码由 4.0.25034
 // 的类型注册表核实；连空配方也必须提供三个有类型的数组。
-func projectFeedIngredients(ctx context.Context, db feedRecipeQuery, feed *proto.Value, mats []string) error {
+func projectFeedIngredients(ctx context.Context, db feedRecipeQuery, feed *proto.Value, mats, crushedSources []string) error {
 	arrays := []*proto.Value{proto.Args(proto.S("50")), proto.Args(proto.S("52")), proto.Args(proto.S("51"))}
 	seen := make(map[string]bool)
 	for _, id := range mats {
@@ -55,6 +55,13 @@ func projectFeedIngredients(ctx context.Context, db feedRecipeQuery, feed *proto
 			continue
 		}
 		seen[id] = true
+		if id == "crushed_boils" && len(crushedSources) > 0 {
+			for _, source := range crushedSources {
+				arrays[2].Items = append(arrays[2].Items, proto.Obj("kcepjnmgbkf", 122,
+					proto.FStr("STR", proto.S(id)), proto.FStr("STR", proto.S(source))))
+			}
+			continue
+		}
 		var cat int64
 		err := db.QueryRowContext(ctx, `SELECT category FROM item_def WHERE item_id=?`, id).Scan(&cat)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -87,6 +94,21 @@ func projectFeedIngredients(ctx context.Context, db feedRecipeQuery, feed *proto
 	return nil
 }
 
+// 原料堆可能在本次制作中耗尽。把各款碎饵的名称随配方保存在成品里，
+// 窝料投放账本仍按 crushed_boils 计算添加剂属性。
+func saveCrushedFeedIngredients(ctx context.Context, tx *sql.Tx, row *store.Item, mats, sources []string) error {
+	fields, err := FieldsFromJSON(row.FieldsJSON)
+	if err != nil {
+		return err
+	}
+	feed := proto.Obj(row.WireClass, uint32(row.TypeID), fields...)
+	if err := projectFeedIngredients(ctx, tx, feed, mats, sources); err != nil {
+		return err
+	}
+	row.FieldsJSON, err = FieldsToJSON(feed.Fields)
+	return err
+}
+
 // 无干混合实例的 PVA（贩卖机或旧存档）只从本身的用料恢复配方。
 // 不按 item_id 猜测另一个玩家实例，也不生成新的库存行。
 func (s *Server) newFeedRecipe(ctx context.Context, db feedRecipeQuery, mats []string) (*proto.Value, error) {
@@ -102,7 +124,7 @@ func (s *Server) newFeedRecipe(ctx context.Context, db feedRecipeQuery, mats []s
 	}
 	s.applyDefAttrs(def, feed.Class, feed)
 	feed.Fields[fieldIdxByCS(feed.Class, csNumericID)].Num = ptrU64(uint64(def.NumericID))
-	if err := projectFeedIngredients(ctx, db, feed, mats); err != nil {
+	if err := projectFeedIngredients(ctx, db, feed, mats, nil); err != nil {
 		return nil, err
 	}
 	return feed, nil
@@ -126,7 +148,7 @@ func (s *Server) projectFeedRecipe(ctx context.Context, db feedRecipeQuery, obj 
 		return err
 	}
 	if obj.TypeID == 120 {
-		return projectFeedIngredients(ctx, db, obj, mats)
+		return projectFeedIngredients(ctx, db, obj, mats, nil)
 	}
 	obj.Fields[1].Val, err = s.newFeedRecipe(ctx, db, mats)
 	return err

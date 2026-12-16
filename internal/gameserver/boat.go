@@ -66,8 +66,6 @@ func (s *Server) ticketLevelOK(ctx *Ctx, def *store.ItemDef) bool {
 	return want == cur
 }
 
-func init() { RegisterExtra(registerBoatHandlers) }
-
 // registerBoatHandlers 注册载具/船票相关命令。
 //
 // 3/10 boat_use 由 timeline.go 的 hBoatUse 处理（客户端上船、下船时单向通知，

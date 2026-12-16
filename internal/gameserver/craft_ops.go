@@ -22,14 +22,12 @@ import (
 	"rf4server/internal/wiregen"
 )
 
-func init() {
-	RegisterExtra(func(d *Dispatch) {
-		d.Register(9, 1, hCraft)
-		d.Register(9, 3, hCraftMine2)
-		d.Register(9, 4, hCraftCost)
-		d.Register(9, 6, hCraftAddTemplate)
-		d.Register(9, 7, hCraftDeleteTemplate)
-	})
+func registerCraftHandlers(d *Dispatch) {
+	d.Register(9, 1, hCraft)
+	d.Register(9, 3, hCraftMine2)
+	d.Register(9, 4, hCraftCost)
+	d.Register(9, 6, hCraftAddTemplate)
+	d.Register(9, 7, hCraftDeleteTemplate)
 }
 
 // ---- 常量 ----
@@ -690,47 +688,141 @@ func hCraft(ctx *Ctx) ([]byte, bool) {
 		return nil, false
 	}
 	cctx := ctx.Sess.pushCtx()
-	req := craftPayloadOf(ctx)
-	recipe := srv.resolveRecipe(cctx, req.Recipe)
-	if recipe == nil {
-		ctx.Log.Info("9/1 未知配方", "recipe", req.Recipe,
-			"source", req.Source, "materials", len(req.Materials))
+	r := craftRun{ctx: ctx, srv: srv, cctx: cctx}
+	if !r.resolveRequest() {
 		return srv.replyCraftResult(ctx, false, nil, nil, nil)
 	}
-	outputID := recipe.OutputID
-	if outputID == "" {
-		outputID = req.Recipe
-	}
-	outputDef, derr := srv.DB.GetItemDefByItemID(cctx, outputID)
-	if derr != nil {
-		ctx.Log.Warn("9/1 产出物定义读取失败", "output", outputID, "err", derr)
+	if !r.prepareOutput() {
 		return srv.replyCraftResult(ctx, false, nil, nil, nil)
 	}
-	demands := parseDemands(recipe.MaterialsJSON)
-	spec := craftBatchSpecFor(outputDef)
-	times := craftTimesFor(spec, req.Qty)
-	if len(demands) == 0 {
-		// 零材料配方尚未接入鱼获/熟饵等消耗，先限制单份，避免无成本批量产出。
-		times = 1
+	if !r.preloadData() {
+		return srv.replyCraftResult(ctx, false, nil, nil, nil)
 	}
-	uid := ctx.Sess.Userid
-	isLeaderCraft := strings.HasPrefix(recipe.RecipeID, "craft_leader_")
 
-	// 先在事务外构造物品；构造失败时尚未扣材料。
-	producedRow, err := srv.prepareNewItem(cctx, uid, outputID, "backpack",
-		times*spec.Yield, "")
+	tx, err := beginEconomyTx(cctx, srv.DB)
 	if err != nil {
-		ctx.Log.Warn("9/1 产出物不可构造", "output", outputID, "err", err)
+		ctx.Log.Warn("9/1 开启事务失败", "err", err)
 		return srv.replyCraftResult(ctx, false, nil, nil, nil)
 	}
-	lureHooks, ordinaryMaterials, err := prepareCraftedLureHooks(producedRow, outputDef, req.Materials)
-	if err != nil {
-		ctx.Log.Warn("9/1 选钩无效", "err", err)
+	defer func() { _ = tx.Rollback() }()
+
+	r.touched = []string{}
+	// usedMats 记下本次真的扣掉了哪些原料 item_id（不是槽里的需求 id）。
+	// 自制窝料的产物没有独立 item_id，只能按实例把用料记下来。
+	r.usedMats = []string{}
+	// keepnetTaken 记下本次从鱼护里吃掉的渔获 echo guid。它们不在 item 表里，
+	// 需要单独走 4/21 物品移除信号，客户端才会把鱼护界面里的原鱼撤下。
+	r.keepnetTaken = []string{}
+	if !r.consumeInputsTx(tx) {
 		return srv.replyCraftResult(ctx, false, nil, nil, nil)
+	}
+	if !r.materializeTx(tx) {
+		return srv.replyCraftResult(ctx, false, nil, nil, nil)
+	}
+
+	// 本次产出量：可计件产物在 prepareNewItem 已按定义单位量×份数折算；
+	// 引线物化只改子材料与强度，不动数量。
+	producedQty := r.producedRow.Qty
+	if !r.grantTx(tx) {
+		return srv.replyCraftResult(ctx, false, nil, nil, nil)
+	}
+	if err := tx.Commit(); err != nil {
+		r.fail("事务提交失败", "err", err)
+		return srv.replyCraftResult(ctx, false, nil, nil, nil)
+	}
+
+	skillCat, masteryGain := r.awardProgress()
+	return r.replySuccess(producedQty, skillCat, masteryGain)
+}
+
+// craftRun 保存一次 9/1 制作在各阶段间共享的请求、扣料记录和产物。
+type craftRun struct {
+	ctx           *Ctx
+	srv           *Server
+	cctx          context.Context
+	req           craftPayload
+	recipe        *store.Recipe
+	outputID      string
+	outputDef     *store.ItemDef
+	demands       []craftDemand
+	spec          craftBatchSpec
+	times         int64
+	uid           int64
+	isLeaderCraft bool
+
+	producedRow   *store.Item
+	lureHooks     *craftedLureHooks
+	isTrophyMount bool
+	mounted       *mountedFish
+	isVendCraft   bool
+	vendCharges   []vendCharge
+	vendTotal     int64
+
+	touched         []string
+	usedMats        []string
+	crushedSources  []string
+	pvaFeed         *proto.Value
+	pvaFeedGUID     string
+	keepnetTaken    []string
+	leaderMaterials craftedLeaderMaterials
+
+	row    *store.Item
+	merged bool
+}
+
+func (r *craftRun) resolveRequest() bool {
+	ctx, srv, cctx := r.ctx, r.srv, r.cctx
+	r.req = craftPayloadOf(ctx)
+	r.recipe = srv.resolveRecipe(cctx, r.req.Recipe)
+	if r.recipe == nil {
+		ctx.Log.Info("9/1 未知配方", "recipe", r.req.Recipe,
+			"source", r.req.Source, "materials", len(r.req.Materials))
+		return false
+	}
+	r.outputID = r.recipe.OutputID
+	if r.outputID == "" {
+		r.outputID = r.req.Recipe
+	}
+	var derr error
+	r.outputDef, derr = srv.DB.GetItemDefByItemID(cctx, r.outputID)
+	if derr != nil {
+		ctx.Log.Warn("9/1 产出物定义读取失败", "output", r.outputID, "err", derr)
+		return false
+	}
+	r.demands = parseDemands(r.recipe.MaterialsJSON)
+	r.spec = craftBatchSpecFor(r.outputDef)
+	r.times = craftTimesFor(r.spec, r.req.Qty)
+	if len(r.demands) == 0 {
+		// 零材料配方尚未接入鱼获/熟饵等消耗，先限制单份，避免无成本批量产出。
+		r.times = 1
+	}
+	r.uid = ctx.Sess.Userid
+	r.isLeaderCraft = strings.HasPrefix(r.recipe.RecipeID, "craft_leader_")
+	return true
+}
+
+func (r *craftRun) prepareOutput() bool {
+	// 先在事务外构造物品；构造失败时尚未扣材料。
+	var err error
+	r.producedRow, err = r.srv.prepareNewItem(r.cctx, r.uid, r.outputID, "backpack",
+		r.times*r.spec.Yield, "")
+	if err != nil {
+		r.ctx.Log.Warn("9/1 产出物不可构造", "output", r.outputID, "err", err)
+		return false
+	}
+	var ordinaryMaterials []craftSlot
+	r.lureHooks, ordinaryMaterials, err = prepareCraftedLureHooks(r.producedRow, r.outputDef, r.req.Materials)
+	if err != nil {
+		r.ctx.Log.Warn("9/1 选钩无效", "err", err)
+		return false
 	}
 	// Selected hooks are transferred, not consumed as ordinary recipe materials.
-	req.Materials = ordinaryMaterials
+	r.req.Materials = ordinaryMaterials
+	return true
+}
 
+func (r *craftRun) preloadData() bool {
+	ctx, srv, cctx := r.ctx, r.srv, r.cctx
 	// 标本/奖章族（悬挂板 board s/m/l、落地架 stand xl、吊顶 ceil xxl，
 	// 输出均为 cat 71）：客户端材料槽带鱼护 EchoGUID+鱼种（bhfikaplhmh
 	// 三字段），把该渔获按鱼护同款 25 类编码嵌进板子 f1 peipahjmida，
@@ -741,433 +833,483 @@ func hCraft(ctx *Ctx) ([]byte, bool) {
 	// 渔获定位/嵌鱼/消耗都在事务内做：无有效渔获必须 803(false)——
 	// 曾实测无鱼护 GUID 的请求静默产出空白板；且消费与制作同事务，
 	// 杜绝"板子已入库、鱼还在护"或并发同鱼双开标本。
-	isTrophyMount := outputDef != nil && outputDef.Category == trophyMountCategory
-	var mounted *mountedFish
+	r.isTrophyMount = r.outputDef != nil && r.outputDef.Category == trophyMountCategory
 
-	if isLeaderCraft {
+	if r.isLeaderCraft {
 		// 必须在经济事务开启前加载静态目录；SQLite 单连接事务内再查会阻塞。
 		if _, err := srv.leaderWireCatalog(cctx); err != nil {
 			ctx.Log.Warn("9/1 前导线目录加载失败", "err", err)
-			return srv.replyCraftResult(ctx, false, nil, nil, nil)
+			return false
 		}
 	}
 
 	// 贩卖机配方（*_vend）：机器按货架价卖料+搅拌一步完成，玩家不需要持有
 	// 原料。配料解析与定价读静态库/覆盖价，必须在经济事务开启前完成。
-	isVendCraft := vendRecipeReports(recipe.RecipeID)
-	var vendCharges []vendCharge
-	var vendTotal int64
-	if isVendCraft {
+	r.isVendCraft = vendRecipeReports(r.recipe.RecipeID)
+	if r.isVendCraft {
 		var verr error
-		vendCharges, verr = srv.resolveVendCharges(cctx, demands, req.Materials)
+		r.vendCharges, verr = srv.resolveVendCharges(cctx, r.demands, r.req.Materials)
 		if verr == nil {
-			vendTotal, verr = srv.vendTotalPrice(cctx, vendCharges, times)
+			r.vendTotal, verr = srv.vendTotalPrice(cctx, r.vendCharges, r.times)
 		}
 		if verr != nil {
-			ctx.Log.Warn("9/1 贩卖机配料定价失败", "recipe", recipe.RecipeID, "err", verr)
-			return srv.replyCraftResult(ctx, false, nil, nil, nil)
+			ctx.Log.Warn("9/1 贩卖机配料定价失败", "recipe", r.recipe.RecipeID, "err", verr)
+			return false
 		}
 	}
+	return true
+}
 
-	tx, err := beginEconomyTx(cctx, srv.DB)
-	if err != nil {
-		ctx.Log.Warn("9/1 开启事务失败", "err", err)
-		return srv.replyCraftResult(ctx, false, nil, nil, nil)
-	}
-	defer func() { _ = tx.Rollback() }()
+// fail 在失败点记录原因，hCraft 负责返回 803(false)。
+func (r *craftRun) fail(reason string, args ...any) bool {
+	r.ctx.Log.Warn("9/1 制作失败："+reason, args...)
+	return false
+}
 
-	touched := []string{}
-	// usedMats 记下本次真的扣掉了哪些原料 item_id（不是槽里的需求 id）。
-	// 自制窝料的产物没有独立 item_id，只能按实例把用料记下来。
-	usedMats := []string{}
-	var pvaFeed *proto.Value
-	var pvaFeedGUID string
-	consumeMaterial := func(row *store.Item, qty int64) (int64, error) {
-		if producedRow.TypeID == 145 && row.TypeID == 120 {
-			if pvaFeedGUID != "" && pvaFeedGUID != row.GUID {
-				return 0, errors.New("PVA 制作必须使用同一份干混合配方")
-			}
-			if pvaFeed == nil {
-				var err error
-				pvaFeed, err = srv.captureFeedRecipeTx(cctx, tx, row)
-				if err != nil {
-					return 0, err
-				}
-				pvaFeedGUID = row.GUID
-			}
+func (r *craftRun) consumeMaterialTx(tx *sql.Tx, row *store.Item, qty int64) (int64, error) {
+	if r.producedRow.TypeID == 120 && row.ItemID == "crushed_boils" {
+		fields, err := FieldsFromJSON(row.FieldsJSON)
+		if err != nil {
+			return 0, err
 		}
-		return consumeItemQtyTx(cctx, tx, row, qty)
+		source := ""
+		if len(fields) > 0 && fields[0].Str != nil {
+			source = *fields[0].Str
+		}
+		if !containsStr(r.crushedSources, source) {
+			r.crushedSources = append(r.crushedSources, source)
+		}
 	}
-	// keepnetTaken 记下本次从鱼护里吃掉的渔获 echo guid。它们不在 item 表里，
-	// 需要单独走 4/21 物品移除信号，客户端才会把鱼护界面里的原鱼撤下。
-	keepnetTaken := []string{}
-	var leaderMaterials craftedLeaderMaterials
-	fail := func(reason string, args ...any) ([]byte, bool) {
-		ctx.Log.Warn("9/1 制作失败："+reason, args...)
-		return srv.replyCraftResult(ctx, false, nil, nil, nil)
+	if r.producedRow.TypeID == 145 && row.TypeID == 120 {
+		if r.pvaFeedGUID != "" && r.pvaFeedGUID != row.GUID {
+			return 0, errors.New("PVA 制作必须使用同一份干混合配方")
+		}
+		if r.pvaFeed == nil {
+			var err error
+			r.pvaFeed, err = r.srv.captureFeedRecipeTx(r.cctx, tx, row)
+			if err != nil {
+				return 0, err
+			}
+			r.pvaFeedGUID = row.GUID
+		}
 	}
+	return consumeItemQtyTx(r.cctx, tx, row, qty)
+}
 
-	if isLeaderCraft {
+func (r *craftRun) consumeInputsTx(tx *sql.Tx) bool {
+	srv, cctx, uid := r.srv, r.cctx, r.uid
+	req, recipe, demands, times := r.req, r.recipe, r.demands, r.times
+	if r.isLeaderCraft {
 		var materialErr error
-		touched, leaderMaterials, materialErr = srv.consumeLeaderCraftMaterialsTx(
+		r.touched, r.leaderMaterials, materialErr = srv.consumeLeaderCraftMaterialsTx(
 			cctx, tx, uid, req.Materials, demands, times)
 		if materialErr != nil {
-			return fail("引线材料扣除失败", "err", materialErr)
+			return r.fail("引线材料扣除失败", "err", materialErr)
 		}
-	} else if isVendCraft {
+	} else if r.isVendCraft {
 		// 同一事务内按货架价扣款：余额不足整体回滚，不产出、不扣钱。
-		if vendTotal > 0 {
-			if err := applyWalletTx(cctx, tx, uid, -vendTotal, 0, "buy", outputID, "",
+		if r.vendTotal > 0 {
+			if err := applyWalletTx(cctx, tx, uid, -r.vendTotal, 0, "buy", r.outputID, "",
 				fmt.Sprintf("vend recipe=%s qty=%d items=%s",
-					recipe.RecipeID, times, vendChargeNote(vendCharges))); err != nil {
+					recipe.RecipeID, times, vendChargeNote(r.vendCharges))); err != nil {
 				if errors.Is(err, errInsufficientFunds) {
-					return fail("贩卖机余额不足", "total", vendTotal)
+					return r.fail("贩卖机余额不足", "total", r.vendTotal)
 				}
-				return fail("贩卖机扣款失败", "err", err)
+				return r.fail("贩卖机扣款失败", "err", err)
 			}
 		}
 		// 自制窝料成分按实例记账：配料即真实用料，投进窝里后成分比例不变。
-		for _, c := range vendCharges {
-			usedMats = appendMaterialUses(usedMats, c.ItemID, c.Qty*times)
+		for _, c := range r.vendCharges {
+			r.usedMats = appendMaterialUses(r.usedMats, c.ItemID, c.Qty*times)
 		}
 	} else if len(demands) > 0 && allDemandsExplicit(demands) {
-		need, ok := scaleDemands(demands, times)
-		if !ok {
-			return fail("材料数量溢出", "times", times)
+		return r.consumeExplicitTx(tx)
+	} else if len(demands) > 0 {
+		return r.consumeSlotsTx(tx)
+	} else if demandID, matPerCraft := slotConsumableForRecipe(recipe.RecipeID); demandID != "" {
+		return r.consumeSelectedTx(tx, demandID, matPerCraft)
+	}
+	return true
+}
+
+func (r *craftRun) consumeExplicitTx(tx *sql.Tx) bool {
+	cctx, uid := r.cctx, r.uid
+	need, ok := scaleDemands(r.demands, r.times)
+	if !ok {
+		return r.fail("材料数量溢出", "times", r.times)
+	}
+	rows, lerr := listItemsTx(cctx, tx, uid, []string{"backpack", "rig"})
+	if lerr != nil {
+		return r.fail("读取材料失败", "err", lerr)
+	}
+	for _, demand := range need {
+		remaining := demand.need()
+		for _, accept := range demandAccepts(demand) {
+			if remaining <= 0 {
+				break
+			}
+			for _, it := range rows {
+				if remaining <= 0 || it.ItemID != accept || it.Qty <= 0 {
+					continue
+				}
+				take := remaining
+				if have := stackCountTx(cctx, tx, it); have < take {
+					take = have
+				}
+				got, cerr := r.consumeMaterialTx(tx, it, take)
+				if cerr != nil {
+					return r.fail("扣材料失败", "item", accept, "err", cerr)
+				}
+				remaining -= got
+				if got > 0 {
+					r.usedMats = appendMaterialUses(r.usedMats, it.ItemID, got)
+					if !containsGUID(r.touched, it.GUID) {
+						r.touched = append(r.touched, it.GUID)
+					}
+				}
+			}
 		}
-		rows, lerr := listItemsTx(cctx, tx, uid, []string{"backpack", "rig"})
-		if lerr != nil {
-			return fail("读取材料失败", "err", lerr)
+		// 背包/钓组里没有，回落到鱼护：鱼类加工配方的材料是渔获（蟹、鱼、蚌），
+		// 它们只存在于 keepnet_items，item_def 里根本没有定义。
+		if remaining > 0 {
+			taken, kerr := r.srv.consumeKeepnetForDemandTx(cctx, tx, uid, demand, remaining,
+				preferredKeepnet(r.req.Materials, demand.DemandID))
+			if kerr != nil {
+				return r.fail("扣渔获失败", "demand", demand.DemandID, "err", kerr)
+			}
+			for _, e := range taken {
+				remaining--
+				// 记真实鱼种（ed_crab），不是槽里的需求 id（fish_crab）。
+				r.usedMats = appendMaterialUses(r.usedMats, e.Species, 1)
+				r.keepnetTaken = append(r.keepnetTaken, e.EchoGUID)
+				if !containsGUID(r.touched, e.EchoGUID) {
+					r.touched = append(r.touched, e.EchoGUID)
+				}
+			}
 		}
-		for _, demand := range need {
-			remaining := demand.need()
-			for _, accept := range demandAccepts(demand) {
+		if remaining > 0 {
+			return r.fail("材料不足", "demand", demand.DemandID, "missing", remaining)
+		}
+	}
+	return true
+}
+
+func (r *craftRun) consumeSlotsTx(tx *sql.Tx) bool {
+	cctx, uid, times := r.cctx, r.uid, r.times
+	if len(r.req.Materials) == 0 {
+		return r.fail("配方要求材料但请求没有材料槽")
+	}
+	byDemand := map[string]craftDemand{}
+	for _, d := range r.demands {
+		if d.DemandID != "" {
+			byDemand[d.DemandID] = d
+		}
+	}
+	rows, lerr := listItemsTx(cctx, tx, uid, []string{"backpack", "rig"})
+	if lerr != nil {
+		return r.fail("读取材料失败", "err", lerr)
+	}
+	byGUID := map[string]*store.Item{}
+	for _, it := range rows {
+		byGUID[it.GUID] = it
+	}
+	for _, slot := range r.req.Materials {
+		if slot.GUID == "" {
+			continue
+		}
+		// 材料槽按“每套需求 × 制作套数”扣减；槽的 ItemID 是需求 id。
+		demand, hasDemand := byDemand[slot.ItemID]
+		per := int64(1)
+		if hasDemand {
+			per = demand.need()
+			if per < 1 {
+				per = 1
+			}
+		}
+		if per > math.MaxInt64/times {
+			return r.fail("材料数量溢出", "demand", slot.ItemID, "times", times)
+		}
+		need := per * times
+		consumed := false
+		if row := byGUID[slot.GUID]; row != nil && row.Qty > 0 {
+			got, cerr := r.consumeMaterialTx(tx, row, need)
+			if cerr != nil {
+				return r.fail("扣指定材料失败", "guid", slot.GUID, "err", cerr)
+			}
+			if got < need {
+				return r.fail("材料不足", "item", row.ItemID, "missing", need-got)
+			}
+			consumed = true
+			r.usedMats = appendMaterialUses(r.usedMats, row.ItemID, got)
+			if !containsGUID(r.touched, row.GUID) {
+				r.touched = append(r.touched, row.GUID)
+			}
+		}
+		if !consumed {
+			if !hasDemand {
+				return r.fail("材料槽既不在背包也无对应需求", "demand", slot.ItemID, "guid", slot.GUID)
+			}
+			alts := make(map[string]bool)
+			for _, a := range demand.Alternatives {
+				if a != "" {
+					alts[a] = true
+				}
+			}
+			cats := make(map[int64]bool)
+			for _, c := range demand.Categories {
+				cats[c] = true
+			}
+			remaining := need
+			for _, it := range rows {
 				if remaining <= 0 {
 					break
 				}
-				for _, it := range rows {
-					if remaining <= 0 || it.ItemID != accept || it.Qty <= 0 {
-						continue
-					}
-					take := remaining
-					if have := stackCountTx(cctx, tx, it); have < take {
-						take = have
-					}
-					got, cerr := consumeMaterial(it, take)
-					if cerr != nil {
-						return fail("扣材料失败", "item", accept, "err", cerr)
-					}
-					remaining -= got
-					if got > 0 {
-						usedMats = appendMaterialUses(usedMats, it.ItemID, got)
-						if !containsGUID(touched, it.GUID) {
-							touched = append(touched, it.GUID)
-						}
-					}
+				if it.Qty <= 0 {
+					continue
 				}
-			}
-			// 背包/钓组里没有，回落到鱼护：鱼类加工配方的材料是渔获（蟹、鱼、蚌），
-			// 它们只存在于 keepnet_items，item_def 里根本没有定义。
-			if remaining > 0 {
-				taken, kerr := srv.consumeKeepnetForDemandTx(cctx, tx, uid, demand, remaining,
-					preferredKeepnet(req.Materials, demand.DemandID))
-				if kerr != nil {
-					return fail("扣渔获失败", "demand", demand.DemandID, "err", kerr)
+				match := false
+				if len(alts) > 0 {
+					match = alts[it.ItemID]
+				} else if len(cats) > 0 {
+					realCat, ok := effectiveCategoryTx(cctx, tx, it.ItemID)
+					match = ok && cats[realCat]
 				}
-				for _, e := range taken {
-					remaining--
-					// 记真实鱼种（ed_crab），不是槽里的需求 id（fish_crab）。
-					usedMats = appendMaterialUses(usedMats, e.Species, 1)
-					keepnetTaken = append(keepnetTaken, e.EchoGUID)
-					if !containsGUID(touched, e.EchoGUID) {
-						touched = append(touched, e.EchoGUID)
-					}
+				if !match {
+					continue
 				}
-			}
-			if remaining > 0 {
-				return fail("材料不足", "demand", demand.DemandID, "missing", remaining)
-			}
-		}
-	} else if len(demands) > 0 {
-		if len(req.Materials) == 0 {
-			return fail("配方要求材料但请求没有材料槽")
-		}
-		byDemand := map[string]craftDemand{}
-		for _, d := range demands {
-			if d.DemandID != "" {
-				byDemand[d.DemandID] = d
-			}
-		}
-		rows, lerr := listItemsTx(cctx, tx, uid, []string{"backpack", "rig"})
-		if lerr != nil {
-			return fail("读取材料失败", "err", lerr)
-		}
-		byGUID := map[string]*store.Item{}
-		for _, it := range rows {
-			byGUID[it.GUID] = it
-		}
-		for _, slot := range req.Materials {
-			if slot.GUID == "" {
-				continue
-			}
-			// 材料槽按“每套需求 × 制作套数”扣减；槽的 ItemID 是需求 id。
-			demand, hasDemand := byDemand[slot.ItemID]
-			per := int64(1)
-			if hasDemand {
-				per = demand.need()
-				if per < 1 {
-					per = 1
-				}
-			}
-			if per > math.MaxInt64/times {
-				return fail("材料数量溢出", "demand", slot.ItemID, "times", times)
-			}
-			need := per * times
-			consumed := false
-			if row := byGUID[slot.GUID]; row != nil && row.Qty > 0 {
-				got, cerr := consumeMaterial(row, need)
+				got, cerr := r.consumeMaterialTx(tx, it, remaining)
 				if cerr != nil {
-					return fail("扣指定材料失败", "guid", slot.GUID, "err", cerr)
+					return r.fail("按需求扣材料失败", "item", it.ItemID, "err", cerr)
 				}
-				if got < need {
-					return fail("材料不足", "item", row.ItemID, "missing", need-got)
+				if got > 0 && !containsGUID(r.touched, it.GUID) {
+					r.touched = append(r.touched, it.GUID)
+				}
+				remaining -= got
+				if got > 0 {
+					r.usedMats = appendMaterialUses(r.usedMats, it.ItemID, got)
 				}
 				consumed = true
-				usedMats = appendMaterialUses(usedMats, row.ItemID, got)
-				if !containsGUID(touched, row.GUID) {
-					touched = append(touched, row.GUID)
-				}
 			}
-			if !consumed {
-				if !hasDemand {
-					return fail("材料槽既不在背包也无对应需求", "demand", slot.ItemID, "guid", slot.GUID)
-				}
-				alts := make(map[string]bool)
-				for _, a := range demand.Alternatives {
-					if a != "" {
-						alts[a] = true
-					}
-				}
-				cats := make(map[int64]bool)
-				for _, c := range demand.Categories {
-					cats[c] = true
-				}
-				remaining := need
-				for _, it := range rows {
-					if remaining <= 0 {
-						break
-					}
-					if it.Qty <= 0 {
-						continue
-					}
-					match := false
-					if len(alts) > 0 {
-						match = alts[it.ItemID]
-					} else if len(cats) > 0 {
-						realCat, ok := effectiveCategoryTx(cctx, tx, it.ItemID)
-						match = ok && cats[realCat]
-					}
-					if !match {
-						continue
-					}
-					got, cerr := consumeMaterial(it, remaining)
-					if cerr != nil {
-						return fail("按需求扣材料失败", "item", it.ItemID, "err", cerr)
-					}
-					if got > 0 && !containsGUID(touched, it.GUID) {
-						touched = append(touched, it.GUID)
-					}
-					remaining -= got
-					if got > 0 {
-						usedMats = appendMaterialUses(usedMats, it.ItemID, got)
-					}
-					consumed = true
-				}
-				if remaining > 0 || !consumed {
-					return fail("材料不足", "demand", demand.DemandID, "missing", remaining)
-				}
+			if remaining > 0 || !consumed {
+				return r.fail("材料不足", "demand", demand.DemandID, "missing", remaining)
 			}
 		}
-		if len(touched) == 0 {
-			return fail("配方要求材料但未扣到任何材料")
+	}
+	if len(r.touched) == 0 {
+		return r.fail("配方要求材料但未扣到任何材料")
+	}
+	return true
+}
+
+func (r *craftRun) consumeSelectedTx(tx *sql.Tx, demandID string, matPerCraft int64) bool {
+	srv, cctx, uid := r.srv, r.cctx, r.uid
+	req, recipe, producedRow := r.req, r.recipe, r.producedRow
+	// 零材料配方但客户端会送材料槽（切鱼块/碎沸粒）：不接线时会零成本无限
+	// 产出（2026-11-13 实机白嫖鱼块/碎沸粒实测）。材料槽 guid 直接定位
+	// 选中实例；失败整体回滚，不留"产物已入库、材料还在"的空子。
+	var mat *craftSlot
+	for i := range req.Materials {
+		if req.Materials[i].ItemID == demandID {
+			mat = &req.Materials[i]
+			break
 		}
-	} else if demandID, matPerCraft := slotConsumableForRecipe(recipe.RecipeID); demandID != "" {
-		// 零材料配方但客户端会送材料槽（切鱼块/碎沸粒）：不接线时会零成本无限
-		// 产出（2026-11-13 实机白嫖鱼块/碎沸粒实测）。材料槽 guid 直接定位
-		// 选中实例；失败整体回滚，不留"产物已入库、材料还在"的空子。
-		var mat *craftSlot
-		for i := range req.Materials {
-			if req.Materials[i].ItemID == demandID {
-				mat = &req.Materials[i]
+	}
+	if mat == nil || mat.GUID == "" {
+		return r.fail("材料槽缺少选中材料", "recipe", recipe.RecipeID, "demand", demandID)
+	}
+	if recipe.RecipeID == "craft_bait_cut_fish" {
+		// 切鱼块：槽 guid 是鱼护 echo guid；槽里带的鱼种与条目不符时拒绝，
+		// 防止陈旧槽位删错鱼。
+		entries, kerr := srv.DB.KeepnetListTx(cctx, tx, uid)
+		if kerr != nil {
+			return r.fail("读取鱼护失败", "err", kerr)
+		}
+		var entry *store.KeepnetEntry
+		for _, e := range entries {
+			if e.EchoGUID == mat.GUID {
+				entry = e
 				break
 			}
 		}
-		if mat == nil || mat.GUID == "" {
-			return fail("材料槽缺少选中材料", "recipe", recipe.RecipeID, "demand", demandID)
+		if entry == nil {
+			return r.fail("选中的渔获不存在", "guid", shortGUID(mat.GUID))
 		}
-		if recipe.RecipeID == "craft_bait_cut_fish" {
-			// 切鱼块：槽 guid 是鱼护 echo guid；槽里带的鱼种与条目不符时拒绝，
-			// 防止陈旧槽位删错鱼。
-			entries, kerr := srv.DB.KeepnetListTx(cctx, tx, uid)
-			if kerr != nil {
-				return fail("读取鱼护失败", "err", kerr)
+		if mat.Species != "" && entry.Species != mat.Species {
+			return r.fail("材料槽与渔获鱼种不符", "slot", mat.Species, "keepnet", entry.Species)
+		}
+		ok, derr := srv.consumeKeepnetEntryTx(cctx, tx, uid, entry.EchoGUID)
+		if derr != nil {
+			return r.fail("扣渔获失败", "err", derr)
+		}
+		if !ok {
+			return r.fail("选中的渔获已被消耗", "guid", shortGUID(mat.GUID))
+		}
+		r.usedMats = appendMaterialUses(r.usedMats, entry.Species, 1)
+		r.keepnetTaken = append(r.keepnetTaken, entry.EchoGUID)
+		if !containsGUID(r.touched, entry.EchoGUID) {
+			r.touched = append(r.touched, entry.EchoGUID)
+		}
+		// 产量按鱼重计件（官服语义 512g→1 块、3.4kg→3 块），不按定义
+		// 单位量折算——fish_pieces 单位量 30，按单位折会一刀 30 块。
+		if qerr := rewriteCraftOutputQty(producedRow, cutFishPiecesForWeightG(entry.WeightG)); qerr != nil {
+			return r.fail("鱼块产量改写失败", "err", qerr)
+		}
+	} else {
+		// 碎沸粒：槽 guid 是背包沸粒实例，每套扣 25 粒（不足整体失败回滚；
+		// 扣后有余改堆数量，扣光删行）。
+		need := matPerCraft * r.times
+		rows, lerr := listItemsTx(cctx, tx, uid, []string{"backpack", "rig"})
+		if lerr != nil {
+			return r.fail("读取材料失败", "err", lerr)
+		}
+		var row *store.Item
+		for _, it := range rows {
+			if it.GUID == mat.GUID {
+				row = it
+				break
 			}
-			var entry *store.KeepnetEntry
-			for _, e := range entries {
-				if e.EchoGUID == mat.GUID {
-					entry = e
-					break
-				}
-			}
-			if entry == nil {
-				return fail("选中的渔获不存在", "guid", shortGUID(mat.GUID))
-			}
-			if mat.Species != "" && entry.Species != mat.Species {
-				return fail("材料槽与渔获鱼种不符", "slot", mat.Species, "keepnet", entry.Species)
-			}
-			ok, derr := srv.consumeKeepnetEntryTx(cctx, tx, uid, entry.EchoGUID)
-			if derr != nil {
-				return fail("扣渔获失败", "err", derr)
-			}
-			if !ok {
-				return fail("选中的渔获已被消耗", "guid", shortGUID(mat.GUID))
-			}
-			usedMats = appendMaterialUses(usedMats, entry.Species, 1)
-			keepnetTaken = append(keepnetTaken, entry.EchoGUID)
-			if !containsGUID(touched, entry.EchoGUID) {
-				touched = append(touched, entry.EchoGUID)
-			}
-			// 产量按鱼重计件（官服语义 512g→1 块、3.4kg→3 块），不按定义
-			// 单位量折算——fish_pieces 单位量 30，按单位折会一刀 30 块。
-			if qerr := rewriteCraftOutputQty(producedRow, cutFishPiecesForWeightG(entry.WeightG)); qerr != nil {
-				return fail("鱼块产量改写失败", "err", qerr)
-			}
-		} else {
-			// 碎沸粒：槽 guid 是背包沸粒实例，每套扣 25 粒（不足整体失败回滚；
-			// 扣后有余改堆数量，扣光删行）。
-			need := matPerCraft * times
-			rows, lerr := listItemsTx(cctx, tx, uid, []string{"backpack", "rig"})
-			if lerr != nil {
-				return fail("读取材料失败", "err", lerr)
-			}
-			var row *store.Item
-			for _, it := range rows {
-				if it.GUID == mat.GUID {
-					row = it
-					break
-				}
-			}
-			if row == nil || row.Qty <= 0 {
-				return fail("选中的材料不存在", "guid", shortGUID(mat.GUID))
-			}
-			// 材料类型必须是沸粒：槽 guid 由客户端给，不校验就能用任意 ≥25 的
-			// 堆叠物品（苹果/虫饵等）冒充沸粒（2026-11-15 评审实测 30 苹果→
-			// 1 份碎沸粒）。槽第三字段对类别需求承载具体 item id（同
-			// resolveVendCharges 口径），故两边都要落在沸粒族内。
-			if !isBoilItemID(row.ItemID) || (mat.Species != "" && !isBoilItemID(mat.Species)) {
-				return fail("材料槽选中的不是沸粒",
-					"item", row.ItemID, "slot", mat.Species, "guid", shortGUID(mat.GUID))
-			}
-			got, cerr := consumeItemQtyTx(cctx, tx, row, need)
-			if cerr != nil {
-				return fail("扣材料失败", "item", row.ItemID, "err", cerr)
-			}
-			if got < need {
-				return fail("材料数量不足", "item", row.ItemID, "need", need, "got", got)
-			}
-			usedMats = appendMaterialUses(usedMats, row.ItemID, got)
-			if !containsGUID(touched, row.GUID) {
-				touched = append(touched, row.GUID)
-			}
+		}
+		if row == nil || row.Qty <= 0 {
+			return r.fail("选中的材料不存在", "guid", shortGUID(mat.GUID))
+		}
+		// 材料类型必须是沸粒：槽 guid 由客户端给，不校验就能用任意 ≥25 的
+		// 堆叠物品（苹果/虫饵等）冒充沸粒（2026-11-15 评审实测 30 苹果→
+		// 1 份碎沸粒）。槽第三字段对类别需求承载具体 item id（同
+		// resolveVendCharges 口径），故两边都要落在沸粒族内。
+		if !isBoilItemID(row.ItemID) || (mat.Species != "" && !isBoilItemID(mat.Species)) {
+			return r.fail("材料槽选中的不是沸粒",
+				"item", row.ItemID, "slot", mat.Species, "guid", shortGUID(mat.GUID))
+		}
+		// 125.f0 与窝料添加剂 122.f1 共用名称键。以实际扣料的实例为准。
+		fields, err := FieldsFromJSON(producedRow.FieldsJSON)
+		if err != nil || len(fields) == 0 || fields[0].Op != "STR" {
+			return r.fail("碎饵名称字段无效", "err", err)
+		}
+		fields[0].Str = proto.S(row.ItemID)
+		producedRow.FieldsJSON, err = FieldsToJSON(fields)
+		if err != nil {
+			return r.fail("碎饵来源写入失败", "err", err)
+		}
+		got, cerr := consumeItemQtyTx(cctx, tx, row, need)
+		if cerr != nil {
+			return r.fail("扣材料失败", "item", row.ItemID, "err", cerr)
+		}
+		if got < need {
+			return r.fail("材料数量不足", "item", row.ItemID, "need", need, "got", got)
+		}
+		r.usedMats = appendMaterialUses(r.usedMats, row.ItemID, got)
+		if !containsGUID(r.touched, row.GUID) {
+			r.touched = append(r.touched, row.GUID)
 		}
 	}
+	return true
+}
 
+func (r *craftRun) materializeTx(tx *sql.Tx) bool {
+	ctx, srv, cctx, uid := r.ctx, r.srv, r.cctx, r.uid
+	req, producedRow := r.req, r.producedRow
 	if err := setItemName(producedRow, req.Name); err != nil {
-		return fail("自定义名称写入失败", "err", err)
+		return r.fail("自定义名称写入失败", "err", err)
 	}
-	if err := srv.savePVARecipeTx(cctx, tx, producedRow, pvaFeed, usedMats); err != nil {
-		return fail("PVA 配方保存失败", "err", err)
+	if len(r.crushedSources) > 0 {
+		if err := saveCrushedFeedIngredients(cctx, tx, producedRow, r.usedMats, r.crushedSources); err != nil {
+			return r.fail("窝料碎饵来源写入失败", "err", err)
+		}
+	}
+	if err := srv.savePVARecipeTx(cctx, tx, producedRow, r.pvaFeed, r.usedMats); err != nil {
+		return r.fail("PVA 配方保存失败", "err", err)
 	}
 
 	// 标本挂鱼（事务内）：定位→嵌鱼→消耗一体，任何一步失败整体回滚。
-	if isTrophyMount {
+	if r.isTrophyMount {
 		mf, note, merr := srv.mountedFishTreeTx(cctx, tx, uid, req.Materials, producedRow.GUID)
 		if merr != nil {
-			return fail("标本渔获读取失败", "err", merr)
+			return r.fail("标本渔获读取失败", "err", merr)
 		}
 		if mf == nil {
-			return fail("标本制作缺少有效渔获", "note", note)
+			return r.fail("标本制作缺少有效渔获", "note", note)
 		}
 		if err := embedMountedFish(producedRow, mf); err != nil {
-			return fail("标本嵌鱼失败", "err", err)
+			return r.fail("标本嵌鱼失败", "err", err)
 		}
 		if err := srv.consumeMountedFishTx(cctx, tx, uid, mf.EchoGUID); err != nil {
-			return fail("标本消耗渔获失败", "guid", shortGUID(mf.EchoGUID), "err", err)
+			return r.fail("标本消耗渔获失败", "guid", shortGUID(mf.EchoGUID), "err", err)
 		}
 		couponGUID, cerr := srv.consumeCouponForTrophyTx(cctx, tx, uid, req.Materials)
 		if cerr != nil {
-			return fail("标本券扣除失败", "err", cerr)
+			return r.fail("标本券扣除失败", "err", cerr)
 		}
-		if couponGUID != "" && !containsGUID(touched, couponGUID) {
-			touched = append(touched, couponGUID)
-			ctx.Log.Info("9/1 标本券已扣除", "guid", shortGUID(couponGUID), "recipe", recipe.RecipeID)
+		if couponGUID != "" && !containsGUID(r.touched, couponGUID) {
+			r.touched = append(r.touched, couponGUID)
+			ctx.Log.Info("9/1 标本券已扣除", "guid", shortGUID(couponGUID), "recipe", r.recipe.RecipeID)
 		}
-		mounted = mf
+		r.mounted = mf
 		ctx.Log.Info("9/1 标本挂鱼", "species", mf.Species, "board", shortGUID(producedRow.GUID))
 	}
 
-	if isLeaderCraft {
-		if err := srv.materializeCraftedLeaderTx(cctx, tx, producedRow, leaderMaterials); err != nil {
-			return fail("引线成品物化失败", "err", err)
+	if r.isLeaderCraft {
+		if err := srv.materializeCraftedLeaderTx(cctx, tx, producedRow, r.leaderMaterials); err != nil {
+			return r.fail("引线成品物化失败", "err", err)
 		}
 	}
 	var craftedHookGUIDs []string
-	if lureHooks != nil {
-		craftedHookGUIDs, err = srv.materializeCraftedLureTx(cctx, tx, producedRow, lureHooks)
+	if r.lureHooks != nil {
+		var err error
+		craftedHookGUIDs, err = srv.materializeCraftedLureTx(cctx, tx, producedRow, r.lureHooks)
 		if err != nil {
-			return fail("拟饵选钩装配失败", "err", err)
+			return r.fail("拟饵选钩装配失败", "err", err)
 		}
-		touched = append(touched, craftedHookGUIDs...)
+		r.touched = append(r.touched, craftedHookGUIDs...)
 	}
+	return true
+}
 
-	// 本次产出量：可计件产物在 prepareNewItem 已按定义单位量×份数折算；
-	// 引线物化只改子材料与强度，不动数量。
-	producedQty := producedRow.Qty
-
+func (r *craftRun) grantTx(tx *sql.Tx) bool {
+	cctx, outputID, outputDef := r.cctx, r.outputID, r.outputDef
 	// 可计件产物（面包、茶、饲料等）并入已有同种背包堆，避免每次制作多出一个独立堆；
 	// 窝料/PVA 棒每组独立占一格；拟饵、引线等非计件产物仍插入新实例。
-	row, merged, err := grantPreparedItemTx(cctx, tx, producedRow, craftOutputMerges(outputDef))
+	var err error
+	r.row, r.merged, err = grantPreparedItemTx(cctx, tx, r.producedRow, craftOutputMerges(outputDef))
 	if err != nil {
-		return fail("产出物入库失败", "output", outputID, "err", err)
+		return r.fail("产出物入库失败", "output", outputID, "err", err)
 	}
 	// 自制窝料/PVA 棒：产物在客户端只有一个 item_id（feedcompleted），五个槽怎么
 	// 配都叫这个名字，所以「这袋料到底用了什么」必须按实例记下来。等投进窝里
 	// 再回查就晚了：那份料可能早被吃掉删掉，而窝还要活几个小时。
 	if outputDef != nil && (outputDef.Category == catGroundbaitMix || outputDef.Category == catPVAStick) {
-		if err := groundbaitRecordInstanceMaterialsTx(cctx, tx, row.GUID, usedMats); err != nil {
-			return fail("窝料用料记录写入失败", "err", err)
+		if err := groundbaitRecordInstanceMaterialsTx(cctx, tx, r.row.GUID, r.usedMats); err != nil {
+			return r.fail("窝料用料记录写入失败", "err", err)
 		}
 	}
 
-	if err := addTxnTx(cctx, tx, uid, "craft", outputID, "",
-		0, 0, fmt.Sprintf("recipe=%s qty=%d", recipe.RecipeID, times)); err != nil {
-		return fail("制作流水写入失败", "err", err)
+	if err := addTxnTx(cctx, tx, r.uid, "craft", outputID, "",
+		0, 0, fmt.Sprintf("recipe=%s qty=%d", r.recipe.RecipeID, r.times)); err != nil {
+		return r.fail("制作流水写入失败", "err", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return fail("事务提交失败", "err", err)
-	}
+	return true
+}
+
+func (r *craftRun) awardProgress() (int64, float64) {
+	ctx, srv, cctx := r.ctx, r.srv, r.cctx
 	if ctx.Sess.startHappyHourForAction() {
 		ctx.AfterResponse(func() {
 			ctx.Sess.announceHappyHour()
 			ctx.Sess.Push2_1()
 		})
 	}
-	skillCat := craftSkillCatForRecipe(recipe.RecipeID)
-	masteryGain := srv.awardCraftProficiency(cctx, uid, skillCat, times)
-	ctx.Log.Info("9/1 制作入库", "output", outputID, "qty", times,
-		"took", len(touched), "recipe", recipe.RecipeID,
+	skillCat := craftSkillCatForRecipe(r.recipe.RecipeID)
+	masteryGain := srv.awardCraftProficiency(cctx, r.uid, skillCat, r.times)
+	ctx.Log.Info("9/1 制作入库", "output", r.outputID, "qty", r.times,
+		"took", len(r.touched), "recipe", r.recipe.RecipeID,
 		"skill", skillCat, "mastery_gain", masteryGain)
+	return skillCat, masteryGain
+}
 
+func (r *craftRun) replySuccess(producedQty, skillCat int64, masteryGain float64) ([]byte, bool) {
+	ctx, srv, cctx, uid := r.ctx, r.srv, r.cctx, r.uid
+	outputID, row, merged := r.outputID, r.row, r.merged
+	touched, mounted, keepnetTaken := r.touched, r.mounted, r.keepnetTaken
+	isVendCraft, vendTotal := r.isVendCraft, r.vendTotal
 	// 背包快照（803.f6 与 4/22）沿用合并后的整堆行；结果卡（803.f1）只放
 	// 本次产出量，两者用各自独立的物品树，避免结果卡显示整堆数量。
 	upsert := make([]*proto.Value, 0, 1+len(touched))
@@ -1238,7 +1380,7 @@ func hCraft(ctx *Ctx) ([]byte, bool) {
 		cookPoints, _ = srv.DB.GetSkillPoints(cctx, uid, craftCookSkillID)
 	}
 	srv.evaluateAchievements(ctx, achievementEvent{
-		Kind: evCraftOK, RecipeID: recipe.RecipeID, CookPoints: cookPoints,
+		Kind: evCraftOK, RecipeID: r.recipe.RecipeID, CookPoints: cookPoints,
 	})
 	return srv.replyCraftResultWithSkill(ctx, true, produced, upsert, removed, progress, skillTree)
 }
@@ -2045,11 +2187,9 @@ func (s *Server) craftProducedTree(ctx context.Context, row *store.Item, produce
 	if err != nil {
 		return nil, err
 	}
-	idx := stackQtyFieldIdx(row.WireClass)
-	if idx < 0 || idx >= len(fields) {
+	if !setStackCountFields(row.WireClass, fields, producedQty) {
 		return nil, fmt.Errorf("物品 %s 没有数量字段", row.ItemID)
 	}
-	fields[idx].Num = ptrU64(uint64(producedQty))
 	fj, err := FieldsToJSON(fields)
 	if err != nil {
 		return nil, err

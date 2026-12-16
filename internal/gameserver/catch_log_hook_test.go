@@ -122,3 +122,37 @@ func TestCatchLogHookRecordsItemID(t *testing.T) {
 		t.Fatalf("catch_log.hook 应记录钩子 item_id=%q，实得 %q", "c_hook_20748", hook)
 	}
 }
+
+func TestCatchLogSettlementInsertAndConflict(t *testing.T) {
+	srv, db, _ := newCatchLogHookSrv(t)
+	ctx := context.Background()
+	tx, err := db.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	f := &RolledFish{FishGUID: newFishGUID(), Species: "perch", Name: "鲈", WeightG: 321,
+		LengthM: .25, Grade: 2, HookGUID: "cccccccccccccccccccccccccccccccc"}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO item(guid,uid,item_id) VALUES(?,42,'c_hook_20748')`, f.HookGUID); err != nil {
+		t.Fatal(err)
+	}
+	for _, xp := range []int64{13, 99} {
+		if err := srv.insertCatchLogSettleTx(ctx, tx, 42, f, "lake", "湖", 7, "worm", 11, xp, 5, 123.5, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM catch_log WHERE uid=42 AND ts=123.5
+		AND loc='湖' AND spot=7 AND fish_key='perch' AND name_zh='鲈' AND weight_g=321 AND length_m=0.25
+		AND source='catch' AND bait='worm' AND grade=2 AND xp=13 AND silver=5 AND loc_level='lake'
+		AND catch_guid=? AND tackle_cat=11 AND hook='c_hook_20748'`, f.FishGUID).Scan(&n)
+	if err != nil || n != 1 {
+		t.Fatalf("结算冲突应保留首次写入，匹配行数=%d err=%v", n, err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SQL.QueryRow(`SELECT COUNT(*) FROM catch_log WHERE catch_guid=?`, f.FishGUID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("结算回滚后行数=%d err=%v", n, err)
+	}
+}

@@ -257,9 +257,8 @@ func grantEventStageGiftItemTx(ctx context.Context, tx *sql.Tx, it *store.Item) 
 			return nil, fmt.Errorf("阶段奖励数量超出数量槽范围: %s", it.ItemID)
 		}
 		// 与 grantPreparedItemTx 使用同一排序，容量判断和入账都在当前事务中。
-		row, err := scanTxItem(tx.QueryRowContext(ctx, `SELECT `+txItemCols+`
-			FROM item WHERE uid=? AND container=? AND item_id=?
-			ORDER BY slot, created_ts, guid LIMIT 1`, it.UID, it.Container, it.ItemID))
+		query, args := stackMergeTargetQuery(it.UID, it.Container, it.ItemID, it.FieldsJSON)
+		row, err := scanTxItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
 		if err == nil {
 			cur := stackCountTx(ctx, tx, row)
 			merge = cur >= 0 && cur <= bundleQuantityLimit(row.WireClass)-it.Qty

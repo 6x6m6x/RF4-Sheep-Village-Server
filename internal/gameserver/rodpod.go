@@ -195,10 +195,6 @@ func rodPodRowFor(ctx *Ctx, guid string) (*store.Item, []proto.Field, bool) {
 	return row, fields, true
 }
 
-func init() {
-	RegisterExtra(registerRodPod)
-}
-
 func registerRodPod(d *Dispatch) {
 	d.Register(18, 1, hRodPodSetSlot)
 	d.Register(18, 2, hRodPodSetMaster)

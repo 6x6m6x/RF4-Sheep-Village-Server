@@ -25,10 +25,6 @@ import (
 )
 
 // 钓鱼经济域：鱼市 20/x、工坊修理 21/x、钓深 17/12、耐久衰减和蓝冠鱼命名。
-func init() {
-	RegisterExtra(registerEconMarket)
-}
-
 func registerEconMarket(d *Dispatch) {
 	d.Register(20, 1, hMarketRate)
 	d.Register(20, 2, hMarketSell)

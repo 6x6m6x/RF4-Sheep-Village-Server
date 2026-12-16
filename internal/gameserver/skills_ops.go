@@ -615,12 +615,10 @@ func (s *Server) applyFishingNodeBonuses(ctx context.Context, catID int64, b *fi
 	b.FloatBoost = clampFloat(b.FloatBoost, 0, .18)
 }
 
-func init() {
-	RegisterExtra(func(d *Dispatch) {
-		d.Register(5, 2, hSkillLearn)
-		d.Register(5, 3, hSkillReset)
-		d.Register(5, 4, hSkillResetAll)
-	})
+func registerSkillHandlers(d *Dispatch) {
+	d.Register(5, 2, hSkillLearn)
+	d.Register(5, 3, hSkillReset)
+	d.Register(5, 4, hSkillResetAll)
 }
 
 // hSkillLearn 处理 5/2 技能学习或升级。

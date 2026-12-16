@@ -78,12 +78,7 @@ func (d *DB) KeepFishingCatchWithCapacity(ctx context.Context, e *KeepnetEntry, 
 				return false, err
 			} else if n == 0 {
 				// 结算行不存在（补丁上线前的旧 pending、或结算写库被跳过）时补插一行。
-				_, err = tx.ExecContext(ctx, `INSERT INTO catch_log(
-			ts,loc,spot,fish_key,name_zh,weight_g,length_m,source,bait,grade,xp,silver,loc_level,uid,catch_guid,tackle_cat)
-			VALUES(?,?,?,?,?,?,?,'keep',?,?,?,?,?,?,?,?)
-			ON CONFLICT(uid,source,catch_guid) WHERE catch_guid IS NOT NULL DO NOTHING`,
-					e.TS, e.KeepLoc, e.KeepSpot, e.Species, e.NameZh, e.WeightG, e.LengthM,
-					e.KeepBait, e.Cat, xp, silver, e.KeepLevel, e.UID, e.EchoGUID, e.TackleCat)
+				err = insertKeptCatchLogTx(ctx, tx, e, xp, silver)
 				if err != nil {
 					return false, err
 				}

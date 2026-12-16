@@ -30,7 +30,7 @@
 | 值编解码 | `../proto/decode.go`、`../proto/encode.go`、`../proto/value.go` | `proto.DecodeValue` / `EncodeValue`（值模型 `proto.Value`） | `../proto/golden_test.go`、`../proto/failure_test.go` |
 | 分帧 / RC4 / 信封 | `../proto/frame.go`、`../proto/rc4.go`、`../proto/envelope.go` | `proto.TakeCompleteFrames`、`proto.NewRC4`（可用 `Restore` 接管状态）、`proto.ParseEnvelope` | `../proto/frame_test.go` |
 | 类型表 | `../wiregen/tables.go`、`../wiregen/make.go` | `wiregen.Table()`、`wiregen.MakeObj` | `../wiregen/corpus_test.go` |
-| 命令分发 | `dispatch.go`、`handlers.go` | `NewDispatch` + `Register` / `RegisterFamily`；族注册统一在 `registerHandlers`（内建覆盖 `RegisterExtra`） | `contract_guard_test.go` |
+| 命令分发 | `dispatch.go`、`handlers.go` | `NewDispatch` + `Register` / `RegisterFamily`；扩展命令由 `registerFeatureHandlers` 固定顺序注册，族注册统一在 `registerHandlers`，内建处理器后注册覆盖同名项 | `contract_guard_test.go`、`handlers_test.go` |
 | 请求执行与回执 | `request_receipts.go`、`../store/repos_request_receipts.go` | 唯一入站口 `(*Server).dispatchRequest`；幂等键 `ClaimRequestReceipt` | `request_receipts_test.go` |
 | 会话与推送 | `session.go`、`server.go` | `Session.SendEnvelope` / `Push` / `PushRaw`、`Server.openSession` | `session_sequence_test.go` |
 | 网关 | `../gateway/login.go`、`../gateway/realtime.go`、`../gateway/store.go` | `NewLoginServer`、`NewRealtimeServer`、`gateway.Store` | `../gateway/integration_test.go` |

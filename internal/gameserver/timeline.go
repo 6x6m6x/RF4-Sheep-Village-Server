@@ -18,9 +18,8 @@ func registerTimelineHandlers(d *Dispatch) { // fire-and-forget：客户端不�
 	d.Register(1, 18, hBoolTrue)      // game/telemetry 设备指纹 → bool true
 
 	// 空集/无数据语义
-	d.Register(6, 2, hNull)           // comp/load 无竞赛 → null
-	d.Register(24, 3, hSocialCurrent) // social/current：返回当前公共聊天频道
-	d.Register(24, 12, hU32ArrEmpty)  // social/bl_get 黑名单 → 空 u32 数组
+	d.Register(6, 2, hNull)          // comp/load 无竞赛 → null
+	d.Register(24, 12, hU32ArrEmpty) // social/bl_get 黑名单 → 空 u32 数组
 	d.Register(9, 5, hCraftTemplates)
 	d.Register(3, 18, hPlayerWarnings)
 	d.RegisterResponseContract(3, 18, ResponseContractRule{
