@@ -40,7 +40,7 @@ type qualificationEvent struct {
 	LengthM        float64       // 体长（米）
 	RigType        int64         // 本杆钓组类型（rigmeta.go:rigTypeNames）
 	RodType        int64         // 竿型（celffbjpmma）
-	RodPower       string        // 竿硬度档尾缀（UL/L/ML/…，rodPowerClass）
+	RodPower       string        // 竿硬度档（UL/L/ML/…）
 	Bait           string        // 钩上饵/拟饵 item_id
 	BaitCat        int64         // 饵品类（17 拟饵 / 27 天然饵）
 	BaitClass      int64         // 天然饵饵类（item_def fopbhlmkcpe：2/7=昆虫，9=颗粒，13=面团）
@@ -766,7 +766,7 @@ func (s *Server) qualificationMountedBait(ctx context.Context, baitGUIDs string)
 	return out
 }
 
-// qualificationRod 返回本竿的竿型、硬度档尾缀与测试上限，供竿型/轻型判定。
+// qualificationRod 返回本竿的竿型、硬度档与测试上限，供竿型/轻型判定。
 func (s *Server) qualificationRod(ctx context.Context, rodGUID string) (int64, string, float64) {
 	if rodGUID == "" {
 		return 0, "", 0
@@ -780,6 +780,12 @@ func (s *Server) qualificationRod(ctx context.Context, rodGUID string) (int64, s
 		return 0, rodPowerClass(row.ItemID), 0
 	}
 	_, testMax := rodTestG(def)
+	// 竿定义 ndpfblpkagj 与资格条件 5007.f6 共用硬度枚举。型号可能带
+	// 配色、活动后缀，甚至与登记档位不符，仅在没有对应枚举时按型号兜底。
+	powers := [...]string{"", "UL", "L", "ML", "M", "MH", "H", "XH"}
+	if n := rodStiffness(def); n > 0 && n < int64(len(powers)) {
+		return rodDefRodType(def), powers[n], testMax
+	}
 	return rodDefRodType(def), rodPowerClass(def.ItemID), testMax
 }
 

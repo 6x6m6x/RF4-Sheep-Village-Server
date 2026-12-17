@@ -200,10 +200,10 @@ func rodPowerClass(itemID string) string {
 
 func qUltralight() qFilter {
 	return func(ev qualificationEvent) bool {
-		if ev.RodPower == "UL" || ev.RodPower == "ULL" {
-			return true
+		if ev.RodPower != "" {
+			return ev.RodPower == "UL" || ev.RodPower == "ULL"
 		}
-		// 手竿等没有硬度尾缀，按测试上限 <=5g 视为超轻。
+		// 只有硬度未知时才按测试上限 <=5g 视为超轻。
 		return ev.RodTestMax > 0 && ev.RodTestMax <= 5
 	}
 }
@@ -241,7 +241,7 @@ func qULSpinning() qFilter {
 // 3302 的 5007.Idx6 是 [2]（仅 L），而 qLight 把 UL 也算轻型，直接用会让 UL 竿
 // 完成只标「轻」的任务。
 //
-// 无硬度尾缀的竿（RodPower 为空，如手竿）返回 true，把这一维交回 qLightSpinning：
+// 硬度未知的竿（RodPower 为空）返回 true，把这一维交回 qLightSpinning：
 // 这类竿的档位由测试上限推导，判定语义已由 qLight/qUltralight 定义，此处再判一次
 // 会与它们冲突（例如 RodTestMax=10g 会被 qLight 判为非轻型、又被这里判为轻型，
 // 两条同时出现时结果恒为 false）。
