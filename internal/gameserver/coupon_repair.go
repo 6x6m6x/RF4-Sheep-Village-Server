@@ -308,36 +308,42 @@ func deleteCouponRowTx(ctx context.Context, tx *sql.Tx, uid int64, guid string) 
 	return err
 }
 
-// setCouponRowQuantityTx 在事务内把券行改写为指定张数（字段槽 + item.qty 同步）。
+// setCouponRowQuantityTx 只改展开后保留的原行，至少留一张。空行由外层删除。
 func (s *Server) setCouponRowQuantityTx(ctx context.Context, tx *sql.Tx, guid string, qty int64) error {
 	if qty < 1 {
 		qty = 1
 	}
+	_, err := updateCouponRowQuantityTx(ctx, tx, guid, qty, "展开")
+	return err
+}
+
+// updateCouponRowQuantityTx 使用调用方的事务。返回值表示是否执行完 UPDATE，不检查影响行数。
+func updateCouponRowQuantityTx(ctx context.Context, tx *sql.Tx, guid string, qty int64, phase string) (bool, error) {
 	row, err := getItemTx(ctx, tx, guid)
 	if err != nil {
-		return fmt.Errorf("梦鱼券展开读取 %s: %w", guid, err)
+		return false, fmt.Errorf("梦鱼券%s读取 %s: %w", phase, guid, err)
 	}
 	if row == nil {
-		return nil
+		return false, nil
 	}
 	fields, ferr := FieldsFromJSON(row.FieldsJSON)
 	if ferr != nil || len(fields) == 0 {
-		return fmt.Errorf("梦鱼券 %s 字段解析失败: %w", guid, ferr)
+		return false, fmt.Errorf("梦鱼券 %s 字段解析失败: %w", guid, ferr)
 	}
 	if !setItemQty(row.WireClass, fields, uint64(qty)) {
-		return fmt.Errorf("梦鱼券 %s 无数量槽（wire_class=%s）", guid, row.WireClass)
+		return false, fmt.Errorf("梦鱼券 %s 无数量槽（wire_class=%s）", guid, row.WireClass)
 	}
 	bumpCreatedTicks(fields, row.WireClass)
 	fj, jerr := FieldsToJSON(fields)
 	if jerr != nil {
-		return fmt.Errorf("梦鱼券 %s 字段序列化失败: %w", guid, jerr)
+		return false, fmt.Errorf("梦鱼券 %s 字段序列化失败: %w", guid, jerr)
 	}
 	if _, uerr := tx.ExecContext(ctx, `
 		UPDATE item SET fields_json=?, qty=? WHERE guid=? AND uid=?`,
 		fj, qty, guid, row.UID); uerr != nil {
-		return fmt.Errorf("梦鱼券 %s 写回失败: %w", guid, uerr)
+		return false, fmt.Errorf("梦鱼券 %s 写回失败: %w", guid, uerr)
 	}
-	return nil
+	return true, nil
 }
 
 // couponGrants 从 audit_log 汇总每个玩家的券发放量与首发时间。
@@ -484,8 +490,7 @@ func (s *Server) couponRowQuantity(ctx context.Context, guid string) (int64, err
 	return row.Qty, nil
 }
 
-// setCouponRowQuantity 把券行改写为指定张数（字段槽 + item.qty 同步）。
-// 走事务：数量变更属于经济写操作，中途失败必须整体回滚。
+// setCouponRowQuantity 独立提交补偿余量。余量允许为零，不能套用展开时的下限。
 func (s *Server) setCouponRowQuantity(ctx context.Context, guid string, qty int64) error {
 	if qty < 0 {
 		return fmt.Errorf("券数量不能为负: %d", qty)
@@ -496,29 +501,9 @@ func (s *Server) setCouponRowQuantity(ctx context.Context, guid string, qty int6
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	row, err := getItemTx(ctx, tx, guid)
-	if err != nil {
-		return fmt.Errorf("梦鱼券补偿读取 %s: %w", guid, err)
-	}
-	if row == nil {
-		return nil
-	}
-	fields, ferr := FieldsFromJSON(row.FieldsJSON)
-	if ferr != nil || len(fields) == 0 {
-		return fmt.Errorf("梦鱼券 %s 字段解析失败: %w", guid, ferr)
-	}
-	if !setItemQty(row.WireClass, fields, uint64(qty)) {
-		return fmt.Errorf("梦鱼券 %s 无数量槽（wire_class=%s）", guid, row.WireClass)
-	}
-	bumpCreatedTicks(fields, row.WireClass)
-	fj, jerr := FieldsToJSON(fields)
-	if jerr != nil {
-		return fmt.Errorf("梦鱼券 %s 字段序列化失败: %w", guid, jerr)
-	}
-	if _, uerr := tx.ExecContext(ctx, `
-		UPDATE item SET fields_json=?, qty=? WHERE guid=? AND uid=?`,
-		fj, qty, guid, row.UID); uerr != nil {
-		return fmt.Errorf("梦鱼券 %s 写回失败: %w", guid, uerr)
+	executed, err := updateCouponRowQuantityTx(ctx, tx, guid, qty, "补偿")
+	if err != nil || !executed {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("梦鱼券 %s 提交失败: %w", guid, err)
