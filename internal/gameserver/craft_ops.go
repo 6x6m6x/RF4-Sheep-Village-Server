@@ -895,6 +895,7 @@ func (r *craftRun) consumeMaterialTx(tx *sql.Tx, row *store.Item, qty int64) (in
 				return 0, err
 			}
 			r.pvaFeedGUID = row.GUID
+			r.producedRow.Workmanship = row.Workmanship
 		}
 	}
 	return consumeItemQtyTx(r.cctx, tx, row, qty)
@@ -1219,6 +1220,9 @@ func (r *craftRun) materializeTx(tx *sql.Tx) bool {
 		if err := saveCrushedFeedIngredients(cctx, tx, producedRow, r.usedMats, r.crushedSources); err != nil {
 			return r.fail("窝料碎饵来源写入失败", "err", err)
 		}
+	}
+	if err := r.saveFeedQualityTx(tx); err != nil {
+		return r.fail("窝料工艺保存失败", "err", err)
 	}
 	if err := srv.savePVARecipeTx(cctx, tx, producedRow, r.pvaFeed, r.usedMats); err != nil {
 		return r.fail("PVA 配方保存失败", "err", err)

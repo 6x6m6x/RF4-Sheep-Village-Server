@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 
 	"rf4server/internal/proto"
 	"rf4server/internal/store"
@@ -166,6 +167,42 @@ func (s *Server) captureFeedRecipeTx(ctx context.Context, tx *sql.Tx, row *store
 	return feed, nil
 }
 
+// 混合诱饵等级决定品质下限。中间档和概率为模拟值，按玩家观察的
+// 4 点约 7.5 分、5 点约 8.5 分插值。熟练度升高时减少低分偏向。
+func feedWorkmanship(rank int64, mastery, roll float64) float64 {
+	floor := 1 + 6.5*float64(max(0, rank))/4
+	if rank >= 5 {
+		floor = 8.5
+	}
+	draw := roll*roll + (roll-roll*roll)*clampFloat(mastery/profCap, 0, 1)
+	// 游戏中可见 7.5/10 等半分评分，库存和协议按 0 到 1 保存。
+	return math.Round((floor+(10-floor)*draw)*2) / 20
+}
+
+func (r *craftRun) saveFeedQualityTx(tx *sql.Tx) error {
+	row := r.producedRow
+	if row.TypeID != 120 || r.isVendCraft {
+		return nil
+	}
+	mastery, err := r.srv.DB.GetSkillPointsTx(r.cctx, tx, r.uid, craftFeedSkillID)
+	if err != nil {
+		return err
+	}
+	var rank int64
+	if err := tx.QueryRowContext(r.cctx, `SELECT COALESCE(
+		(SELECT level FROM skill_node WHERE uid=? AND node_id=401), 0)`, r.uid).Scan(&rank); err != nil {
+		return err
+	}
+	fields, err := FieldsFromJSON(row.FieldsJSON)
+	if err != nil {
+		return err
+	}
+	row.Workmanship = feedWorkmanship(rank, mastery, r.srv.rollSkillFloat())
+	setWireFloat(fields, row.WireClass, fieldIdxByCS(row.WireClass, csWorkmanship), row.Workmanship)
+	row.FieldsJSON, err = FieldsToJSON(fields)
+	return err
+}
+
 func (s *Server) savePVARecipeTx(ctx context.Context, tx *sql.Tx, row *store.Item, feed *proto.Value, mats []string) error {
 	if row.TypeID != 145 {
 		return nil
@@ -176,6 +213,9 @@ func (s *Server) savePVARecipeTx(ctx context.Context, tx *sql.Tx, row *store.Ite
 		if err != nil {
 			return err
 		}
+	} else {
+		// PVA 沿用所选干混合的工艺。旧配方快照可能与原料行不一致。
+		setWireFloat(feed.Fields, feed.Class, fieldIdxByCS(feed.Class, csWorkmanship), row.Workmanship)
 	}
 	fields, err := FieldsFromJSON(row.FieldsJSON)
 	if err != nil {
@@ -185,6 +225,7 @@ func (s *Server) savePVARecipeTx(ctx context.Context, tx *sql.Tx, row *store.Ite
 		return fmt.Errorf("PVA 物品缺少配方字段")
 	}
 	fields[1].Val = feed
+	setWireFloat(fields, row.WireClass, fieldIdxByCS(row.WireClass, csWorkmanship), row.Workmanship)
 	row.FieldsJSON, err = FieldsToJSON(fields)
 	return err
 }
