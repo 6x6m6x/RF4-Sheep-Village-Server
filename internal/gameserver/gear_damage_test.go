@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strings"
 	"testing"
 
 	"rf4server/internal/logging"
@@ -1041,6 +1042,102 @@ func setTestLineLengthM(t *testing.T, db *store.DB, guid string, meters int64) {
 	}
 	if err := db.UpdateItemFields(ctx, guid, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLineLossWithoutTerminalsClearsBaitSettings(t *testing.T) {
+	t.Parallel()
+	srv, db := newRigTestServer(t)
+	sess, rod, line := mountMonoFifty(t, srv)
+	seedBaitHookResidue(t, srv, rod, "old-bait", "old-hook")
+
+	out, err := srv.breakLineTxWithLineOut(t.Context(), sess.Userid, rod, line, catLine, 2.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.LineBroken || out.BreakPart != "line" || out.BrokenGUID != line || out.LineLossM != 3 ||
+		out.RemovedGUIDs != nil || out.StackRefreshGUIDs != nil {
+		t.Fatalf("无末端组件的断线结果异常: %+v", out)
+	}
+	if len(out.UpdatedTrees) != 2 || treeRootGUID(out.UpdatedTrees[0]) != rod || treeRootGUID(out.UpdatedTrees[1]) != line {
+		t.Fatal("应按竿、剩余主线的顺序刷新")
+	}
+	if got := lineLengthOfTestItem(t, srv, line); got != 47 {
+		t.Fatalf("剩余主线 %d 米，期望 47", got)
+	}
+	if rodSettingCount(t, srv, rod, "rebait:%") != 0 || rodSettingCount(t, srv, rod, "bait_hook:%") != 0 {
+		t.Fatal("无末端组件仍应清除残留补饵设置")
+	}
+	logs, err := db.ListItemDamageLogs(t.Context(), sess.Userid, 1)
+	if err != nil || len(logs) != 1 || logs[0].Event != damageEventLineBreak || logs[0].BrokenGUID != line ||
+		logs[0].BeforeLength == nil || *logs[0].BeforeLength != 50 || logs[0].AfterLength == nil || *logs[0].AfterLength != 47 {
+		t.Fatalf("主线长度日志异常: %+v, %v", logs, err)
+	}
+}
+
+func TestLineLossExhaustionIncludesUnprojectedHook(t *testing.T) {
+	t.Parallel()
+	srv, db := newRigTestServer(t)
+	ctx, uid, rod, line, hook := mountWeakLineRig(t, srv)
+	setTestLineLengthM(t, db, line, 5)
+	if _, err := db.SQL.ExecContext(ctx, "DELETE FROM rig_component WHERE rig_guid=? AND guid=?", rod, hook); err != nil {
+		t.Fatal(err)
+	}
+	if rigSlotGUIDs(t, srv, rod)[catHook] != "" || rigCompsOf(rigStoredF5(t, mustItem(t, db, rod)))[catHook].GUID != hook {
+		t.Fatal("鱼钩应只留在竿 f5 中")
+	}
+	out, err := srv.cutLineTx(ctx, uid, rod, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 只有一个末端，主线在所有末端之后追加。
+	if out.LineLossM != 5 || out.BrokenGUID != "" || !slices.Equal(out.RemovedGUIDs, []string{hook, line}) ||
+		len(out.UpdatedTrees) != 1 || treeRootGUID(out.UpdatedTrees[0]) != rod {
+		t.Fatalf("主线耗尽的移除或刷新结果异常: %+v", out)
+	}
+	if row, err := db.GetItemByGUID(ctx, hook); err != sql.ErrNoRows || row != nil {
+		t.Fatalf("未投影的鱼钩未清理: %+v, %v", row, err)
+	}
+	logs, err := db.ListItemDamageLogs(ctx, uid, 3)
+	if err != nil || len(logs) != 3 {
+		t.Fatalf("读取剪线日志失败: %+v, %v", logs, err)
+	}
+	// 查询按时间、ID 倒序返回。
+	if logs[2].Event != damageEventLostOnLineCut || logs[2].ItemGUID != hook ||
+		logs[1].Event != damageEventLineCut || logs[0].Event != damageEventLineExhausted ||
+		logs[1].ItemGUID != line || logs[0].ItemGUID != line || logs[0].DetailJSON != logs[1].DetailJSON ||
+		logs[0].DetailJSON != damageDetailJSON(map[string]any{"rod_guid": rod, "reason": "line_cut", "loss_m": 5}) {
+		t.Fatalf("末端丢失、剪线、耗尽日志顺序或明细异常: %+v", logs)
+	}
+}
+
+func TestLineLossFinalLogFailureRollsBack(t *testing.T) {
+	t.Parallel()
+	srv, db := newRigTestServer(t)
+	ctx, uid, rod, line, hook := mountWeakLineRig(t, srv)
+	setTestLineLengthM(t, db, line, 5)
+	seedBaitHookResidue(t, srv, rod, "old-bait", hook)
+	before := mustItem(t, db, rod).FieldsJSON
+	if _, err := db.SQL.ExecContext(ctx, `CREATE TRIGGER fail_line_exhausted BEFORE INSERT ON item_damage_log
+		WHEN NEW.event='line_exhausted' BEGIN SELECT RAISE(ABORT, 'reject final line log'); END`); err != nil {
+		t.Fatal(err)
+	}
+	out, err := srv.cutLineTx(ctx, uid, rod, 5)
+	if out != nil || err == nil || !strings.Contains(err.Error(), "reject final line log") {
+		t.Fatalf("应返回最后一条日志的写入错误: %+v, %v", out, err)
+	}
+	if mustItem(t, db, rod).FieldsJSON != before || lineLengthOfTestItem(t, srv, line) != 5 ||
+		mustItem(t, db, hook).RigGUID != rod {
+		t.Fatal("日志写入失败后竿、主线或鱼钩未回滚")
+	}
+	if slots := rigSlotGUIDs(t, srv, rod); slots[catLine] != line || slots[catHook] != hook {
+		t.Fatalf("钓组投影未回滚: %v", slots)
+	}
+	if rodSettingCount(t, srv, rod, "rebait:%") != 1 || rodSettingCount(t, srv, rod, "bait_hook:%") != 1 {
+		t.Fatal("补饵设置未回滚")
+	}
+	if logs, err := db.ListItemDamageLogs(ctx, uid, 10); err != nil || len(logs) != 0 {
+		t.Fatalf("事务中先写入的日志未回滚: %+v, %v", logs, err)
 	}
 }
 

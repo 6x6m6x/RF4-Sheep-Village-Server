@@ -1262,6 +1262,55 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 	}
 	brokenRow, _ := s.DB.GetItemByGUIDTx(ctx, tx, brokenGUID)
 
+	lengths, err := s.applyLineLossTx(ctx, tx, rod, brokenGUID, breakCategory, policy, fixedLoss)
+	if err != nil {
+		return nil, err
+	}
+	components, err := s.collectLineLossComponentsTx(ctx, tx, rodGUID, rod, rodFields, lengths.mainLineBreak, breakCategory)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.removeLineLossTerminalsTx(ctx, tx, uid, rodGUID, brokenGUID, policy, components); err != nil {
+		return nil, err
+	}
+	if err := s.rebuildLineLossRigTx(ctx, tx, rod, rodFields, lengths, components); err != nil {
+		return nil, err
+	}
+	if err := logLineLossTx(ctx, tx, uid, rodGUID, brokenGUID, policy, brokenRow, lengths); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	part := "leader"
+	if lengths.mainLineBreak {
+		part = "line"
+	}
+	out := &gearBreakOutcome{LineBroken: true, BreakPart: part, LineLossM: lengths.lossLength, BrokenGUID: brokenGUID, RemovedGUIDs: components.removed}
+	updated := []string{rodGUID}
+	if lengths.mainLineBreak && lengths.lineRow != nil && lengths.afterLength > 0 {
+		updated = append(updated, lengths.lineRow.GUID)
+	}
+	// 计件配件（饵、拟饵等）来自背包堆的拆分：装配时来源堆数量已经减一，
+	// 但当时没有推给客户端，剪线/断线删掉子实例后数量仍显示旧值。
+	// 这里把来源堆（含同物品号的其它背包堆）一并放进更新段并推送。
+	if stackGUIDs := s.backpackStackGUIDsForItems(ctx, uid, components.stackNumericIDs, components.stackSourceGUIDs); len(stackGUIDs) > 0 {
+		out.StackRefreshGUIDs = stackGUIDs
+		updated = append(updated, stackGUIDs...)
+	}
+	out.UpdatedTrees = s.loadUpdatedTrees(ctx, updated)
+	return out, nil
+}
+
+type lineLossLengths struct {
+	lineRow                               *store.Item
+	mainLineBreak                         bool
+	beforeLength, afterLength, lossLength int64
+}
+
+func (s *Server) applyLineLossTx(ctx context.Context, tx *sql.Tx, rod *store.Item, brokenGUID string,
+	breakCategory int64, policy lineLossPolicy, fixedLoss float64) (*lineLossLengths, error) {
 	lineGUID, _ := s.storedRigItemGUID(ctx, rod, csLine)
 	if lineGUID == "" {
 		if row, rerr := s.DB.GetItemByGUID(ctx, brokenGUID); rerr == nil && row != nil {
@@ -1272,6 +1321,7 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 	}
 	var lineRow *store.Item
 	var lineFields []proto.Field
+	var err error
 	beforeLength, afterLength, lossLength := int64(0), int64(0), int64(0)
 	mainLineBreak := breakCategory == catLine
 	if lineGUID != "" {
@@ -1329,7 +1379,23 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 			}
 		}
 	}
+	return &lineLossLengths{
+		lineRow: lineRow, mainLineBreak: mainLineBreak,
+		beforeLength: beforeLength, afterLength: afterLength, lossLength: lossLength,
+	}, nil
+}
 
+type lineLossComponents struct {
+	stored           *proto.Value
+	lossCategories   map[int64]bool
+	removed          []string
+	terminalRows     map[string]*store.Item
+	stackNumericIDs  map[int64]bool
+	stackSourceGUIDs map[string]bool
+}
+
+func (s *Server) collectLineLossComponentsTx(ctx context.Context, tx *sql.Tx, rodGUID string, rod *store.Item,
+	rodFields []proto.Field, mainLineBreak bool, breakCategory int64) (*lineLossComponents, error) {
 	stored := protoFieldAt(rodFields, rod.WireClass, csRigObject)
 	// 主线断了就按"挂在线上的东西全部没了"处理；只断下游某一节时，按该节在
 	// 钓组模板中的位置取下游集合，线上方的浮漂、铅坠和铅芯必须留在主线上。
@@ -1356,7 +1422,7 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 				terminalGUIDs = append(terminalGUIDs, guid)
 			}
 		}
-		err = rows.Err()
+		err := rows.Err()
 		_ = rows.Close()
 		if err != nil {
 			return nil, err
@@ -1378,9 +1444,17 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 			}
 		}
 	}
+	return &lineLossComponents{
+		stored: stored, lossCategories: lossCategories,
+		removed: removed, terminalRows: terminalRows,
+	}, nil
+}
 
-	stackNumericIDs := map[int64]bool{}
-	stackSourceGUIDs := map[string]bool{}
+func (s *Server) removeLineLossTerminalsTx(ctx context.Context, tx *sql.Tx, uid int64, rodGUID, brokenGUID string,
+	policy lineLossPolicy, components *lineLossComponents) error {
+	terminalRows := components.terminalRows
+	components.stackNumericIDs = map[int64]bool{}
+	components.stackSourceGUIDs = map[string]bool{}
 	terminalCategories := map[string]int64{}
 	for _, row := range terminalRows {
 		// 事务内不能走 stackableItem（它会另开连接查 item_def，测试库单连接会死锁）。
@@ -1393,9 +1467,9 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 			continue
 		}
 		if srcGUID := splitSourceGUID(row); len(srcGUID) == 32 {
-			stackSourceGUIDs[srcGUID] = true
+			components.stackSourceGUIDs[srcGUID] = true
 		}
-		stackNumericIDs[row.NumericID] = true
+		components.stackNumericIDs[row.NumericID] = true
 	}
 
 	for guid, row := range terminalRows {
@@ -1408,10 +1482,10 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 			if qty > 1 {
 				compFields, ferr := FieldsFromJSON(row.FieldsJSON)
 				if ferr != nil {
-					return nil, ferr
+					return ferr
 				}
 				if !setItemQty(row.WireClass, compFields, uint64(qty-1)) {
-					return nil, errors.New("钩饵实例缺少数量字段")
+					return errors.New("钩饵实例缺少数量字段")
 				}
 				row.Qty = qty - 1
 				row.Container = "backpack"
@@ -1419,22 +1493,22 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 				row.RigGUID = ""
 				clearRigFieldsForBackpack(compFields, row.WireClass)
 				if err := updateItemFieldsTx(ctx, s.DB, tx, row, compFields); err != nil {
-					return nil, err
+					return err
 				}
 				if err := s.DB.DetachReturnToBackpackTx(ctx, tx, guid); err != nil {
-					return nil, err
+					return err
 				}
 			} else {
 				if err := s.DB.DeleteItemCascadeTx(ctx, tx, guid); err != nil {
-					return nil, err
+					return err
 				}
-				removed = append(removed, guid)
+				components.removed = append(components.removed, guid)
 			}
 		} else {
 			if err := s.DB.DeleteItemCascadeTx(ctx, tx, guid); err != nil {
-				return nil, err
+				return err
 			}
-			removed = append(removed, guid)
+			components.removed = append(components.removed, guid)
 		}
 		entry := store.ItemDamageLog{
 			UID: uid, ItemGUID: guid, ItemID: row.ItemID, Event: policy.eventLost,
@@ -1442,20 +1516,26 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 			DetailJSON: damageDetailJSON(map[string]any{"rod_guid": rodGUID, "reason": policy.reason}),
 		}
 		if err := store.AddItemDamageLog(ctx, tx, entry); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	// 线路类断裂会移除所有末端钩/饵/拟饵；对应的自动补饵和饵钩映射
 	// 必须与组件删除同事务清掉，不能留到修好或下一次抛竿才碰巧清理。
 	if err := clearRodBaitSettingsTx(ctx, tx, rodGUID); err != nil {
-		return nil, err
+		return err
 	}
+	return nil
+}
 
+func (s *Server) rebuildLineLossRigTx(ctx context.Context, tx *sql.Tx, rod *store.Item, rodFields []proto.Field,
+	lengths *lineLossLengths, components *lineLossComponents) error {
+	lineRow, afterLength := lengths.lineRow, lengths.afterLength
+	stored, lossCategories := components.stored, components.lossCategories
 	if lineRow != nil && afterLength <= 0 {
 		if err := s.DB.DeleteItemCascadeTx(ctx, tx, lineRow.GUID); err != nil {
-			return nil, err
+			return err
 		}
-		removed = append(removed, lineRow.GUID)
+		components.removed = append(components.removed, lineRow.GUID)
 		if idx := fieldIdxByCS(rod.WireClass, csLine); idx >= 0 && idx < len(rodFields) {
 			rodFields[idx].Op = "OPTGUID"
 			rodFields[idx].Hex = ""
@@ -1480,9 +1560,15 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 		rodFields[idx].Val = buildRig153Like(stored, name, rigType, comps, depth, rigClipOf(stored))
 	}
 	if err := updateItemFieldsTx(ctx, s.DB, tx, rod, rodFields); err != nil {
-		return nil, err
+		return err
 	}
+	return nil
+}
 
+func logLineLossTx(ctx context.Context, tx *sql.Tx, uid int64, rodGUID, brokenGUID string,
+	policy lineLossPolicy, brokenRow *store.Item, lengths *lineLossLengths) error {
+	mainLineBreak, lineRow := lengths.mainLineBreak, lengths.lineRow
+	beforeLength, afterLength, lossLength := lengths.beforeLength, lengths.afterLength, lengths.lossLength
 	if mainLineBreak && lineRow != nil {
 		entry := store.ItemDamageLog{
 			UID: uid, ItemGUID: lineRow.GUID, ItemID: lineRow.ItemID, Event: policy.eventLine,
@@ -1491,12 +1577,12 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 			DetailJSON: damageDetailJSON(map[string]any{"rod_guid": rodGUID, "reason": policy.reason, "loss_m": lossLength}),
 		}
 		if err := store.AddItemDamageLog(ctx, tx, entry); err != nil {
-			return nil, err
+			return err
 		}
 		if afterLength <= 0 {
 			entry.Event = damageEventLineExhausted
 			if err := store.AddItemDamageLog(ctx, tx, entry); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	} else {
@@ -1508,32 +1594,11 @@ func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID 
 				DetailJSON: damageDetailJSON(map[string]any{"rod_guid": rodGUID, "reason": "leader_break", "loss_m": 0}),
 			}
 			if err := store.AddItemDamageLog(ctx, tx, entry); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-
-	part := "leader"
-	if mainLineBreak {
-		part = "line"
-	}
-	out := &gearBreakOutcome{LineBroken: true, BreakPart: part, LineLossM: lossLength, BrokenGUID: brokenGUID, RemovedGUIDs: removed}
-	updated := []string{rodGUID}
-	if mainLineBreak && lineRow != nil && afterLength > 0 {
-		updated = append(updated, lineRow.GUID)
-	}
-	// 计件配件（饵、拟饵等）来自背包堆的拆分：装配时来源堆数量已经减一，
-	// 但当时没有推给客户端，剪线/断线删掉子实例后数量仍显示旧值。
-	// 这里把来源堆（含同物品号的其它背包堆）一并放进更新段并推送。
-	if stackGUIDs := s.backpackStackGUIDsForItems(ctx, uid, stackNumericIDs, stackSourceGUIDs); len(stackGUIDs) > 0 {
-		out.StackRefreshGUIDs = stackGUIDs
-		updated = append(updated, stackGUIDs...)
-	}
-	out.UpdatedTrees = s.loadUpdatedTrees(ctx, updated)
-	return out, nil
+	return nil
 }
 
 // backpackStackGUIDsForItems 返回背包里这些物品号的堆 GUID：sourceGUIDs 是
