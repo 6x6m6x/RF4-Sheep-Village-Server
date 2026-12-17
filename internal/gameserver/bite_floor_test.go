@@ -111,3 +111,54 @@ func TestBiteFloorUsesEffectiveLocConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestFeederFixedBiteDelayWithMountedHook(t *testing.T) {
+	s, db := newStaticRigTestServer(t)
+	sess := registerBiteTestSession(t, s, 251, nil)
+	t.Cleanup(func() { stopFishingRecoveryTimers(s) })
+	setWeatherTestTunable(t, s, "bait_first_roll_enabled", "0")
+	setWeatherTestTunable(t, s, "bite_delay_fixed", "10")
+	setWeatherTestTunable(t, s, "bite_empty_retry_scale", "1")
+	rod := baitTestRod(t, s)
+	mountHookForBaitTest(t, s, rod, 0)
+	baitTestMount(t, s, rod, "worm_01", 3, 350)
+	st := s.selectFishingRod(sess.Userid, rod)
+	st.mu.Lock()
+	st.RigType, st.Bait, st.Loc = 12, "worm_01", "level_011_ladoga_02"
+	st.mu.Unlock()
+	factor := s.hookBiteDelayFactorForRig(t.Context(), sess.Userid, rod)
+	if factor == 1 {
+		t.Fatal("测试需要带有非中性时间倍率的鱼钩")
+	}
+	check := func(t *testing.T, want time.Duration) {
+		t.Helper()
+		if !s.scheduleBite(sess, st) {
+			t.Fatal("飞德竿未排咬钩")
+		}
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		if got := st.BiteAt.Sub(st.CastTs); got != want {
+			t.Errorf("首次咬钩延迟为 %v，期望 %v", got, want)
+		}
+		st.InWater = true
+		now := time.Now()
+		s.emptyWeatherBiteLocked(sess, st, now)
+		if got := st.BiteAt.Sub(now); got != want || st.biteTimer == nil {
+			t.Errorf("空轮后咬钩延迟为 %v，期望 %v", got, want)
+		}
+	}
+	check(t, 10*time.Second)
+	setting := store.FishBiteSetting{BiteProbability: 1, BiteDelayFixed: 4, BiteDelayScale: 1, BiteDelayMax: 20, BiteDelayLureMax: 6}
+	if err := db.SaveAdminFishConfig(t.Context(), store.FishConfigSave{Area: "拉多加湖群岛", Setting: setting}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	check(t, 4*time.Second)
+
+	// 关闭固定值，普通竿采样先保底 6 秒再封顶 4 秒，仍应乘以钩型倍率。
+	setWeatherTestTunable(t, s, "bite_pace_enabled", "0")
+	setting.BiteDelayFixed, setting.BiteDelayMax = 0, 4
+	if err := db.SaveAdminFishConfig(t.Context(), store.FishConfigSave{Area: "拉多加湖群岛", Setting: setting}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	check(t, time.Duration(4*factor*float64(time.Second)))
+}

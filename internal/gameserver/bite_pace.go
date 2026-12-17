@@ -749,8 +749,7 @@ func (s *Server) paceLureActionRearm(sess *Session, st *FishState) {
 	}
 	st.storePaceState(pace)
 	now := time.Now()
-	delay := s.biteDelayInWeather(st, sess.weatherAt(st.Loc, now), now, bonus)
-	delay *= s.hookBiteDelayFactorForRig(sess.pushCtx(), sess.Userid, gear)
+	delay := s.scheduledBiteDelay(sess, st, now, bonus)
 	s.armBiteTimerLocked(sess.Userid, st, now.Add(time.Duration(delay*float64(time.Second))))
 	st.mu.Unlock()
 	s.log.Info("路亚动作改善，重排咬钩", "rod", shortGUID(gear), "rig_type", rigType,

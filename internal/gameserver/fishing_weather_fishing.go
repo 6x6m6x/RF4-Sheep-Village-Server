@@ -10,7 +10,9 @@ func (s *Server) weatherFishActivity(species string, c fishRollContext) float64 
 	if s.tunableF("fish_weather_enabled", 0) != 1 {
 		return 1
 	}
-	p := s.cachedFishEcology(s.dbCtx(), c, species)
+	ctx, cancel := newDBContext()
+	p := s.cachedFishEcology(ctx, c, species)
+	cancel()
 	water := fishWaterConditionsFor(p, c)
 	tolerance := math.Max(2.2, (p.TempMaxC-p.TempMinC)/2)
 	z := (water.WaterTempC - p.TempPrefC) / tolerance
@@ -108,8 +110,16 @@ func (s *Server) emptyWeatherBiteLocked(sess *Session, st *FishState, now time.T
 		return
 	}
 	st.Resolved = false
-	delay := s.biteDelayInWeather(st, sess.weatherAt(st.Loc, now), now, st.Bonus)
-	delay *= s.hookBiteDelayFactorForRig(sess.pushCtx(), sess.Userid, st.GearGuid)
+	// 生态发鱼空轮：路亚走独立重排间隔；其它钓法三档各自按周期重抽自己那档。
+	if s.baitFirstEnabled() && st.BaitFirstGeneration == st.castGeneration && st.BaitFirstEmpty {
+		if rigTypeLureFamily[st.RigType] {
+			s.armBaitFirstLureRerollLocked(sess, st, now)
+		} else {
+			s.advanceBaitFirstCheckpointLocked(sess, st, now)
+		}
+		return
+	}
+	delay := s.scheduledBiteDelay(sess, st, now, st.Bonus)
 	// 空轮快速重排（bite_empty_retry_scale，默认 1=与正常咬钩同节奏）：
 	// 候选被门/名册/散布滤光时缩短下一轮等待，玩家不至于为一杆空轮等满全延迟。
 	if scale := s.tunableF("bite_empty_retry_scale", 1); scale > 0 && scale < 1 {
