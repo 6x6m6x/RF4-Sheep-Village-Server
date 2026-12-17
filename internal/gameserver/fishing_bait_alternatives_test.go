@@ -18,8 +18,8 @@ func TestBaitRuleConditionsAndLegalAlternateDiet(t *testing.T) {
 		t.Fatalf("parsed prerequisites = %d", conditional)
 	}
 	pike := fishBaitRules[ruleName("常见狗鱼")]
-	// 补全后的表：狗鱼吃列含菠萝类等植物饵，没有 deny 段；底钓仍只认鱼肉类与饵鱼类。
-	if len(pike.bottomOnly) != 2 || len(pike.deny) != 0 {
+	// 补全后的表：狗鱼吃列含菠萝类等植物饵，没有 deny 段；底钓限鱼肉类、饵鱼类和青蛙。
+	if len(pike.bottomOnly) != 3 || len(pike.deny) != 0 {
 		t.Fatalf("pike restrictions = %+v", pike)
 	}
 	for _, tc := range []struct {

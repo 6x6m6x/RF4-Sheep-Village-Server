@@ -668,6 +668,11 @@ func (s *Server) filterFishBaitSet(loc string, ids []string, keys []string, weig
 			variation := fishVariation(fmt.Sprintf("%s/%s/%s/%d", loc, key, b.id, period))
 			// evidence[j] 实为 companion tier map（1=在榜 2=热门 3=top 档），非计数。
 			comp := evidence[j][key]
+			// 鱼块在许多非目标鱼种上只有零星记录。已有食谱时，单独的
+			// tier 1 不足以补录鱼块，仍采信本地渔获、实测占比和明确允许项。
+			if grading && b.id == "fish_pieces" && hasRule && comp == 1 && !localEvidence[j][key] {
+				comp = 0
+			}
 			full := allowed || comp > 0 || localEvidence[j][key]
 			if grading {
 				// rf4 占比优先；占比缺失（表空/未映射）退回 companion/local 兜底。
