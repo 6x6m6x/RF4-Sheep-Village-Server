@@ -402,6 +402,9 @@ func (s *Server) RepairItemPhysics(ctx context.Context) error {
 		if def, derr := s.DB.GetItemDef(ctx, it.NumericID); derr == nil && def != nil {
 			stateFlagsZeroFill(it.WireClass, obj, def)
 			s.materializeInto(ctx, it.WireClass, def, obj, it.GUID, it.Workmanship, it.Durability)
+			if fillFeedUnitWeight(it.WireClass, fields, def) {
+				rowChanged = true
+			}
 		}
 		// 竿实例的厂件和 f5 也必须持久化，不能只在渲染时重建。
 		if it.WireClass == "cnolibojkao" {
@@ -426,13 +429,6 @@ func (s *Server) RepairItemPhysics(ctx context.Context) error {
 				if _, avail := rigBaitMountsOf(fields[idx].Val); avail == 0 {
 					setRigBaitMountAvail(fields[idx].Val, baitMountAvailForRig(s.rigTypeOfItem(ctx, it), 0))
 				}
-			}
-		}
-		// 品类 46（成品窝料）存量补单件克重：老实例是照抄定义生成的，
-		// 重量恒为 0，卡片永远显示「质量 0 克」。
-		if def46, derr := s.DB.GetItemDef(ctx, it.NumericID); derr == nil && def46 != nil && def46.Category == 46 {
-			if fillFeedUnitWeight(it.WireClass, fields, def46.ItemID) {
-				rowChanged = true
 			}
 		}
 		if s.canonicalizeItemPhysicalFields(ctx, it, fields) {

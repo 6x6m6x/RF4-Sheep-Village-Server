@@ -7,6 +7,7 @@ import (
 
 	"rf4server/internal/logging"
 	"rf4server/internal/proto"
+	"rf4server/internal/store"
 	"rf4server/internal/wiregen"
 )
 
@@ -722,6 +723,71 @@ func TestGroundbaitInstanceCarriesUnitWeight(t *testing.T) {
 		if got := math.Float32frombits(uint32(u64Of(fields[idx].Num))); got != c.grams {
 			t.Fatalf("第 %d 个 %s 的实例克重应为 %.1f，实得 %.4f", i+1, c.item, c.grams, got)
 		}
+	}
+}
+
+func TestPVAStickUnitWeight(t *testing.T) {
+	s, _ := newRigTestServer(t)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		item  string
+		grams float32
+	}{{"pva_stick_s", 10}, {"pva_stick_m", 20}, {"pva_stick_l", 50}} {
+		t.Run(tc.item, func(t *testing.T) {
+			row, err := s.CreateItem(ctx, 1000001, tc.item, "backpack", 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields, err := FieldsFromJSON(row.FieldsJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := math.Float32frombits(uint32(u64Of(fields[0].Num))); got != tc.grams {
+				t.Errorf("新棒单件克重 = %g，预期 %g", got, tc.grams)
+			}
+			fields[0].Num = ptrU64(0)
+			fj, err := FieldsToJSON(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.DB.UpdateItemFields(ctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RepairItemPhysics(ctx); err != nil {
+				t.Fatal(err)
+			}
+			after, err := s.DB.GetItemByGUID(ctx, row.GUID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields, err = FieldsFromJSON(after.FieldsJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := math.Float32frombits(uint32(u64Of(fields[0].Num))); got != tc.grams || after.Qty != 3 || after.Workmanship != row.Workmanship {
+				t.Errorf("旧棒单件克重 = %g，预期 %g，数量 = %d，工艺 = %g", got, tc.grams, after.Qty, after.Workmanship)
+			}
+			tree, err := s.ItemToTree(ctx, after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := math.Float32frombits(uint32(u64Of(tree.Fields[0].Num))); got != tc.grams {
+				t.Errorf("背包重量 = %g，预期 %g", got, tc.grams)
+			}
+		})
+	}
+}
+
+func TestPVAStickPreservesExplicitAndUnspecifiedWeight(t *testing.T) {
+	fields := []proto.Field{{Num: ptrU64(uint64(math.Float32bits(17)))}}
+	def := &store.ItemDef{Category: catPVAStick, ItemID: "pva_stick_s"}
+	if fillFeedUnitWeight("fgbnhjmpdmd", fields, def) || u64Of(fields[0].Num) != uint64(math.Float32bits(17)) {
+		t.Fatal("已有克重不应被覆盖")
+	}
+	fields[0].Num = ptrU64(0)
+	def.ItemID = "pva_stick"
+	if fillFeedUnitWeight("fgbnhjmpdmd", fields, def) || u64Of(fields[0].Num) != 0 {
+		t.Fatal("未标规格的棒不应补成普通窝料球")
 	}
 }
 

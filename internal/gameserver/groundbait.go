@@ -159,9 +159,13 @@ const groundbaitDefaultUnitGrams = 30.0
 // 不是定义带的。客户端 kItemDesc_Mass 读实例重量字段的 IEEE754 位模式、单位是克
 // （2026-11-07 双值实测：写 30.0 显示「30 克」，写 30000.0 显示「30 公斤」）。
 // 所以这里按窝料档案补值，档案缺项回落到一球 30 克。
-func groundbaitUnitGrams(itemID string) float64 {
+func groundbaitUnitGrams(itemID string, category int64) float64 {
 	if def, ok := groundbaitDefsLoad().itemDef(itemID); ok && def.UnitGrams > 0 {
 		return def.UnitGrams
+	}
+	// 未标规格的 PVA 棒没有可核实的克重，不能按普通窝料球补值。
+	if category == catPVAStick {
+		return 0
 	}
 	return groundbaitDefaultUnitGrams
 }
