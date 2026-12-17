@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -620,6 +621,9 @@ func ceilDiv(a, b int64) int64 {
 	return (a + b - 1) / b
 }
 
+// 枪柄竿型号把长度写在强度档前，如 Ultima CST-M88HH 和 CST-M100HH。
+var castingRodModel = regexp.MustCompile(`^(.+[^0-9])[0-9]+([a-z]+)$`)
+
 // shopSeriesKey 生成"同类型+同系列首词+同尺寸"的键，例如
 // rod_spinning|venga|10000。取不到尺寸时返回空串。
 func shopSeriesKey(kind, name string) string {
@@ -635,6 +639,11 @@ func shopSeriesKey(kind, name string) string {
 		}
 	}
 	if size == "" {
+		if kind == "rod_casting" {
+			if model := castingRodModel.FindStringSubmatch(strings.Join(tokens, " ")); model != nil {
+				return kind + "|" + model[1] + "|" + model[2]
+			}
+		}
 		return ""
 	}
 	return kind + "|" + tokens[0] + "|" + size
