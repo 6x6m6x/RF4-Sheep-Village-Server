@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -1416,9 +1418,21 @@ func (s *Server) reclassifyStoredItem(ctx context.Context, it *store.Item, def *
 // 查不到定义时返回错误，由调用方处理退款。
 func (s *Server) CreateItem(ctx context.Context, uid int64, itemID, container string, units int64) (*store.Item, error) {
 	def, err := s.DB.GetItemDefByItemID(ctx, itemID)
-	if err != nil || def == nil {
-		return nil, fmt.Errorf("物品定义不存在: %s", itemID)
+	if err != nil {
+		return nil, fmt.Errorf("读取物品定义 %s: %w", itemID, err)
 	}
+	it, err := s.buildGrantItem(ctx, uid, def, container, units)
+	if err != nil {
+		return nil, fmt.Errorf("构造物品 %s: %w", itemID, err)
+	}
+	if err := s.DB.InsertItem(ctx, it); err != nil {
+		return nil, fmt.Errorf("插入物品 %s: %w", itemID, err)
+	}
+	return it, nil
+}
+
+// buildGrantItem 复用 CreateItem 的按份构造逻辑，不写库。
+func (s *Server) buildGrantItem(ctx context.Context, uid int64, def *store.ItemDef, container string, units int64) (*store.Item, error) {
 	cls, ok := resolveWireClass(def)
 	if !ok {
 		cls = wireClassEntry{fallbackWireClass, fallbackTypeID}
@@ -1508,9 +1522,6 @@ func (s *Server) CreateItem(ctx context.Context, uid int64, itemID, container st
 		return nil, err
 	}
 	it.FieldsJSON = fieldsJSON
-	if err := s.DB.InsertItem(ctx, it); err != nil {
-		return nil, err
-	}
 	return it, nil
 }
 
@@ -1589,12 +1600,11 @@ func (s *Server) insertPreparedRows(ctx context.Context, rows []*store.Item) err
 	return tx.Commit()
 }
 
-// grantItemUnits 发放 units 件物品并返回全部新行：可堆叠类别合并成一行，
-// 梦鱼券按件建行。管理指令、礼包等按「件数」发东西的入口都走这里。
+// grantItemUnits 返回所有已提交的物品。计件物品新建按份、追加按件，梦鱼券按张建行。
 func (s *Server) grantItemUnits(ctx context.Context, uid int64, itemID, container string, units int64) ([]*store.Item, error) {
 	def, err := s.DB.GetItemDefByItemID(ctx, itemID)
-	if err != nil || def == nil {
-		return nil, fmt.Errorf("物品定义不存在: %s", itemID)
+	if err != nil {
+		return nil, fmt.Errorf("读取物品定义 %s: %w", itemID, err)
 	}
 	if def.Category != couponCategory {
 		it, _, aerr := s.AddToStack(ctx, uid, itemID, container, units)
@@ -1608,7 +1618,7 @@ func (s *Server) grantItemUnits(ctx context.Context, uid int64, itemID, containe
 		return nil, err
 	}
 	if err := s.insertPreparedRows(ctx, rows); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("发放梦鱼券 %s: %w", itemID, err)
 	}
 	return rows, nil
 }
@@ -1616,8 +1626,8 @@ func (s *Server) grantItemUnits(ctx context.Context, uid int64, itemID, containe
 // AddToStack 为可堆叠物品合并数量，返回现有物品或新行。
 func (s *Server) AddToStack(ctx context.Context, uid int64, itemID, container string, units int64) (*store.Item, bool, error) {
 	def, err := s.DB.GetItemDefByItemID(ctx, itemID)
-	if err != nil || def == nil {
-		return nil, false, fmt.Errorf("物品定义不存在: %s", itemID)
+	if err != nil {
+		return nil, false, fmt.Errorf("读取物品定义 %s: %w", itemID, err)
 	}
 	if def.Category == couponCategory {
 		// 梦鱼券：一张一个实例。调用方给的是张数，就逐张建行。
@@ -1629,7 +1639,7 @@ func (s *Server) AddToStack(ctx context.Context, uid int64, itemID, container st
 			return nil, false, fmt.Errorf("梦鱼券张数无效: %d", units)
 		}
 		if err := s.insertPreparedRows(ctx, rows); err != nil {
-			return nil, false, err
+			return nil, false, fmt.Errorf("发放梦鱼券 %s: %w", itemID, err)
 		}
 		return rows[len(rows)-1], false, nil
 	}
@@ -1637,43 +1647,94 @@ func (s *Server) AddToStack(ctx context.Context, uid int64, itemID, container st
 		it, err := s.CreateItem(ctx, uid, itemID, container, units)
 		return it, false, err
 	}
-	// 合并写入走 row.WireClass 驱动的 setItemQty（家族镜像在函数内处理），
-	// 无需在此预先解析实例类。
-
-	// units 是请求发放的件数，直接累加到堆上；不能再乘定义单位量——cat58 的
-	// dip 定义单位量是 100，乘了会把「再来 1 件」变成「再来 100 件」。
-	addQty := units
-	// 找同类同 ID 堆
-	guids, _ := s.DB.ItemGUIDsByContainers(ctx, uid, []string{container})
-	for _, g := range guids {
-		row, err := s.DB.GetItemByGUID(ctx, g)
-		if err != nil || row.ItemID != itemID {
-			continue
-		}
-		if itemID == crushedBoilsItemID {
-			// AddToStack 发放的是无来源物品，不能并入已有口味或规格的碎饵堆。
-			source, ok := crushedBoilSource(row.FieldsJSON)
-			if !ok || source != "" {
-				continue
-			}
-		}
-		fields, _ := FieldsFromJSON(row.FieldsJSON)
-		if cur, ok := itemStackQtyValue(row.WireClass, fields); ok {
-			// 若 row.qty 与字段值不一致，以字段值为基准修正后再累加。
-			if cur > 0 {
-				row.Qty = int64(cur)
-			}
-			setItemQty(row.WireClass, fields, cur+uint64(addQty))
-		}
-		fj, _ := FieldsToJSON(fields)
-		newQty := row.Qty + addQty
-		_ = s.DB.UpdateItemFields(ctx, row.GUID, fj, newQty, row.Durability, row.Workmanship, row.RigGUID)
-		row.Qty = newQty
-		row.FieldsJSON = fj
-		return row, true, nil
+	// 构造会查询静态定义，须在占用 SQLite 单连接前完成。仅新堆需要换算份数。
+	fresh, err := s.buildGrantItem(ctx, uid, def, container, 1)
+	if err != nil {
+		return nil, false, fmt.Errorf("构造物品 %s: %w", itemID, err)
 	}
-	it, err := s.CreateItem(ctx, uid, itemID, container, units)
-	return it, false, err
+	tx, err := beginEconomyTx(ctx, s.DB)
+	if err != nil {
+		return nil, false, fmt.Errorf("开始发放 %s: %w", itemID, err)
+	}
+	defer tx.Rollback()
+	// 先取写锁，避免并发选中同一旧数量或同时判定需要新建。
+	if _, err := tx.ExecContext(ctx, "UPDATE item SET qty=qty WHERE 0"); err != nil {
+		return nil, false, fmt.Errorf("锁定库存 %s: %w", itemID, err)
+	}
+	// 直接发放的碎饵没有来源，不能合入已有口味或规格的堆。
+	query, args := stackMergeTargetQuery(uid, container, itemID, "[]")
+	row, err := scanTxItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
+	merged := err == nil
+	if errors.Is(err, sql.ErrNoRows) {
+		row = fresh
+	} else if err != nil {
+		return nil, false, fmt.Errorf("查询目标堆 %s: %w", itemID, err)
+	}
+	qty, fj, err := stackGrantFields(row, units, merged)
+	if err != nil {
+		return nil, false, fmt.Errorf("计算物品数量 %s: %w", itemID, err)
+	}
+	if merged {
+		if err := s.DB.UpdateItemFieldsTx(ctx, tx, row.GUID, fj, qty, row.Durability, row.Workmanship, row.RigGUID); err != nil {
+			return nil, false, fmt.Errorf("更新目标堆 %s: %w", itemID, err)
+		}
+	} else {
+		row.Qty, row.FieldsJSON = qty, fj
+		if err := insertItemTx(ctx, tx, row); err != nil {
+			return nil, false, fmt.Errorf("插入新堆 %s: %w", itemID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, fmt.Errorf("提交发放 %s: %w", itemID, err)
+	}
+	if merged {
+		row.Qty, row.FieldsJSON = qty, fj
+	}
+	return row, merged, nil
+}
+
+// stackGrantFields 只修改从快照解析出的字段，保留原行直到提交成功。
+func stackGrantFields(row *store.Item, units int64, merged bool) (int64, string, error) {
+	fields, err := FieldsFromJSON(row.FieldsJSON)
+	if err != nil {
+		return 0, "", err
+	}
+	class := row.WireClass
+	cur, ok := itemStackQtyValue(class, fields)
+	if !ok {
+		return 0, "", fmt.Errorf("缺少剩余数量")
+	}
+	for _, idx := range []int{itemQtyFieldIdx(class), qtyMirrorIdx(class)} {
+		if idx >= 0 && (idx >= len(fields) || fields[idx].Op != fieldOpAt(class, idx)) {
+			return 0, "", fmt.Errorf("数量字段 f%d 无效", idx)
+		}
+	}
+	limit := bundleQuantityLimit(class)
+	var qty int64
+	if merged {
+		// 以正的剩余量为准，零值沿用原行数量。追加一件小药是 95+1，不是 95+100。
+		base := row.Qty
+		if cur > 0 {
+			base = int64(cur)
+		}
+		if base < 0 || units > limit-base || units < -base {
+			return 0, "", fmt.Errorf("追加数量超出范围")
+		}
+		qty = base + units
+	} else {
+		if row.Qty <= 0 || units > limit/row.Qty || units < 0 {
+			return 0, "", fmt.Errorf("新堆数量超出范围")
+		}
+		qty = row.Qty * units
+	}
+	if !setItemQty(class, fields, uint64(qty)) {
+		return 0, "", fmt.Errorf("写入数量字段失败")
+	}
+	fj, err := FieldsToJSON(fields)
+	if err != nil {
+		return 0, "", fmt.Errorf("序列化物品字段: %w", err)
+	}
+	return qty, fj, nil
 }
 
 func wireClassOf(cat int64) string {

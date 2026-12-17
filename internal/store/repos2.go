@@ -349,13 +349,12 @@ func (d *DB) PlaceAccessInsert(ctx context.Context, uid int64, place, kind strin
 
 // InsertItem 新增物品行。
 func (d *DB) InsertItem(ctx context.Context, it *Item) error {
-	_, err := d.SQL.ExecContext(ctx, `
+	return requireItemWrite(d.SQL.ExecContext(ctx, `
 		INSERT INTO item(guid, uid, item_id, numeric_id, wire_class, type_id, container, slot,
 		                 rig_guid, qty, buy_price, fields_json, created_ts, durability, workmanship)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		it.GUID, it.UID, nullIfEmpty(it.ItemID), it.NumericID, it.WireClass, it.TypeID, it.Container, it.Slot,
-		nullIfEmpty(it.RigGUID), it.Qty, it.BuyPrice, it.FieldsJSON, it.CreatedTS, it.Durability, it.Workmanship)
-	return err
+		nullIfEmpty(it.RigGUID), it.Qty, it.BuyPrice, it.FieldsJSON, it.CreatedTS, it.Durability, it.Workmanship))
 }
 
 // UpdateItemWire 改写实例的 wire 类、类型号、字段快照和数量。
