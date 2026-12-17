@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"rf4server/internal/proto"
 	"rf4server/internal/store"
-	"rf4server/internal/wiregen"
 )
 
 // 经济、库存、邮件和买断功能共用的原子事务原语。
@@ -247,91 +245,7 @@ func (s *Server) prepareNewItem(ctx context.Context, uid int64, itemID, containe
 	if err != nil || def == nil {
 		return nil, fmt.Errorf("物品定义不存在: %s", itemID)
 	}
-	cls, ok := resolveWireClass(def)
-	if !ok {
-		cls = wireClassEntry{fallbackWireClass, fallbackTypeID}
-	}
-	obj, err := wiregen.MakeObj(cls.Class, nil)
-	if err != nil {
-		return nil, err
-	}
-	s.applyDefAttrs(def, cls.Class, obj)
-	guid := explicitGUID
-	if guid == "" {
-		guid = NewItemGUID()
-	}
-	setHex := func(cs, v string) {
-		if idx := fieldIdxByCS(cls.Class, cs); idx >= 0 {
-			obj.Fields[idx].Hex = v
-		}
-	}
-	setNum := func(cs string, v uint64) {
-		if idx := fieldIdxByCS(cls.Class, cs); idx >= 0 {
-			obj.Fields[idx].Num = ptrU64(v)
-		}
-	}
-	setHex(csGUID, guid)
-	setNum(csNumericID, uint64(def.NumericID))
-	rowQty := int64(1)
-	if countableCategories[def.Category] {
-		if idx := itemQtyFieldIdx(cls.Class); idx >= 0 {
-			defQty := u64Of(obj.Fields[idx].Num)
-			if defQty == 0 {
-				defQty = 1
-			}
-			if units < 1 {
-				units = 1
-			}
-			fieldQty := defQty * uint64(units)
-			writeItemQty(cls.Class, obj, fieldQty)
-			rowQty = int64(fieldQty)
-		}
-	} else if def.Category == couponCategory {
-		// 一券一实例：数量槽固定 1，与 CreateItem 对称。units 必须严格等于 1，
-		// 多张请走 prepareCouponRows 逐张建行；这里不夹值，避免静默白送或多发。
-		if units != 1 {
-			return nil, fmt.Errorf("梦鱼券需按张建行，prepareNewItem 不支持 units=%d", units)
-		}
-		writeItemQty(cls.Class, obj, 1)
-	}
-	s.materializeInto(ctx, cls.Class, def, obj, guid, 1, 1)
-	if idx := fieldIdxByCS(cls.Class, csCreated); idx >= 0 {
-		obj.Fields[idx].Num = ptrU64(uint64(netTicksNow()))
-	}
-	if idx := fieldIdxByCS(cls.Class, csUpdated); idx >= 0 {
-		obj.Fields[idx].Num = ptrU64(uint64(proto.WindowsFiletimeNow()))
-	}
-	if idx := fieldIdxByCS(cls.Class, csStateEnum); idx >= 0 {
-		st := u64Of(obj.Fields[idx].Num)
-		if bits, ok := defAttrU64(def, "hgaijieklek"); ok {
-			st = bits
-		}
-		switch cls.Class {
-		case "cnolibojkao", "dgjinoebdop", "hgabifpnhmk", "knocoeggfdk", "dbmbnkpkafb":
-			st |= 2048
-		}
-		obj.Fields[idx].Num = ptrU64(st)
-	}
-	it := &store.Item{
-		GUID: guid, UID: uid, ItemID: def.ItemID, NumericID: def.NumericID,
-		WireClass: cls.Class, TypeID: cls.TypeID, Container: tradingItemContainer(cls.Class, container), Qty: rowQty,
-		Durability: 1, Workmanship: 1, CreatedTS: float64(time.Now().Unix()),
-	}
-	if cls.Class == "cnolibojkao" {
-		if err := s.rebuildRod(ctx, it, obj); err != nil {
-			return nil, err
-		}
-	}
-	s.canonicalizeItemPhysicalFields(ctx, it, obj.Fields)
-	if err := s.initializeTradingItem(ctx, def, obj); err != nil {
-		return nil, err
-	}
-	fj, err := FieldsToJSON(obj.Fields)
-	if err != nil {
-		return nil, err
-	}
-	it.FieldsJSON = fj
-	return it, nil
+	return s.buildItemInstance(ctx, uid, def, container, units, explicitGUID, preparedItemBuild)
 }
 
 // grantPreparedItemTx 将预处理物品入包；merge=true 时按类别语义并入已有堆。

@@ -1430,8 +1430,21 @@ func (s *Server) CreateItem(ctx context.Context, uid int64, itemID, container st
 	return it, nil
 }
 
-// buildGrantItem 复用 CreateItem 的按份构造逻辑，不写库。
+type itemBuildMode string
+
+const (
+	directItemBuild   itemBuildMode = "CreateItem"
+	preparedItemBuild itemBuildMode = "prepareNewItem"
+)
+
+// buildGrantItem 供 CreateItem 和 AddToStack 在入库前按原始份数构造。
 func (s *Server) buildGrantItem(ctx context.Context, uid int64, def *store.ItemDef, container string, units int64) (*store.Item, error) {
+	return s.buildItemInstance(ctx, uid, def, container, units, "", directItemBuild)
+}
+
+// buildItemInstance 按定义构造完整实例，不写库。物化和装配会读库，须在经济事务前完成。
+func (s *Server) buildItemInstance(ctx context.Context, uid int64, def *store.ItemDef, container string,
+	units int64, explicitGUID string, mode itemBuildMode) (*store.Item, error) {
 	cls, ok := resolveWireClass(def)
 	if !ok {
 		cls = wireClassEntry{fallbackWireClass, fallbackTypeID}
@@ -1442,20 +1455,13 @@ func (s *Server) buildGrantItem(ctx context.Context, uid int64, def *store.ItemD
 	}
 	s.applyDefAttrs(def, cls.Class, obj)
 
-	// 基类 13 字段按 cs 名写入
-	guid := NewItemGUID()
-	setHex := func(cs, v string) {
-		if idx := fieldIdxByCS(cls.Class, cs); idx >= 0 {
-			obj.Fields[idx].Hex = v
-		}
+	guid := explicitGUID
+	if guid == "" {
+		guid = NewItemGUID()
 	}
-	setNum := func(cs string, v uint64) {
-		if idx := fieldIdxByCS(cls.Class, cs); idx >= 0 {
-			obj.Fields[idx].Num = ptrU64(v)
-		}
-	}
-	setHex(csGUID, guid) // guid
-	setNum(csNumericID, uint64(def.NumericID))
+	b := wireObjBuilder{class: cls.Class, obj: obj}
+	b.setHexByCS(csGUID, guid)
+	b.setNumByCS(csNumericID, uint64(def.NumericID))
 	rowQty := int64(1)
 	// 数量槽：计件 = 定义单位量×units，item.qty 必须与字段同值；
 	// metaQtyFamily（竿架/提取物/香精）写权威槽 dnmfciolgep 并镜像总数槽，
@@ -1466,6 +1472,10 @@ func (s *Server) buildGrantItem(ctx context.Context, uid int64, def *store.ItemD
 			if defQty == 0 {
 				defQty = 1
 			}
+			// 仅事务预构造把计件品的非正份数按一份算，直接创建保留原值。
+			if mode == preparedItemBuild && units < 1 {
+				units = 1
+			}
 			fieldQty := defQty * uint64(units)
 			writeItemQty(cls.Class, obj, fieldQty)
 			rowQty = int64(fieldQty)
@@ -1474,7 +1484,7 @@ func (s *Server) buildGrantItem(ctx context.Context, uid int64, def *store.ItemD
 		// 一券一实例：数量槽固定 1，行数即张数。units 必须严格等于 1：
 		// 多张请走 grantItemUnits/prepareCouponRows；units<1 也不能白送一张。
 		if units != 1 {
-			return nil, fmt.Errorf("梦鱼券需按张建行，CreateItem 不支持 units=%d", units)
+			return nil, fmt.Errorf("梦鱼券需按张建行，%s 不支持 units=%d", mode, units)
 		}
 		writeItemQty(cls.Class, obj, 1)
 	}
