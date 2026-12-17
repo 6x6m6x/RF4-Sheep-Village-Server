@@ -1,6 +1,6 @@
 package gameserver
 
-// 制作份数上限与固定产出：一套材料窝料出 60 个、PVA 棒出 60/30/12 个、
+// 制作份数上限与固定产出：一套材料窝料出 60 个、干混合按根制作 PVA 棒、
 // 茶咖啡出 6 份；同时验证材料槽路径按“需求数量 × 制作份数”扣料。
 
 import (
@@ -22,9 +22,9 @@ func TestCraftBatchSpec(t *testing.T) {
 	}{
 		{"窝料60套出60", store.ItemDef{ItemID: "feedcompleted", Category: 46}, 60, 60},
 		{"窝料草鱼60套出60", store.ItemDef{ItemID: "feed_amur", Category: 46}, 60, 60},
-		{"PVA10g 60套出60", store.ItemDef{ItemID: "pva_stick_s", Category: 30}, 60, 60},
-		{"PVA20g 30套出30", store.ItemDef{ItemID: "pva_stick_m", Category: 30}, 30, 30},
-		{"PVA50g 12套出12", store.ItemDef{ItemID: "pva_stick_l", Category: 30}, 12, 12},
+		{"PVA10g最多60根", store.ItemDef{ItemID: "pva_stick_s", Category: 30}, 60, 1},
+		{"PVA20g最多30根", store.ItemDef{ItemID: "pva_stick_m", Category: 30}, 30, 1},
+		{"PVA50g最多12根", store.ItemDef{ItemID: "pva_stick_l", Category: 30}, 12, 1},
 		{"拟饵1套出1", store.ItemDef{ItemID: "hm_crank_65s_hq", Category: 17}, 1, 1},
 		{"引线1套出1", store.ItemDef{ItemID: "leader_sample", Category: 13}, 1, 1},
 		{"PVA网1套出1", store.ItemDef{ItemID: "pvas_b10", Category: 61}, 1, 1},
@@ -34,14 +34,14 @@ func TestCraftBatchSpec(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			spec := craftBatchSpecFor(&c.def)
+			spec := craftBatchSpecFor(&c.def, false)
 			if spec.Limit != c.limit || spec.Yield != c.yield {
 				t.Fatalf("craftBatchSpecFor(%s)=%+v, want limit=%d yield=%d",
 					c.def.ItemID, spec, c.limit, c.yield)
 			}
 		})
 	}
-	if spec := craftBatchSpecFor(nil); spec.Limit != 1 || spec.Yield != 1 {
+	if spec := craftBatchSpecFor(nil, false); spec.Limit != 1 || spec.Yield != 1 {
 		t.Fatalf("nil 定义应按 1 套出 1，实得 %+v", spec)
 	}
 }
@@ -69,7 +69,7 @@ func TestCraftTimesFor(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := craftTimesFor(craftBatchSpecFor(&c.def), c.qty); got != c.want {
+			if got := craftTimesFor(craftBatchSpecFor(&c.def, false), c.qty); got != c.want {
 				t.Fatalf("craftTimesFor(%s, %d)=%d, want %d", c.def.ItemID, c.qty, got, c.want)
 			}
 		})
@@ -247,9 +247,9 @@ func TestCraftBatchCapsAndSlotScaling(t *testing.T) {
 		cap     int64
 		units   int64
 	}{
-		{"PVA10g钳到60套", "craft_feed_pva_s", "pva_stick_s", 1, 60, 60 * 60},
-		{"PVA20g钳到30套", "craft_feed_pva_m", "pva_stick_m", 2, 30, 30 * 30},
-		{"PVA50g钳到12套", "craft_feed_pva_l", "pva_stick_l", 5, 12, 12 * 12},
+		{"PVA10g钳到60根", "craft_feed_pva_s", "pva_stick_s", 1, 60, 60},
+		{"PVA20g钳到30根", "craft_feed_pva_m", "pva_stick_m", 2, 30, 30},
+		{"PVA50g钳到12根", "craft_feed_pva_l", "pva_stick_l", 5, 12, 12},
 	}
 	for i, c := range pvaCases {
 		t.Run(c.name, func(t *testing.T) {

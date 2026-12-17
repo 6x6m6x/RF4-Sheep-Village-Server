@@ -106,6 +106,61 @@ func TestFeedRecipeEmptyAndLegacyPVA(t *testing.T) {
 	}
 }
 
+func TestPVADryMixPortions(t *testing.T) {
+	db := openRecipeTestDB(t)
+	s := newSkillsCraftServer(t, db)
+	ctx := t.Context()
+	for i, tc := range []struct {
+		size            string
+		perStick, limit int64
+	}{{"s", 1, 60}, {"m", 2, 30}, {"l", 5, 12}} {
+		t.Run(tc.size, func(t *testing.T) {
+			uid := int64(45100 + i)
+			if _, err := db.EnsureProfile(ctx, uid); err != nil {
+				t.Fatal(err)
+			}
+			dry := feedTestSeed(t, s, uid, "feed_dry", 60, []string{"mix_combi"})
+			net := feedTestSeed(t, s, uid, "hvz_pva_material", tc.limit, nil)
+			slots := []craftSlot{
+				{ItemID: "craft_mat_feed_dry", GUID: dry.GUID},
+				{ItemID: "craft_feed_pva_material", GUID: net.GUID},
+			}
+			var made int64
+			for _, n := range []int64{1, 1, tc.limit - 2} {
+				body, ok := hCraft(economyTestCtx(s, uid, craftTreeWithSlots("craft_feed_pva_"+tc.size, slots, uint64(n))))
+				if !ok {
+					t.Fatal("9/1 未处理")
+				}
+				result := decodeTreeValue(t, s, body)
+				if result.Fields[0].U32() != 1 {
+					t.Fatalf("制作 %d 根失败", n)
+				}
+				for _, idx := range []int{1, 6} {
+					var got int64
+					for _, item := range result.Fields[idx].Val.Items {
+						if item.TypeID == 145 {
+							got += int64(item.Fields[5].U32())
+						}
+					}
+					if got != n {
+						t.Fatalf("803.f%d 应有 %d 根，实得 %d", idx, n, got)
+					}
+				}
+				made += n
+				for id, want := range map[string]int64{
+					"pva_stick_" + tc.size: made,
+					"feed_dry":             60 - made*tc.perStick,
+					"hvz_pva_material":     tc.limit - made,
+				} {
+					if got := countOfItem(t, s, ctx, uid, id); got != want {
+						t.Fatalf("累计做 %d 根后 %s 数量 = %d，预期 %d", made, id, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestFeedRecipePVACapturesSelectedInstance(t *testing.T) {
 	db := openRecipeTestDB(t)
 	s := newSkillsCraftServer(t, db)
@@ -152,7 +207,7 @@ func TestFeedRecipePVACapturesSelectedInstance(t *testing.T) {
 			t.Fatal(err)
 		}
 		row, err := db.GetItemByGUID(ctx, pvaGUID)
-		if err != nil || row.Qty != 60 {
+		if err != nil || row.Qty != 1 {
 			t.Fatalf("PVA 产量错误: %+v %v", row, err)
 		}
 		stored, err := FieldsFromJSON(row.FieldsJSON)
@@ -270,6 +325,9 @@ func TestFeedRecipePVAVending(t *testing.T) {
 	for _, row := range rows {
 		if row.ItemID != "pva_stick_s" {
 			continue
+		}
+		if row.Qty != 60 {
+			t.Fatalf("贩卖机一套 10 克棒应产出 60 根，实得 %d", row.Qty)
 		}
 		fields, err := FieldsFromJSON(row.FieldsJSON)
 		if err != nil {

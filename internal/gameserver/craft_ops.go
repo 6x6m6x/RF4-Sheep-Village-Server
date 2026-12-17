@@ -58,23 +58,27 @@ type craftBatchSpec struct {
 }
 
 // craftBatchSpecFor 返回产物的批次规则。
-// 窝料一套固定出 60 个、PVA 棒按规格 60/30/12 个，受背包单格上限约束；
+// 窝料一套固定出 60 个。PVA 棒用已有干混合时按根制作，贩卖机按整套配料制作。
 // 拟饵/引线/PVA 网/奖板等整件产物一次只能做 1 件；其余按 maxCraftQty。
-func craftBatchSpecFor(def *store.ItemDef) craftBatchSpec {
+func craftBatchSpecFor(def *store.ItemDef, vending bool) craftBatchSpec {
 	if def == nil {
 		return craftBatchSpec{Limit: 1, Yield: 1}
 	}
 	switch def.Category {
 	case 46:
 		return craftBatchSpec{Limit: 60, Yield: 60}
-	case 30:
+	case catPVAStick:
+		spec := craftBatchSpec{Limit: 60, Yield: 1}
 		switch def.ItemID {
 		case "pva_stick_m":
-			return craftBatchSpec{Limit: 30, Yield: 30}
+			spec.Limit = 30
 		case "pva_stick_l":
-			return craftBatchSpec{Limit: 12, Yield: 12}
+			spec.Limit = 12
 		}
-		return craftBatchSpec{Limit: 60, Yield: 60}
+		if vending {
+			spec.Yield = spec.Limit
+		}
+		return spec
 	case 13, 15, 17, 61, 71:
 		return craftBatchSpec{Limit: 1, Yield: 1}
 	}
@@ -790,7 +794,8 @@ func (r *craftRun) resolveRequest() bool {
 		return false
 	}
 	r.demands = parseDemands(r.recipe.MaterialsJSON)
-	r.spec = craftBatchSpecFor(r.outputDef)
+	r.isVendCraft = vendRecipeReports(r.recipe.RecipeID)
+	r.spec = craftBatchSpecFor(r.outputDef, r.isVendCraft)
 	r.times = craftTimesFor(r.spec, r.req.Qty)
 	if len(r.demands) == 0 {
 		// 零材料配方尚未接入鱼获/熟饵等消耗，先限制单份，避免无成本批量产出。
@@ -845,7 +850,6 @@ func (r *craftRun) preloadData() bool {
 
 	// 贩卖机配方（*_vend）：机器按货架价卖料+搅拌一步完成，玩家不需要持有
 	// 原料。配料解析与定价读静态库/覆盖价，必须在经济事务开启前完成。
-	r.isVendCraft = vendRecipeReports(r.recipe.RecipeID)
 	if r.isVendCraft {
 		var verr error
 		r.vendCharges, verr = srv.resolveVendCharges(cctx, r.demands, r.req.Materials)
@@ -1861,7 +1865,7 @@ func hCraftCost(ctx *Ctx) ([]byte, bool) {
 	cctx := ctx.Sess.pushCtx()
 	if recipe := srv.resolveRecipe(cctx, req.Recipe); recipe != nil && vendRecipeReports(recipe.RecipeID) {
 		if def, derr := srv.DB.GetItemDefByItemID(cctx, recipe.OutputID); derr == nil && def != nil {
-			qty = craftTimesFor(craftBatchSpecFor(def), req.Qty)
+			qty = craftTimesFor(craftBatchSpecFor(def, true), req.Qty)
 		}
 		if charges, err := srv.resolveVendCharges(cctx, parseDemands(recipe.MaterialsJSON), req.Materials); err == nil {
 			if total, terr := srv.vendTotalPrice(cctx, charges, qty); terr == nil {
