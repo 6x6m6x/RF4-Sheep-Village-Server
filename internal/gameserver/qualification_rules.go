@@ -389,7 +389,7 @@ var qualificationRules = []qualificationRuleDef{
 	{ID: 5002, Event: qevFishLanded, Counted: qCountSingle(qRigIn(2), qDrifting(), qWeightAtLeast(1000))},
 	{ID: 5003, Event: qevFishLanded, Counted: qCountBaitItem(qRigIn(2), qBaitClassIn(2))},
 	// 阶段 2
-	{ID: 5101, Event: qevFishLanded, Counted: qCountSingle(qBaitPrefix("worm"), qDrifting(), qWeightAtLeast(3000))},
+	{ID: 5101, Event: qevFishLanded, Counted: qCountSingle(qBaitIn("worm_01"), qDrifting(), qWeightAtLeast(3000))},
 	{ID: 5102, Event: qevFishLanded, Counted: qCountSpecies(qRigIn(2), qBaitPrefix("fly"), qDrifting())},
 	{ID: 5103, Event: qevFishLanded, Counted: qCountSingle(qDrifting(), qSpeciesIn("c_bleak"), qGradeAtLeast(3))},
 	// 阶段 3
@@ -414,7 +414,7 @@ var qualificationRules = []qualificationRuleDef{
 	{ID: 5603, Event: qevFishLanded, Counted: qCountSingle(qRigIn(21), qSpeciesIn(matchRodCarpKeys...), qWeightAtLeast(32000))},
 
 	// ---- 分支 6 飞德钓竿（阶段 1-7）----
-	// 飞德竿=竿型 10，Picker=竿型 9；面团=饵类 13；红虫=bloodworm 前缀；
+	// 飞德竿=竿型 10，Picker=竿型 9；面团按 5007.Idx19 的五种饵料判定，排除同属饵类 13 的粥；红虫=bloodworm 前缀；
 	// 飞德钓组（6502）为 {12,13,14,15,17}，五种均需计入。
 	// 阶段 1
 	{ID: 6001, Event: qevFishLanded, Counted: qCountSpecies(qRodIn(10))},
@@ -425,7 +425,7 @@ var qualificationRules = []qualificationRuleDef{
 	{ID: 6102, Event: qevFishLanded, Counted: qCountSpecies(qRodIn(9, 10))},
 	{ID: 6103, Event: qevFishLanded, Counted: qCountSingle(qRodIn(10), qGradeAtLeast(3))},
 	// 阶段 3
-	{ID: 6201, Event: qevFishLanded, Counted: qCountSpecies(qRodIn(9, 10), qBaitClassIn(13))},
+	{ID: 6201, Event: qevFishLanded, Counted: qCountSpecies(qRodIn(9, 10), qBaitIn("dough_sweet", "dough_garlic", "dough_cottage", "dough_honey", "dough_egg"))},
 	{ID: 6202, Event: qevFishLanded, Counted: qCountSingle(qRodIn(9), qBaitPrefix("bloodworm"), qWeightAtLeast(2000))},
 	{ID: 6203, Event: qevFishLanded, Counted: qCountSingle(qRodIn(9, 10), qSpeciesIn("wa_bream"), qGradeAtLeast(3))},
 	// 阶段 4

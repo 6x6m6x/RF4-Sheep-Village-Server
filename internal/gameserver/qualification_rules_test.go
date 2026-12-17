@@ -668,6 +668,39 @@ func TestQualificationBranch4Filters(t *testing.T) {
 	}
 }
 
+// 面板 5007.Idx19 指定具体饵料。每次独立判定，避免 5101 达标封顶或 6201 鱼种去重掩盖误计。
+func TestQualificationBaitIDsFollowWire(t *testing.T) {
+	for _, tc := range []struct {
+		id       uint64
+		ev       qualificationEvent
+		rejected []string
+	}{
+		{5101, qualificationEvent{RodType: 4, RigType: 2, Drift: true, WeightG: 3000, BaitClass: 6},
+			[]string{"worm_sur", "worm_volh", "worm_01_extra", ""}},
+		{6201, qualificationEvent{RodType: 9, RigType: 12, BaitClass: 13},
+			[]string{"porridge_corn", "porridge_oatmeal", "porridge_pea", "porridge_pearl_barley", "porridge_semolina", "dough_unknown", ""}},
+	} {
+		allowed := qualificationRuleWireByID[tc.id].F19
+		if len(allowed) == 0 {
+			t.Fatalf("任务 %d 缺少饵料名单", tc.id)
+		}
+		check := func(bait string, want bool) {
+			t.Helper()
+			ev := tc.ev
+			ev.Species, ev.BaitCat, ev.Bait = "perch", 27, bait
+			if _, counted := landOnce(t, ev)[int64(tc.id)]; counted != want {
+				t.Errorf("任务 %d 饵料 %q 计入=%v，期望 %v", tc.id, bait, counted, want)
+			}
+		}
+		for _, bait := range allowed {
+			check(bait, true)
+		}
+		for _, bait := range tc.rejected {
+			check(bait, false)
+		}
+	}
+}
+
 // 分支 5/6：博洛尼亚/竞赛竿与飞德/Picker 的竿型、钓组、饵类过滤。
 func TestQualificationBranches56Filters(t *testing.T) {
 	srv, db := newDetachTestServer(t)
@@ -744,7 +777,7 @@ func TestQualificationBranches56Filters(t *testing.T) {
 		t.Fatalf("6001 应为 1/未完成，实得 %d/%g", n, ts)
 	}
 
-	// 6201 飞德/Picker + 面团(13) 10 种鱼。
+	// 6201 飞德/Picker + 指定面团 10 种鱼。
 	catch(qualificationEvent{Species: "roach", RodType: 10, Bait: "dough_cottage", BaitCat: 27, BaitClass: 13})
 	if n, ts := state(6201); n != 1 || ts != 0 {
 		t.Fatalf("6201 面团应计入，实得 %d/%g", n, ts)
