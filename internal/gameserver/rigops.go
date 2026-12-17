@@ -1171,7 +1171,14 @@ func (s *Server) handitemLoadedGuid(ctx context.Context, parentGUID string) stri
 		return ""
 	}
 	row, err := s.DB.GetItemByGUID(ctx, parentGUID)
-	if err != nil || row == nil || !handitemWireClasses[row.WireClass] {
+	if err != nil {
+		return ""
+	}
+	return handitemLoadedGUIDFromRow(row)
+}
+
+func handitemLoadedGUIDFromRow(row *store.Item) string {
+	if row == nil || !handitemWireClasses[row.WireClass] {
 		return ""
 	}
 	fields, err := FieldsFromJSON(row.FieldsJSON)

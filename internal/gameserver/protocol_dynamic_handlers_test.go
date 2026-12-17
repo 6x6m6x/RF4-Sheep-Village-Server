@@ -330,10 +330,74 @@ func TestDynamicHanditemThrowConsumesLoadedStack(t *testing.T) {
 	}
 }
 
-// TestDynamicHanditemThrowDistanceForceOverridesClientDistance 锁 handitem_throw_dist_force。
-// 实机证据：客户端 13/5 的 f0 恒为 10.0，力度和朝向都没进包（olieodeoaof.f10 位置块全零），
-// 所以这一发的飞行距离只能由服务端下发的 805.f0 决定。
-// 缺省 0=沿用客户端值；给正值时 f0 覆盖为服务端距离，扣料仍是每发 1 份。
+func TestHanditemRangeCoversCatalog(t *testing.T) {
+	t.Parallel()
+	_, db := newStaticRigTestServer(t)
+	for _, cat := range []int64{59, 60} {
+		defs, err := db.ListItemDefsByCategory(t.Context(), cat)
+		if err != nil || len(defs) == 0 {
+			t.Fatalf("读取打窝工具类别 %d 失败: %v", cat, err)
+		}
+		for _, def := range defs {
+			m := handitemRangeM[def.ItemID]
+			if !(0 < m[0] && m[0] < m[1] && m[1] < m[2] && m[2] < m[3] && m[3] <= 150) {
+				t.Errorf("%s 投距缺失或等级顺序错误: %v", def.ItemID, m)
+			}
+		}
+	}
+}
+
+// #828：4.0.25034 的 13/5 在不同力度下都报 10 米，805.f0 应随型号和技能变化。
+func TestDynamicHanditemThrowSkillDistance(t *testing.T) {
+	t.Parallel()
+	srv, db := newRigTestServer(t)
+	ctx := t.Context()
+	const uid = int64(1000001)
+	for i, tc := range []struct {
+		item                                             string
+		slingBottom, slingFloat, cobraBottom, cobraFloat int64
+		want                                             float32
+	}{
+		{"wh_pc_gb", 0, 0, 3, 3, 38},
+		{"wh_pc_gb", 1, 0, 0, 0, 43},
+		{"wh_pc_gb", 1, 2, 0, 0, 49},
+		{"wh_pc_gb", 3, 1, 0, 0, 53},
+		{"sim_cat_sf", 0, 3, 0, 0, 65},
+		{"sim_ct_s", 3, 3, 0, 0, 37},
+		{"sim_ct_s", 0, 0, 0, 1, 48},
+		{"sim_ct_s", 0, 0, 2, 1, 57},
+		{"sim_ct_s", 0, 0, 0, 3, 67},
+		{"kf_lts_l25", 0, 0, 3, 0, 140},
+	} {
+		for node, level := range map[int64]int64{330: tc.slingBottom, 530: tc.slingFloat, 331: tc.cobraBottom, 531: tc.cobraFloat} {
+			if err := db.SetSkillNode(ctx, uid, node, level); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hand, err := srv.CreateItem(ctx, uid, tc.item, "backpack", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := rigRequestTree(t, proto.Guid(hand.GUID), wiregen.MustMakeObj("olieodeoaof",
+			map[int]*proto.Value{0: proto.F32(10), 1: proto.F32(10)}))
+		hctx := dynamicTestCtx(srv, req)
+		hctx.Main, hctx.Sub, hctx.CallID = 13, 5, uint32(i+1)
+		body, ok := hDynamicHanditemThrow(hctx)
+		if !ok {
+			t.Fatalf("%+v: 13/5 未处理", tc)
+		}
+		dec, _, err := proto.DecodeValue(body, 0, srv.Table())
+		if err != nil {
+			t.Fatal(err)
+		}
+		f0 := dec.Field(0)
+		if got := proto.F32FromBits(f0.U32()); got != tc.want {
+			t.Errorf("%+v: 805.f0=%g", tc, got)
+		}
+	}
+}
+
+// 强制距离优先于型号和技能，每发仍只扣一份。
 func TestDynamicHanditemThrowDistanceForceOverridesClientDistance(t *testing.T) {
 	t.Parallel()
 	srv, _ := newRigTestServer(t)
@@ -362,11 +426,24 @@ func TestDynamicHanditemThrowDistanceForceOverridesClientDistance(t *testing.T) 
 		t.Fatal(err)
 	}
 	f0d := dec.Field(0)
-	if got := float64(proto.F32FromBits(f0d.U32())); math.Abs(got-10) > 0.001 {
-		t.Fatalf("缺省 f0=%f，期望沿用客户端上报的 10", got)
+	if got := float64(proto.F32FromBits(f0d.U32())); math.Abs(got-38) > 0.001 {
+		t.Fatalf("缺省 f0=%f，期望 Powercat GB 的 38 米", got)
 	}
 
 	setWeatherTestTunable(t, srv, "handitem_throw_dist_force", "60")
+	cancel := rigRequestTree(t, proto.Guid(hand.GUID), wiregen.MustMakeObj("olieodeoaof", map[int]*proto.Value{0: proto.F32(0)}))
+	body, ok = hDynamicHanditemThrow(dynamicTestCtx(srv, cancel))
+	if !ok {
+		t.Fatal("13/5 取消投掷未处理")
+	}
+	dec, _, err = proto.DecodeValue(body, 0, srv.Table())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f0Cancel := dec.Field(0)
+	if f0Cancel.U32() != 0 || srv.handitemLoadedGuid(ctx, hand.GUID) != bait.GUID {
+		t.Fatal("取消投掷应返回零距离并保留最后一份饵料")
+	}
 	body, ok = hDynamicHanditemThrow(dynamicTestCtx(srv, req))
 	if !ok {
 		t.Fatal("13/5 服务端强制距离未处理")
@@ -498,7 +575,7 @@ func TestDynamicHanditemThrowLandingOverridesPoseBlock(t *testing.T) {
 	st := srv.stateFor(uid)
 	st.mu.Lock()
 	st.PosX, st.PosZ, st.HasPos = 100, 100, true
-	// 浮标在正 +Z 方向 60m 处：这一发应沿这个方向飞 10m，落点 (100, 110)。
+	// 浮标在正 +Z 方向 60m 处，Powercat GB 零点投距 38m。
 	st.CastPosX, st.CastPosZ, st.HasCastPos = 100, 160, true
 	st.mu.Unlock()
 
@@ -538,8 +615,8 @@ func TestDynamicHanditemThrowLandingOverridesPoseBlock(t *testing.T) {
 	if got := f32(pose, 1); math.Abs(got) > 0.01 {
 		t.Fatalf("落点 y=%f，期望水面 0", got)
 	}
-	if got := f32(pose, 2); math.Abs(got-110) > 0.01 {
-		t.Fatalf("落点 z=%f，期望 100+10=110（朝 +Z 的浮标方向前进 10m）", got)
+	if got := f32(pose, 2); math.Abs(got-138) > 0.01 {
+		t.Fatalf("落点 z=%f，期望 100+38=138", got)
 	}
 	if got := f32(pose, 3); math.Abs(got) > 0.01 {
 		t.Fatalf("偏航=%f 度，期望 +Z 方向 0 度", got)
@@ -559,8 +636,8 @@ func TestDynamicHanditemThrowLandingOverridesPoseBlock(t *testing.T) {
 	st.mu.Unlock()
 	setWeatherTestTunable(t, srv, "handitem_throw_fallback_yaw", "90")
 	pose = throwOnce()
-	if got := f32(pose, 0); math.Abs(got-110) > 0.01 {
-		t.Fatalf("兜底偏航 90 度时落点 x=%f，期望 110", got)
+	if got := f32(pose, 0); math.Abs(got-138) > 0.01 {
+		t.Fatalf("兜底偏航 90 度时落点 x=%f，期望 138", got)
 	}
 	if got := f32(pose, 2); math.Abs(got-100) > 0.01 {
 		t.Fatalf("兜底偏航 90 度时落点 z=%f，期望 100", got)
@@ -575,14 +652,12 @@ func TestDynamicHanditemThrowLandingOverridesPoseBlock(t *testing.T) {
 	}
 }
 
-// TestDynamicHanditemThrowLandingCell 锁 handitem_throw_land_cell：
-// 开开关后窝账格子跟着真实落点走，不再是上次抛竿的落点格。
+// 已知抛竿方向时，默认按 805.f0 的投距落账。
 func TestDynamicHanditemThrowLandingCell(t *testing.T) {
 	t.Parallel()
 	srv, _ := newRigTestServer(t)
 	registerDynamicProtocolHandlers(srv.dispatch)
 	setWeatherTestTunable(t, srv, "groundbait_enabled", "1")
-	setWeatherTestTunable(t, srv, "handitem_throw_land_cell", "1")
 	ctx := context.Background()
 	const uid = int64(1000001)
 	hand, err := srv.CreateItem(ctx, uid, "wh_pc_gb", "backpack", 1)
@@ -613,12 +688,21 @@ func TestDynamicHanditemThrowLandingCell(t *testing.T) {
 		`SELECT bx,bz FROM groundbait_deposit WHERE uid=?`, uid).Scan(&cellX, &cellZ); err != nil {
 		t.Fatalf("弹弓投放没落账: %v", err)
 	}
-	castCell := int64(600 / groundbaitCellSizeM)
-	landCell := int64(110 / groundbaitCellSizeM)
-	if cellZ == castCell {
-		t.Fatalf("窝账仍记在抛竿落点格 %d,%d，land_cell 开关应该改掉它", cellX, cellZ)
+	wantX, wantZ := groundbaitCell(100, 138)
+	if cellX != wantX || cellZ != wantZ {
+		t.Fatalf("窝账格 %d,%d，期望落点格 %d,%d", cellX, cellZ, wantX, wantZ)
 	}
-	if cellZ != landCell {
-		t.Fatalf("窝账格 %d,%d，期望落点格 %d", cellX, cellZ, landCell)
+
+	setWeatherTestTunable(t, srv, "handitem_throw_land_cell", "0")
+	hctx := dynamicTestCtx(srv, req)
+	hctx.CallID = 2
+	if _, ok := hDynamicHanditemThrow(hctx); !ok {
+		t.Fatal("13/5 第二发未处理")
+	}
+	wantX, wantZ = groundbaitCell(100, 600)
+	var count int
+	if err := srv.DB.SQL.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM groundbait_deposit WHERE uid=? AND bx=? AND bz=?`, uid, wantX, wantZ).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("显式关闭距离落账后应有一发落在浮标格，实得 %d: %v", count, err)
 	}
 }

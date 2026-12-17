@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"rf4server/internal/proto"
+	"rf4server/internal/store"
 	"rf4server/internal/wiregen"
 )
 
@@ -57,13 +58,6 @@ func hDynamicHanditemThrow(ctx *Ctx) ([]byte, bool) {
 		dist = math.Max(1, math.Min(150, dist))
 	}
 
-	// handitem_throw_dist_force：用服务端定的抛投距离覆盖客户端报上来的 f0。
-	// 实测客户端 13/5 的 f0 恒为 10.0，力度与朝向都没进包（f10 位置块全零），
-	// 所以这一发的飞行距离只能由服务端下发。缺省 0=沿用客户端值，仅供单变量实测。
-	clientDist := dist
-	if forced := srv.tunableF("handitem_throw_dist_force", 0); forced > 0 && dist > 0 {
-		dist = math.Max(1, math.Min(150, forced))
-	}
 	if srv.tunableF("handitem_throw_debug", 0) != 0 {
 		if target := findThrowTarget(ctx.Tree); target != nil {
 			ctx.Log.Info("13/5 目标原始字段", "tree", debugThrowTree(target, 0))
@@ -76,28 +70,32 @@ func hDynamicHanditemThrow(ctx *Ctx) ([]byte, bool) {
 			break
 		}
 	}
-	// 投弹前读取真正被消耗的弹药子实例，配方查询必须绑定这个 GUID。
+	// 同一次读取确定投掷工具和装填引用，配方仍绑定实际消耗的子实例。
+	dbctx := ctx.Sess.pushCtx()
+	var hand *store.Item
+	if dist > 0 && handGUID != "" && handGUID != zeroGUID {
+		if row, err := srv.DB.GetItemByGUID(dbctx, handGUID); err == nil && row != nil && row.UID == ctx.Sess.Userid {
+			hand = row
+		}
+	}
+	clientDist := dist
+	dist = srv.handitemThrowDistance(dbctx, hand, clientDist)
 	baitItemID, baitGUID := "", ""
-	if handGUID != "" && handGUID != zeroGUID {
-		if loaded := srv.handitemLoadedGuid(ctx.Sess.pushCtx(), handGUID); loaded != "" && loaded != zeroGUID {
-			if row, rerr := srv.DB.GetItemByGUID(ctx.Sess.pushCtx(), loaded); rerr == nil && row != nil {
-				baitItemID, baitGUID = row.ItemID, row.GUID
-			}
+	if loaded := handitemLoadedGUIDFromRow(hand); loaded != "" {
+		if row, rerr := srv.DB.GetItemByGUID(dbctx, loaded); rerr == nil && row != nil {
+			baitItemID, baitGUID = row.ItemID, row.GUID
 		}
 	}
 	var upserts []*proto.Value
 	var removed []string
 	consumed := false
-	if dist > 0 && handGUID != "" && handGUID != zeroGUID {
-		got := srv.consumeHanditemLoadedForThrow(ctx.Sess.pushCtx(), handGUID)
+	if hand != nil {
+		got := srv.consumeHanditemLoadedForThrow(dbctx, handGUID)
 		upserts = got.upserts
 		removed = got.removed
 		consumed = got.consumed
 	}
-	// 窝料系统：这一弹的饵落到落点格子里（通道=catapult）。落点只有距离，
-	// 世界坐标取服务端已经存下的本次抛竿落点。
-	// 落点：世界坐标 + 朝向。805 里没有独立坐标字段，客户端读的是 f2 那五个 float，
-	// 所以这一发落在这里统一算，窝账格子与下发给客户端的落点用的是同一个值。
+	// 13/5 没有瞄准方向。用上次抛竿方向和 805.f0 的实际下发距离估算落点。
 	var land throwLanding
 	if dist > 0 {
 		if uid := ctx.Sess.Userid; uid != 0 {
@@ -114,7 +112,7 @@ func hDynamicHanditemThrow(ctx *Ctx) ([]byte, bool) {
 			if st != nil {
 				st.mu.Lock()
 				gbLoc, gbSpot := st.Loc, st.Spot
-				gbX, gbZ, gbHas, gbSrc := groundbaitThrowCell(srv, st, throwLandingIfOn(srv, land))
+				gbX, gbZ, gbHas, gbSrc := groundbaitThrowCell(srv, st, throwLandingIfOn(srv, land, dist != clientDist))
 				st.mu.Unlock()
 				// 落点来源进日志：窝到底记在浮标格、玩家脚下格还是算出来的格，
 				// 现场一眼能分清楚，调参不用再猜。
@@ -987,9 +985,14 @@ func normalizeDynamicGUID(g string) string {
 	return ""
 }
 
-// throwLandingIfOn 只在开关打开时把算出来的落点交给选格逻辑，关掉即原样退回。
-func throwLandingIfOn(s *Server, land throwLanding) *throwLanding {
-	if s.tunableF("handitem_throw_land_cell", 0) == 0 || !land.OK {
+// 服务端修正投距且能从玩家和浮标位置推算方向时，默认按修正后的距离落账。
+// 缺少方向时不把兜底偏航当作真实朝向。显式配置 0/1 仍优先。
+func throwLandingIfOn(s *Server, land throwLanding, adjusted bool) *throwLanding {
+	defaultOn := 0.0
+	if adjusted && land.Direction == "cast" {
+		defaultOn = 1
+	}
+	if !land.OK || s.tunableF("handitem_throw_land_cell", defaultOn) == 0 {
 		return nil
 	}
 	return &land
