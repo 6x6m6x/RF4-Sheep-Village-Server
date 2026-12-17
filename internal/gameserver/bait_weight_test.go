@@ -22,6 +22,9 @@ func seedBaitWeightTest(t *testing.T) (*Server, *store.DB) {
 		`INSERT INTO companion_bait_fish(bait_id,fish_key,tier,evidence) VALUES('rule_worm','c.roach',3,10),('rule_other','c.roach',1,1)`,
 		`INSERT INTO item_def(numeric_id,item_id,category,attrs_json) VALUES(999805,'rule_neutral',27,'{"fopbhlmkcpe":6}')`,
 		`INSERT INTO item_catalog(item_id,name_zh) VALUES('rule_neutral','蚯蚓')`,
+		// 静态规则用中文饵名匹配；测试库自带空 item_catalog，需补上实际饵名，
+		// 否则底钓「底钓只吃」闸会把所有饵都判死。
+		`INSERT OR REPLACE INTO item_catalog(item_id,name_zh) VALUES('worm_01','蚯蚓'),('bloodworm','红虫'),('fly','苍蝇')`,
 	} {
 		if _, err := db.SQL.Exec(query); err != nil {
 			t.Fatal(err)
@@ -143,7 +146,7 @@ func TestBaitWeightReadsLivePrimaryAndSecondaryBaits(t *testing.T) {
 			if err := db.TunableSet(t.Context(), "bait_pref_weight_shift", "2", "test"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.SQL.Exec(`INSERT OR REPLACE INTO companion_bait_fish(bait_id,fish_key,tier,evidence) VALUES('worm_01','c.roach',1,1),('muckworm','c.roach',3,10),('fly','c.roach',1,1)`); err != nil {
+			if _, err := db.SQL.Exec(`INSERT OR REPLACE INTO companion_bait_fish(bait_id,fish_key,tier,evidence) VALUES('worm_01','c.roach',1,1),('bloodworm','c.roach',3,10),('fly','c.roach',1,1)`); err != nil {
 				t.Fatal(err)
 			}
 			setBaitRuleSwitch(t, s, strict)
@@ -166,13 +169,13 @@ func TestBaitWeightReadsLivePrimaryAndSecondaryBaits(t *testing.T) {
 			cache := newFishingRollCache()
 			mean := func() float64 {
 				return sampleBaitWeightMean(t, s, 400, 3200, cache, func() *RolledFish {
-					// 客户端缓存仍报高档饵，体重应读取当前实际饵位。
-					return s.rollFishForRig(t.Context(), testUID, rod.GUID, "level_900_rules", "muckworm", neutralFishingSkillBonus(), fishRollContext{cache: cache})
+					// 客户端仍报旧高档饵（红虫在新规则里已不归常见拟鲤，用规则内的红虫验证实时饵位），体重应读取当前实际饵位。
+					return s.rollFishForRig(t.Context(), testUID, rod.GUID, "level_900_rules", "bloodworm", neutralFishingSkillBonus(), fishRollContext{cache: cache})
 				})
 			}
 			mount("worm_01", 350)
 			neutral := mean()
-			secondary := mount("muckworm", 351)
+			secondary := mount("bloodworm", 351)
 			combined := mean()
 			mount("fly", 350)
 			if result := s.rigRemoveItemComponent(t.Context(), testUID, rod.GUID, secondary); result == nil {
@@ -186,7 +189,7 @@ func TestBaitWeightReadsLivePrimaryAndSecondaryBaits(t *testing.T) {
 			if combined < neutral*1.08 || math.Abs(changed-neutral) > neutral*0.35 {
 				t.Fatalf("live bait slots ignored: original=%.2f combined=%.2f changed=%.2f", neutral, combined, changed)
 			}
-			mount("muckworm", 350)
+			mount("bloodworm", 350)
 			if primary := mean(); primary < changed*1.08 {
 				t.Fatalf("primary replacement did not update weight: before=%.2f after=%.2f", changed, primary)
 			}

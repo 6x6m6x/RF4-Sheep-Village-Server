@@ -137,6 +137,12 @@ func TestLureGateDisabledWithShareThresholdsRestoresLegacy(t *testing.T) {
 	setWeatherTestTunable(t, s, "bait_share_medium", "0")
 	setWeatherTestTunable(t, s, "bait_share_tail", "0")
 	setLureShare(s, map[string]float64{"n.pike": 0.2, "freshwater_mussel": 0.2})
+	// 新静态表里珠蚌明确写了不吃拟饵，会在禁饵闸直接出池，遮住拟饵门回滚这件事。
+	// 用后台覆盖还原旧规则（allow 各类饵、无 deny），让开关成为唯一变量。
+	s.baitOvCache = map[string]baitOverrideEntry{
+		"珠蚌": {rule: fishBaitRule{allow: []string{"各类饵"}}},
+	}
+	s.baitOvAt = time.Now()
 
 	for _, fish := range []string{"n.pike", "freshwater_mussel"} {
 		keys, _ := s.filterFishBaitSet("rules-test", []string{"rule_lure"}, []string{fish}, []float64{1}, time.Now())
@@ -170,6 +176,11 @@ func TestLureGateAnyZeroThresholdDisablesWholeGate(t *testing.T) {
 			setBaitShareGate(t, s, tc.strong, tc.medium, tc.tail)
 			// 鱼种级拟饵占比 0.2%：分级开启时会被 <1% 直接出池。
 			setLureShare(s, map[string]float64{"n.pike": 0.2, "freshwater_mussel": 0.2})
+			// 同上：珠蚌静态规则现已禁拟饵，用覆盖还原旧规则隔离硬排除开关。
+			s.baitOvCache = map[string]baitOverrideEntry{
+				"珠蚌": {rule: fishBaitRule{allow: []string{"各类饵"}}},
+			}
+			s.baitOvAt = time.Now()
 
 			for _, fish := range []string{"n.pike", "freshwater_mussel"} {
 				keys, _ := s.filterFishBaitSet("rules-test", []string{"rule_lure"}, []string{fish}, []float64{1}, time.Now())

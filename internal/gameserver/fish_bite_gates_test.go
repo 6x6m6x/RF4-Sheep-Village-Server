@@ -78,7 +78,12 @@ func TestBiteGateLayerFloor(t *testing.T) {
 	setBaitRuleTunable(t, s, "skip_layer_factor", "0")
 	defer setBaitRuleTunable(t, s, "skip_layer_factor", "1")
 	// 模板库只带 item_def，名册表为空；补中文名供双票解析攻略规则。
-	if _, err := db.SQL.Exec(`INSERT INTO loc_fish(loc,fish_key,name_zh,catches) VALUES('gates-test','vjun','泥鳅',1),('gates-test','crucian','银鲫',1),('gates-test','burbot','江鳕',1)`); err != nil {
+	if _, err := db.SQL.Exec(`INSERT INTO loc_fish(loc,fish_key,name_zh,catches) VALUES('gates-test','vjun','泥鳅鱼',1),('gates-test','crucian','银鲫',1),('gates-test','burbot','江鳕',1)`); err != nil {
+		t.Fatal(err)
+	}
+	// 新静态表里泥鳅鱼只认红蚯蚓/红虫等虫饵，旧的 rule_worm(蚯蚓)已不在白名单。
+	if _, err := db.SQL.Exec(`INSERT INTO item_def(numeric_id,item_id,category,attrs_json) VALUES(999831,'rule_redworm',27,'{"fopbhlmkcpe":2}');
+		INSERT INTO item_catalog(item_id,name_zh) VALUES('rule_redworm','红虫')`); err != nil {
 		t.Fatal(err)
 	}
 	setBiteGateSwitch(t, s, "1")
@@ -108,7 +113,7 @@ func TestBiteGateLayerFloor(t *testing.T) {
 		t.Fatalf("perch at surface must hit floor, got %v", w)
 	}
 	// 泥鳅（v4.1 带 0.525~0.975）浮钓近底（400cm→0.8）：带内不受影响。
-	if w := run(fishRollContext{rigType: 1, depthCM: 400, measuredWaterDepthM: 5, baits: []string{"rule_worm"}, now: time.Now()}, "vjun"); w != 1 {
+	if w := run(fishRollContext{rigType: 1, depthCM: 400, measuredWaterDepthM: 5, baits: []string{"rule_redworm"}, now: time.Now()}, "vjun"); w != 1 {
 		t.Fatalf("loach near bottom must keep full weight, got %v", w)
 	}
 	// 底钓（0.93）对鲤科/底栖带鱼零误伤：鲫鱼带 0.54~0.98 在容差内。

@@ -113,8 +113,9 @@ func TestBaitPrefsAPI(t *testing.T) {
 	if allow, _ := roach["allow"].([]any); len(allow) == 0 {
 		t.Fatal("规则允许列表为空")
 	}
-	if deny, _ := roach["deny"].([]any); len(deny) == 0 {
-		t.Fatal("规则应含'不吃拟饵/饵鱼类'")
+	// 补全后的常见拟鲤吃列以天然饵为主、不在 VD 禁拟饵名册，规则无 deny 段。
+	if deny, _ := roach["deny"].([]any); len(deny) != 0 {
+		t.Fatalf("新表常见拟鲤不应有 deny，实得 %v", deny)
 	}
 	if t3, _ := roach["tier3"].(float64); t3 != 1 {
 		t.Fatalf("c.roach tier3 应为 1，实得 %v", roach["tier3"])

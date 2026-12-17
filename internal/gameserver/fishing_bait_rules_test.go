@@ -17,8 +17,7 @@ import (
 )
 
 func TestFishBaitRuleParsingAndTypes(t *testing.T) {
-	// 252 条：哲罗鱼那份规则只列了本地不存在的「松鼠假饵/老鼠假饵」，但保留它
-	// 是刻意的——「有规则但一款饵都没匹配上」会走证据兜底，行为与删规则不同。
+	// 252 条：251 条补全表 + 旧表独有「隆头鳟」保留行。
 	if len(fishBaitRules) != 252 {
 		t.Fatalf("rules=%d", len(fishBaitRules))
 	}
@@ -26,9 +25,8 @@ func TestFishBaitRuleParsingAndTypes(t *testing.T) {
 		t.Fatal("fish alias mismatch")
 	}
 	roach := fishBaitRules[ruleName("常见拟鲤")]
-	// 常见拟鲤官方记录里 3.6% 是拟饵（Nasty worm/Spiker 等），规则不再整体禁拟饵，
-	// 只保留「饵鱼类」这一条排除。
-	if len(roach.deny) != 1 || roach.deny[0] != "饵鱼类" {
+	// 补全后的表：常见拟鲤不在 VD 禁拟饵名册里，吃列也没写拟饵，故无 deny 段。
+	if len(roach.deny) != 0 {
 		t.Fatalf("exclusions=%v", roach.deny)
 	}
 	for _, tt := range []struct {
@@ -162,14 +160,10 @@ func TestFishBaitSwitchFiltersAndRestoresLegacy(t *testing.T) {
 	if s.rollFish("unknown-map", "rule_worm") == nil {
 		t.Fatal("bait-only rules must retain water-wide fallback")
 	}
-	// 实钓证据可补充未列出的搭配，但不能绕过明确不吃拟饵的规则。
-	for _, bait := range []string{"rule_lure", "rule_other"} {
-		if _, err := db.SQL.Exec(`INSERT INTO companion_bait_fish(bait_id,fish_key,tier,evidence) VALUES(?,'c.roach',1,1)`, bait); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if s.rollFish("level_900_rules", "rule_lure") == nil {
-		t.Fatal("lure should be reachable after official-share correction")
+	// 实钓证据可补充新规则表未列出的搭配。补全后的常见拟鲤吃列以天然饵为主、
+	// 不写拟饵也不在禁拟饵名册里，rule_other 的证据应能把它拉回判鱼池。
+	if _, err := db.SQL.Exec(`INSERT INTO companion_bait_fish(bait_id,fish_key,tier,evidence) VALUES('rule_other','c.roach',1,1)`); err != nil {
+		t.Fatal(err)
 	}
 	if f := s.rollFish("level_900_rules", "rule_other"); f == nil {
 		t.Fatalf("evidence ignored: %+v", f)
@@ -548,5 +542,79 @@ func TestRuleConditionAllowsChartZoneAndMotionEvidence(t *testing.T) {
 	}
 	if !ruleConditionAllows(boatRule, fishRollContext{lureBait: true, boatKnown: true, onBoat: true}) {
 		t.Fatal("拟饵在确认在船上时应放行")
+	}
+}
+
+// TestFishBaitRuleTermsAreRealProducts 表级防回归：规则文本里的饵名必须是游戏内
+// 真实商品名或既有别名，不能出现对静态库零命中的「死词」（PR 审核 P1/P2）。
+// 死词写了等于没写——会让鱼的静态白名单比表意更窄。这里用一份从静态库实测
+// 得出的代表性商品集合验证关键改写确实可命中，并禁止几个已知死词回潮。
+func TestFishBaitRuleTermsAreRealProducts(t *testing.T) {
+	// 已知死词：曾在补全表里出现、但对全库商品零命中，已按真实名改写/剔除。
+	dead := []string{
+		"中立类", "拟真龙虾软饵类", "磷虾", "鲈鱼", "浮游幼虫",
+		"RealSquid 26系列饵", "Natural Squid 23 系列饵", "Salmon T1 Shad 12 系列",
+		"Spiker #2 系列饵", "Balsa Hijacker slim 9SP 系列",
+		"松鼠假饵", "老鼠假饵", "吸引成分", "硅胶海虫", "八爪鱼", "巨大软饵", "柳叶亮片", "维基虫",
+		"梭鲈饵", // 只能出现在吃列（路亚）；底钓名单里是 cat17 拟饵，必须剔除
+	}
+	// 按 token 精确匹配（以 / 和全角括号分段），避免「磷虾」误配「海洋的磷虾」、
+	// 「鲈鱼」误配鱼种名「梭鲈鱼」。
+	tokenize := func(s string) []string {
+		s = strings.NewReplacer("（", "/", "）", "/", "；", "/").Replace(s)
+		return strings.Split(s, "/")
+	}
+	for _, line := range strings.Split(fishBaitRuleText, "\n") {
+		if !strings.Contains(line, "  吃 ") {
+			continue
+		}
+		name := strings.SplitN(line, "  吃 ", 2)[0]
+		eatPart, onlyPart, hasOnly := strings.Cut(line, "底钓只吃")
+		all := tokenize(eatPart)
+		if hasOnly {
+			all = append(all, tokenize(onlyPart)...)
+		}
+		set := map[string]bool{}
+		for _, tk := range all {
+			set[strings.TrimSpace(tk)] = true
+		}
+		for _, term := range dead {
+			if term == "梭鲈饵" {
+				continue // 吃列允许（路亚鱼吃拟饵），只单独查底钓
+			}
+			if set[term] {
+				t.Errorf("%s：规则里出现死词 %q，应改用游戏内真实商品名", name, term)
+			}
+		}
+		if hasOnly {
+			for _, tk := range tokenize(onlyPart) {
+				if strings.TrimSpace(tk) == "梭鲈饵" {
+					t.Errorf("%s：底钓名单残留拟饵 梭鲈饵", name)
+				}
+			}
+		}
+	}
+
+	// 改写后的真实名必须对静态库代表商品命中（names 取自 item_catalog）。
+	for _, tc := range []struct {
+		term string
+		bait ruleBait
+	}{
+		{"中性", ruleBait{name: "中性的 10", category: 27, baitType: 6}},
+		{"海洋的磷虾", ruleBait{name: "海洋的磷虾 12", category: 27, baitType: 6}},
+		{"Lobster", ruleBait{name: "Lobster 2.5 001", category: 17, lureType: 3}},
+		{"RealSquid - 26", ruleBait{name: "RealSquid - 26 - 01", category: 17, lureType: 3}},
+		{"Natural Squid - 23", ruleBait{name: "Natural Squid - 23 - 01", category: 17, lureType: 3}},
+		{"Salmon T1 Shad", ruleBait{name: "Salmon T1 Shad 12 001", category: 17, lureType: 2}},
+		{"Spiker", ruleBait{name: "Spiker #2 001", category: 17, lureType: 1}},
+		{"Hijacker slim 9SP", ruleBait{name: "Hijacker slim 9SP-001", category: 17, lureType: 2}},
+		{"Squirrel", ruleBait{name: "Squirrel 30", category: 17, lureType: 1}},
+		{"Mouse Black-Gray", ruleBait{name: "Mouse Black-Gray 20", category: 17, lureType: 1}},
+		{"海沙蠋", ruleBait{name: "海沙蠋", category: 27, baitType: 6}},
+		{"Jiggmeister DC 110", ruleBait{name: "Jiggmeister DC 110", category: 17, lureType: 5}},
+	} {
+		if !tc.bait.matches(tc.term) {
+			t.Errorf("真实商品 %q 未被规则词 %q 命中", tc.bait.name, tc.term)
+		}
 	}
 }
