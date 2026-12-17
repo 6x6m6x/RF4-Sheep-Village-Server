@@ -1,6 +1,7 @@
 package gameserver
 
 import (
+	"database/sql"
 	"fmt"
 	"reflect"
 	"testing"
@@ -264,6 +265,181 @@ func TestSlotBaitRefillStandaloneHookAndHookRemoval(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestSlotBaitRefillPVAStaysWithSelectedStack(t *testing.T) {
+	s, db := newRigTestServer(t)
+	ctx := t.Context()
+	const uid = 1000001
+	rod := baitTestRod(t, s)
+	other, err := s.CreateItem(ctx, uid, "pva_stick_s", "backpack", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 两组都没有材料索引，确保按入库顺序挑选时会误取另一组。
+	if _, err := db.SQL.ExecContext(ctx, "UPDATE item SET created_ts=1 WHERE guid=?", other.GUID); err != nil {
+		t.Fatal(err)
+	}
+	source, child := baitTestMount(t, s, rod, "pva_stick_s", 3, 0)
+	for i := 1; i <= 3; i++ {
+		if _, err := s.consumeBaitEvent(ctx, uid, rod, fmt.Sprintf("pva-%d", i), []string{child}, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.reloadBaitForCast(ctx, uid, rod); err != nil {
+			t.Fatal(err)
+		}
+		if row, err := db.GetItemByGUID(ctx, other.GUID); err != nil || row == nil || row.Qty != 5 {
+			t.Fatalf("cast %d changed another PVA stack: %+v %v", i, row, err)
+		}
+		comps := s.storedRigComponents(ctx, rod)
+		keys := rigCompKeysOfCategory(comps, catPVAStick)
+		if i == 3 {
+			if len(keys) != 0 {
+				t.Fatal("PVA slot should stay empty after the selected stack runs out")
+			}
+			break
+		}
+		if len(keys) != 1 {
+			t.Fatalf("cast %d: expected one mounted PVA, got %d", i, len(keys))
+		}
+		child = comps[keys[0]].GUID
+		if i == 1 {
+			if row, err := db.GetItemByGUID(ctx, child); err != nil || row == nil || splitSourceGUID(row) != source {
+				t.Fatalf("wrong PVA source: %+v %v", row, err)
+			}
+		}
+	}
+}
+
+func TestSlotBaitRefillPVAMatchesEmbeddedRecipe(t *testing.T) {
+	s, db := newRigTestServer(t)
+	ctx := t.Context()
+	const uid = 1000001
+	rod := baitTestRod(t, s)
+	makeStack := func(mats ...string) string {
+		t.Helper()
+		row := feedTestSeed(t, s, uid, "pva_stick_s", 1, []string{"feed_dry", "hvz_pva_material"})
+		tx, err := beginEconomyTx(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := s.savePVARecipeTx(ctx, tx, row, nil, mats); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE item SET fields_json=? WHERE guid=?", row.FieldsJSON, row.GUID); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		return row.GUID
+	}
+	other := makeStack("mix_groundcrackers", "feedadds_cookies")
+	selected := makeStack("mix_groundpeas", "feedadds_corn", "feedadds_cookies")
+	same := makeStack("mix_groundpeas", "feedadds_cookies", "feedadds_corn")
+	// 损坏的候选排在可用同款之前，不能阻断补装，也不能被当成同款。
+	badFields := makeStack("mix_groundpeas")
+	shortFeed := makeStack("mix_groundpeas")
+	badMats := feedTestSeed(t, s, uid, "pva_stick_s", 1, []string{"mix_groundpeas"})
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE item SET created_ts=1, fields_json=CASE guid
+		WHEN ? THEN '{' WHEN ? THEN json_set(fields_json,'$[1].v.fields',json('[]')) ELSE fields_json END
+		WHERE guid IN (?,?,?)`, badFields, shortFeed, badFields, shortFeed, badMats.GUID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE groundbait_recipe SET mats_json='[' WHERE instance_guid=?`, badMats.GUID); err != nil {
+		t.Fatal(err)
+	}
+	mount := s.rigSetComponent(ctx, uid, rod, catPVAStick, selected, 0,
+		rigSetOpts{ParentType: familyRod, EnforceCategory: true, SplitStack: true})
+	if mount.Rejected || mount.MountedGUID == "" {
+		t.Fatalf("mount PVA: %+v", mount)
+	}
+	child := mount.MountedGUID
+	for i := 0; i < 2; i++ {
+		if _, err := s.consumeBaitEvent(ctx, uid, rod, fmt.Sprintf("match-%d", i), []string{child}, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.reloadBaitForCast(ctx, uid, rod); err != nil {
+			t.Fatal(err)
+		}
+		comps := s.storedRigComponents(ctx, rod)
+		keys := rigCompKeysOfCategory(comps, catPVAStick)
+		if len(keys) != 1-i {
+			t.Fatalf("cast %d: got %d PVA sticks", i, len(keys))
+		}
+		if i == 0 {
+			child = comps[keys[0]].GUID
+		}
+	}
+	if row, err := db.GetItemByGUID(ctx, same); err != sql.ErrNoRows || row != nil {
+		t.Fatalf("matching stack not consumed: %+v %v", row, err)
+	}
+	for _, guid := range []string{other, badFields, shortFeed, badMats.GUID} {
+		if row, err := db.GetItemByGUID(ctx, guid); err != nil || row == nil || row.Qty != 1 {
+			t.Fatalf("unexpected PVA consumed: %s %+v %v", guid, row, err)
+		}
+	}
+	var pending int
+	if err := db.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM rod_setting WHERE guid=? AND key LIKE 'refill:%'`, rod).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("unmatched PVA request retained: %d %v", pending, err)
+	}
+}
+
+func TestSlotBaitRefillPVACrushedBoilSource(t *testing.T) {
+	s, db := newRigTestServer(t)
+	feed, err := s.newFeedRecipe(t.Context(), db.SQL, []string{"mix_groundpeas", "crushed_boils"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pvaIngredients(feed)) != 0 {
+		t.Fatal("unknown crushed boil source must not match across stacks")
+	}
+	source := &feed.Fields[2].Val.Items[0].Fields[1]
+	red, other := "boil_red", "boils_hvz_sc10"
+	source.Str = &red
+	first := pvaIngredients(feed)
+	source.Str = &other
+	second := pvaIngredients(feed)
+	if len(first) == 0 || len(second) == 0 || reflect.DeepEqual(first, second) {
+		t.Fatal("different crushed boil sources must distinguish PVA recipes")
+	}
+}
+
+func TestSlotBaitRefillPVALegacyRecipe(t *testing.T) {
+	for _, tc := range []struct {
+		name, recipe string
+		wantMounted  int
+	}{
+		{"vending", `["mix_groundpeas","feedadds_corn","aroma_vanila","hvz_pva_material"]`, 1},
+		{"unknown dry mix", `["feed_dry","hvz_pva_material"]`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db := newRigTestServer(t)
+			ctx := t.Context()
+			const uid = 1000001
+			rod := baitTestRod(t, s)
+			_, child := baitTestMount(t, s, rod, "pva_stick_s", 1, 0)
+			if _, err := s.consumeBaitEvent(ctx, uid, rod, "legacy", []string{child}, true); err != nil {
+				t.Fatal(err)
+			}
+			// 旧记录只存 recipe。候选材料顺序不同，不能直接比较 JSON 字符串。
+			if _, err := db.SQL.ExecContext(ctx, `UPDATE rod_setting SET value=json_set(
+				json_remove(value,'$.pva_source','$.pva_ingredients'),'$.recipe',?)
+				WHERE guid=? AND key LIKE 'refill:%'`, tc.recipe, rod); err != nil {
+				t.Fatal(err)
+			}
+			feedTestSeed(t, s, uid, "pva_stick_s", 1, []string{"aroma_vanila", "feedadds_corn", "mix_groundpeas", "hvz_pva_material"})
+			feedTestSeed(t, s, uid, "pva_stick_s", 1, []string{"feed_dry", "hvz_pva_material"})
+			if _, err := s.reloadBaitForCast(ctx, uid, rod); err != nil {
+				t.Fatal(err)
+			}
+			keys := rigCompKeysOfCategory(s.storedRigComponents(ctx, rod), catPVAStick)
+			if len(keys) != tc.wantMounted {
+				t.Fatalf("mounted PVA count: got %d, want %d", len(keys), tc.wantMounted)
+			}
+		})
 	}
 }
 

@@ -5,25 +5,86 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
+	"rf4server/internal/proto"
 	"rf4server/internal/store"
 )
 
 // slotBaitRefill 保留实际挂载槽位，包括食笼内的窝料。
 // 自制窝料同时匹配配方，不能只按共用的物品定义替换。
 type slotBaitRefill struct {
-	Owner     string  `json:"owner"`
-	NumericID int64   `json:"numeric_id"`
-	Recipe    string  `json:"recipe"`
-	Slot      rigComp `json:"slot"`
-	RigType   int64   `json:"rig_type"`
-	Hook      string  `json:"hook,omitempty"`
-	Lure      string  `json:"lure,omitempty"`
-	Feeder    string  `json:"feeder,omitempty"`
+	Owner          string      `json:"owner"`
+	NumericID      int64       `json:"numeric_id"`
+	Recipe         string      `json:"recipe"`
+	PVASource      string      `json:"pva_source,omitempty"`
+	PVAIngredients [][3]string `json:"pva_ingredients,omitempty"`
+	Slot           rigComp     `json:"slot"`
+	RigType        int64       `json:"rig_type"`
+	Hook           string      `json:"hook,omitempty"`
+	Lure           string      `json:"lure,omitempty"`
+	Feeder         string      `json:"feeder,omitempty"`
 }
 
-func rememberBaitRefillTx(ctx context.Context, tx *sql.Tx, rod, bait *store.Item, slots map[int64]rigComp) error {
+// PVA 的制作记录可能只含干混合和网袋。按客户端展示的配方比较，
+// 保留碎饵来源，忽略干混合实例 GUID、制作时间和添加剂排列顺序。
+func pvaIngredients(feed *proto.Value) [][3]string {
+	if feed == nil || feed.Kind != proto.KindObj || feed.TypeID != 120 || len(feed.Fields) < 12 ||
+		!validFeedArray(feed.Fields[0].Val, "50", 121) || len(feed.Fields[0].Val.Items) == 0 ||
+		!validFeedArray(feed.Fields[1].Val, "52", 123) || !validFeedArray(feed.Fields[2].Val, "51", 122) {
+		return nil
+	}
+	var ingredients [][3]string
+	for i, group := range []string{"mix", "aroma", "add"} {
+		for _, item := range feed.Fields[i].Val.Items {
+			if len(item.Fields) == 0 || item.Fields[0].StrOr() == "" {
+				return nil
+			}
+			part := [3]string{group, item.Fields[0].StrOr()}
+			if len(item.Fields) > 1 {
+				part[2] = item.Fields[1].StrOr()
+			}
+			if part[1] == "crushed_boils" && part[2] == "" {
+				return nil // 旧碎饵缺少原饵名称，不能确定口味相同。
+			}
+			ingredients = append(ingredients, part)
+		}
+	}
+	slices.SortFunc(ingredients, func(a, b [3]string) int { return slices.Compare(a[:], b[:]) })
+	return ingredients
+}
+
+// 旧版贩卖机的补装记录和无内嵌配方的成品可能仍有完整材料。
+func (s *Server) legacyPVAIngredientsTx(ctx context.Context, tx *sql.Tx, raw string) ([][3]string, error) {
+	mats := groundbaitDecodeMaterials(raw)
+	if len(mats) == 0 {
+		return nil, nil
+	}
+	feed, err := s.newFeedRecipe(ctx, tx, mats)
+	if err != nil {
+		return nil, err
+	}
+	return pvaIngredients(feed), nil
+}
+
+func (s *Server) pvaIngredientsTx(ctx context.Context, tx *sql.Tx, row *store.Item) ([][3]string, error) {
+	fields, err := FieldsFromJSON(row.FieldsJSON)
+	if err != nil || row.TypeID != 145 || len(fields) < 2 {
+		return nil, nil // 不可识别的库存不能阻断后面的同款。
+	}
+	if feed := fields[1].Val; feed != nil && feed.Kind != proto.KindNull {
+		return pvaIngredients(feed), nil
+	}
+	var raw string
+	err = tx.QueryRowContext(ctx, `SELECT mats_json FROM groundbait_recipe WHERE instance_guid=?`, row.GUID).Scan(&raw)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, err
+	}
+	return s.legacyPVAIngredientsTx(ctx, tx, raw)
+}
+
+func (s *Server) rememberBaitRefillTx(ctx context.Context, tx *sql.Tx, rod, bait *store.Item, slots map[int64]rigComp) error {
 	owner := rod
 	if bait.RigGUID != rod.GUID {
 		var err error
@@ -47,13 +108,19 @@ func rememberBaitRefillTx(ctx context.Context, tx *sql.Tx, rod, bait *store.Item
 	}
 	_, rt, _ := rigIdentity(protoFieldAt(fields, owner.WireClass, csRigObject))
 	r := slotBaitRefill{Owner: owner.GUID, NumericID: bait.NumericID, Slot: slot, RigType: rt}
+	if slot.Category == catPVAStick {
+		r.PVASource = splitSourceGUID(bait)
+		r.PVAIngredients, err = s.pvaIngredientsTx(ctx, tx, bait)
+		if err != nil {
+			return err
+		}
+	} else if err := tx.QueryRowContext(ctx, `SELECT mats_json FROM groundbait_recipe WHERE instance_guid=?`, bait.GUID).Scan(&r.Recipe); err != nil && err != sql.ErrNoRows {
+		return err
+	}
 	if slot.Category == catGroundbaitMix {
 		if feeders := rigCompKeysOfCategory(slots, 31); len(feeders) == 1 {
 			r.Feeder = slots[feeders[0]].GUID
 		}
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT mats_json FROM groundbait_recipe WHERE instance_guid=?`, bait.GUID).Scan(&r.Recipe); err != nil && err != sql.ErrNoRows {
-		return err
 	}
 	if slot.Category == catBait {
 		// 先保留已选钩位；没有记录时只推断唯一直属钩或唯一拟饵的活动钩。
@@ -117,6 +184,51 @@ func rememberBaitRefillTx(ctx context.Context, tx *sql.Tx, rod, bait *store.Item
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM rod_setting WHERE guid=? AND key=?`, rod.GUID, "bait_hook:"+bait.GUID)
 	return err
+}
+
+func (s *Server) refillSourceTx(ctx context.Context, tx *sql.Tx, uid int64, r slotBaitRefill) (*store.Item, error) {
+	const query = `SELECT ` + txItemCols + ` FROM item WHERE uid=? AND numeric_id=? AND container='backpack' AND COALESCE(rig_guid,'')='' AND qty>0`
+	if r.Slot.Category != catPVAStick {
+		return scanTxItem(tx.QueryRowContext(ctx, query+` AND COALESCE((SELECT mats_json FROM groundbait_recipe WHERE instance_guid=item.guid),'')=? ORDER BY created_ts,guid LIMIT 1`, uid, r.NumericID, r.Recipe))
+	}
+	if r.PVASource != "" {
+		source, err := scanTxItem(tx.QueryRowContext(ctx, query+" AND guid=?", uid, r.NumericID, r.PVASource))
+		if err != sql.ErrNoRows {
+			return source, err
+		}
+	}
+	if len(r.PVAIngredients) == 0 && r.Recipe != "" {
+		var err error
+		r.PVAIngredients, err = s.legacyPVAIngredientsTx(ctx, tx, r.Recipe)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(r.PVAIngredients) == 0 {
+		return nil, sql.ErrNoRows
+	}
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY created_ts,guid", uid, r.NumericID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		row, err := scanTxItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		ingredients, err := s.pvaIngredientsTx(ctx, tx, row)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Equal(ingredients, r.PVAIngredients) {
+			return row, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return nil, sql.ErrNoRows
 }
 
 // reloadSlotBait 在同一事务提交库存转移、f5 投影与补充记录。
@@ -193,11 +305,11 @@ func (s *Server) reloadSlotBait(ctx context.Context, uid int64, rodGUID string) 
 		if err != nil {
 			return baitChange{}, err
 		}
-		idx := fieldIdxByCS(owner.WireClass, csRigObject)
-		if idx < 0 || idx >= len(fields) || fields[idx].Val == nil {
+		field := rigF5Field(fields, owner.WireClass)
+		if field == nil || field.Val == nil {
 			return baitChange{}, fmt.Errorf("补饵父对象缺少钓组")
 		}
-		f5 := fields[idx].Val
+		f5 := field.Val
 		name, rt, _ := rigIdentity(f5)
 		comps := rigCompsOf(f5)
 		occupied := false
@@ -243,8 +355,13 @@ func (s *Server) reloadSlotBait(ctx context.Context, uid int64, rodGUID string) 
 			}
 			continue
 		}
-		source, err := scanTxItem(tx.QueryRowContext(ctx, `SELECT `+txItemCols+` FROM item WHERE uid=? AND numeric_id=? AND container='backpack' AND COALESCE(rig_guid,'')='' AND qty>0 AND COALESCE((SELECT mats_json FROM groundbait_recipe WHERE instance_guid=item.guid),'')=? ORDER BY created_ts,guid LIMIT 1`, uid, r.NumericID, r.Recipe))
+		source, err := s.refillSourceTx(ctx, tx, uid, r)
 		if err == sql.ErrNoRows {
+			if r.Slot.Category == catPVAStick {
+				if err := clear(); err != nil {
+					return baitChange{}, err
+				}
+			}
 			continue
 		}
 		if err != nil {
@@ -295,11 +412,11 @@ func (s *Server) reloadSlotBait(ctx context.Context, uid int64, rodGUID string) 
 			slot.Ordinal++
 		}
 		comps[rigCompKey(slot.Category, slot.Ordinal)] = slot
-		fields[idx].Val = buildRig153Like(f5, name, rt, comps, rigDepthOf(f5, 100), rigClipOf(f5))
+		rebuildBaitRigF5(field, name, rt, comps)
 		if err := updateItemFieldsTx(ctx, s.DB, tx, owner, fields); err != nil {
 			return baitChange{}, err
 		}
-		projection := rigProjection(owner.WireClass, fields, fields[idx].Val)
+		projection := rigProjection(owner.WireClass, fields, field.Val)
 		if err := s.DB.ReplaceRigComponentsTx(ctx, tx, owner.GUID, projection); err != nil {
 			return baitChange{}, err
 		}

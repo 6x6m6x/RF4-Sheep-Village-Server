@@ -794,7 +794,7 @@ func (s *Server) consumeBaitEvent(ctx context.Context, uid int64, rod, event str
 		refill := cast && def.Category == catDip ||
 			def.ItemID == "fish_pieces" && hookPositionsIn(rigType, originalSlots) <= 1
 		if refill {
-			if err := rememberBaitRefillTx(ctx, tx, parent, row, originalSlots); err != nil {
+			if err := s.rememberBaitRefillTx(ctx, tx, parent, row, originalSlots); err != nil {
 				// 小药可能挂在多层中间节点下，补装槽位无法定位时只跳过补装，
 				// 不能阻断本次入水扣减。
 				if !(cast && def.Category == catDip) {
