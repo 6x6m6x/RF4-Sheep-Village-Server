@@ -250,23 +250,24 @@ func grantEventStageGiftItemTx(ctx context.Context, tx *sql.Tx, it *store.Item) 
 	if err != nil {
 		return nil, err
 	}
-	merge := countableCategories[def.Category]
-	if merge {
+	var target *store.Item
+	if countableCategories[def.Category] {
 		limit := bundleQuantityLimit(it.WireClass)
 		if it.Qty < 1 || it.Qty > limit {
 			return nil, fmt.Errorf("阶段奖励数量超出数量槽范围: %s", it.ItemID)
 		}
-		// 与 grantPreparedItemTx 使用同一排序，容量判断和入账都在当前事务中。
-		query, args := stackMergeTargetQuery(it.UID, it.Container, it.ItemID, it.FieldsJSON)
-		row, err := store.ScanItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
-		if err == nil {
-			cur := stackCountTx(ctx, tx, row)
-			merge = cur >= 0 && cur <= bundleQuantityLimit(row.WireClass)-it.Qty
-		} else if !errors.Is(err, sql.ErrNoRows) {
+		target, err = findStackMergeTargetTx(ctx, tx, it.UID, it.Container, it.ItemID, it.FieldsJSON)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
+		if target != nil {
+			cur := stackCountTx(ctx, tx, target)
+			if cur < 0 || cur > bundleQuantityLimit(target.WireClass)-it.Qty {
+				target = nil
+			}
+		}
 	}
-	row, _, err := grantPreparedItemTx(ctx, tx, it, merge)
+	row, _, err := applyPreparedItemTx(ctx, tx, it, target)
 	return row, err
 }
 

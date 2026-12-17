@@ -241,48 +241,53 @@ func grantPreparedItemTx(ctx context.Context, tx *sql.Tx, prepared *store.Item, 
 	if err != nil {
 		return nil, false, err
 	}
+	var target *store.Item
 	if merge && countableCategories[def.Category] {
-		query, args := stackMergeTargetQuery(prepared.UID, prepared.Container, prepared.ItemID, prepared.FieldsJSON)
-		row, err := store.ScanItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
-		if err == nil {
-			fields, err := FieldsFromJSON(row.FieldsJSON)
-			if err != nil {
-				return nil, false, fmt.Errorf("解析旧物品堆 %s: %w", row.GUID, err)
-			}
-			cur := stackCountTx(ctx, tx, row)
-			add := prepared.Qty
-			if add < 1 {
-				add = 1
-			}
-			limit := bundleQuantityLimit(row.WireClass)
-			if cur < 0 || add > limit || cur > limit-add {
-				return nil, false, fmt.Errorf("堆叠物品数量溢出: %s", prepared.ItemID)
-			}
-			setItemQty(row.WireClass, fields, uint64(cur+add))
-			bumpCreatedTicks(fields, row.WireClass)
-			fj, ferr := FieldsToJSON(fields)
-			if ferr != nil {
-				return nil, false, ferr
-			}
-			newQty := cur + add
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE item SET fields_json=?, qty=?, durability=?, workmanship=?, rig_guid=?
-				WHERE guid=? AND uid=?`,
-				fj, newQty, row.Durability, row.Workmanship, row.RigGUID, row.GUID, row.UID); err != nil {
-				return nil, false, err
-			}
-			row.FieldsJSON = fj
-			row.Qty = newQty
-			return row, true, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		target, err = findStackMergeTargetTx(ctx, tx, prepared.UID, prepared.Container, prepared.ItemID, prepared.FieldsJSON)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, false, err
 		}
 	}
-	if err := insertItemTx(ctx, tx, prepared); err != nil {
+	return applyPreparedItemTx(ctx, tx, prepared, target)
+}
+
+// applyPreparedItemTx 只使用本次发放在当前事务中选定的目标，未指定目标时整行插入。
+func applyPreparedItemTx(ctx context.Context, tx *sql.Tx, prepared, row *store.Item) (*store.Item, bool, error) {
+	if row == nil {
+		if err := insertItemTx(ctx, tx, prepared); err != nil {
+			return nil, false, err
+		}
+		return prepared, false, nil
+	}
+	fields, err := FieldsFromJSON(row.FieldsJSON)
+	if err != nil {
+		return nil, false, fmt.Errorf("解析旧物品堆 %s: %w", row.GUID, err)
+	}
+	cur := stackCountTx(ctx, tx, row)
+	add := prepared.Qty
+	if add < 1 {
+		add = 1
+	}
+	limit := bundleQuantityLimit(row.WireClass)
+	if cur < 0 || add > limit || cur > limit-add {
+		return nil, false, fmt.Errorf("堆叠物品数量溢出: %s", prepared.ItemID)
+	}
+	setItemQty(row.WireClass, fields, uint64(cur+add))
+	bumpCreatedTicks(fields, row.WireClass)
+	fj, ferr := FieldsToJSON(fields)
+	if ferr != nil {
+		return nil, false, ferr
+	}
+	newQty := cur + add
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE item SET fields_json=?, qty=?, durability=?, workmanship=?, rig_guid=?
+		WHERE guid=? AND uid=?`,
+		fj, newQty, row.Durability, row.Workmanship, row.RigGUID, row.GUID, row.UID); err != nil {
 		return nil, false, err
 	}
-	return prepared, false, nil
+	row.FieldsJSON = fj
+	row.Qty = newQty
+	return row, true, nil
 }
 
 const crushedBoilsItemID = "crushed_boils"
@@ -298,6 +303,12 @@ func stackMergeTargetQuery(uid int64, container, itemID, fieldsJSON string) (str
 		args = append(args, fieldsJSON)
 	}
 	return query, args
+}
+
+// findStackMergeTargetTx 按固定顺序取首堆，不因容量不足跳过它。无匹配时返回 sql.ErrNoRows。
+func findStackMergeTargetTx(ctx context.Context, tx *sql.Tx, uid int64, container, itemID, fieldsJSON string) (*store.Item, error) {
+	query, args := stackMergeTargetQuery(uid, container, itemID, fieldsJSON)
+	return store.ScanItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
 }
 
 // crushedBoilSource 返回碎饵 125.f0 的来源；空字符串代表无来源旧堆。
