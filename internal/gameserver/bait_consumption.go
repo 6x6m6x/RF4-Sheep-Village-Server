@@ -582,9 +582,6 @@ func (s *Server) missingLureHooks(ctx context.Context, comps map[int64]rigComp) 
 		if s.lureActiveHookGUID(ctx, guid) != "" {
 			return false
 		}
-		if missing {
-			continue
-		}
 		row, err := s.DB.GetItemByGUID(ctx, guid)
 		if err != nil || row == nil {
 			continue
@@ -607,12 +604,16 @@ func (s *Server) canFishWithBait(ctx context.Context, uid int64, gearGUID string
 	if rod == nil {
 		return true
 	}
-	if rod.UID != uid {
+	if rod.UID != uid || len(s.currentBaits(ctx, gearGUID)) == 0 {
 		return false
 	}
-	rigType, f5 := s.rigTypeAndObject(ctx, rod)
-	comps := rigCompsOf(f5)
-	return len(s.currentBaitsForRig(ctx, comps, rigType)) > 0 && !s.missingLureHooks(ctx, comps)
+	// PR840：自带钩全卸空的拟饵不能再给口。
+	fields, err := FieldsFromJSON(rod.FieldsJSON)
+	if err != nil {
+		return true
+	}
+	f5 := protoFieldAt(fields, rod.WireClass, csRigObject)
+	return !s.missingLureHooks(ctx, rigCompsOf(f5))
 }
 
 // baitUseRule 区分可食饵、重复使用的仿生饵及入水消耗的窝料。

@@ -278,7 +278,9 @@ func (s *LoginServer) writeBannedLogin(w http.ResponseWriter, r *http.Request, u
 }
 
 // tunableRequireAccountLogin 后台「用户管理」热切换开关：
-//   1 = 禁止无账号/无密码按 IP 免密；0/未设置 = 按 accounts_fallback_ip 测试行为。
+//
+//	1 = 禁止无账号/无密码按 IP 免密；0/未设置 = 按 accounts_fallback_ip 测试行为。
+//
 // 账号密码登录路径始终可用，不受此开关影响。
 const tunableRequireAccountLogin = "require_account_login"
 

@@ -1246,6 +1246,10 @@ func (s *Server) cutLineTx(ctx context.Context, uid int64, rodGUID string, cutM 
 }
 
 func (s *Server) lineLossTx(ctx context.Context, uid int64, rodGUID, brokenGUID string, breakCategory int64, policy lineLossPolicy) (*gearBreakOutcome, error) {
+	var fixedLoss float64
+	if breakCategory == catLine && policy.destroyLine && policy.lineOutM <= 0 {
+		fixedLoss = s.tunableF("line_break_loss_m", 0)
+	}
 	tx, err := s.DB.SQL.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

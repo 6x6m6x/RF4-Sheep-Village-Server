@@ -2,6 +2,8 @@ package gameserver
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"strconv"
 
 	"rf4server/internal/proto"
@@ -339,4 +341,32 @@ func (s *Server) savedReelClipM(ctx context.Context, rodGUID string) (int64, boo
 		return 0, false
 	}
 	return clampReelClipM(v), true
+}
+
+// rebuildBaitRigF5 扣饵/补饵后的 f5 重建，沿用原始钓组类型与深度（PR815 薄封装）。
+func rebuildBaitRigF5(field *proto.Field, name string, rigType int64, comps map[int64]rigComp) {
+	stored := field.Val
+	field.Val = rigF5Rebuild(stored, name, rigType, comps, rigDepthOf(stored, 100), rigClipOf(stored))
+}
+
+// marineHookSlotLure 判断弓角（自带钩拟饵）是否占用该 extra 槽位（PR832）。
+func marineHookSlotLure(rigType, extra int64) bool {
+	return extra >= 250 && extra <= 252
+}
+
+// deleteRigSettingsTx 在事务内删除装配设置，允许原本无记录但不能静默漏删。
+func deleteRigSettingsTx(ctx context.Context, tx *sql.Tx, rod, predicate string, values ...any) error {
+	where := " FROM rod_setting WHERE guid=? AND (" + predicate + ")"
+	args := append([]any{rod}, values...)
+	if _, err := tx.ExecContext(ctx, "DELETE"+where, args...); err != nil {
+		return err
+	}
+	var remaining bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1"+where+")", args...).Scan(&remaining); err != nil {
+		return err
+	}
+	if remaining {
+		return fmt.Errorf("装配设置未清理")
+	}
+	return nil
 }

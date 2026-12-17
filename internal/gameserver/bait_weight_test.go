@@ -15,7 +15,6 @@ func seedBaitWeightTest(t *testing.T) (*Server, *store.DB) {
 		t.Fatal(err)
 	}
 	for _, query := range []string{
-		`CREATE INDEX bait_weight_test_item_id ON item_def(item_id)`,
 		`INSERT INTO loc_fish(loc,fish_key,name_zh,catches) VALUES('rules-test','c.roach','常见拟鲤',1)`,
 		`INSERT INTO species_weight(fish_key,trophy_g,trophy_line_g,super_trophy_line_g) VALUES('c.roach',200,500,1000)`,
 		`UPDATE fish_grade_lines SET qualified_g=200,trophy_g=500,blue_trophy_g=1000 WHERE fish_key='c.roach'`,
