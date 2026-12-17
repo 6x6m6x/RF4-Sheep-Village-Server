@@ -109,6 +109,9 @@ func (s *Server) selectFishingRod(uid int64, guid string) *FishState {
 	s.fishMu.Lock()
 	s.heldFishingRods[uid] = st.persist.rodGUID
 	s.fishMu.Unlock()
+	if guid != "" && guid != zeroGUID {
+		s.saveSkillHand(uid, st.persist.rodGUID)
+	}
 	s.resumeFishingState(st)
 	return st
 }

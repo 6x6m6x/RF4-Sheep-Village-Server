@@ -2614,10 +2614,17 @@ func registerRigHandlers(d *Dispatch) {
 // hRodPut 是 fire-and-forget。竿仍在水中，继续保留自己的鱼和计时器；
 // 放竿不修改背包或钓组，不能用全量物品同步重建客户端的水中装备。
 func hRodPut(ctx *Ctx) ([]byte, bool) {
-	st := ctx.Sess.Srv.fishingStateForRequest(ctx)
+	srv, uid := ctx.Sess.Srv, ctx.Sess.Userid
+	st := srv.fishingStateForRequest(ctx)
 	st.mu.Lock()
 	gear, pending, hooked := st.GearGuid, st.Pending, st.Hooked
 	st.mu.Unlock()
+	// 旧竿的延迟通知不能清掉新竿的加成。未知 GUID 也不能用请求路由的兜底竿。
+	guids := deepGUIDs(ctx.Tree)
+	if gear != "" && (len(guids) == 0 || strings.EqualFold(guids[0], gear)) &&
+		srv.currentSkillGear(ctx.Sess.pushCtx(), uid) == gear {
+		srv.saveSkillHand(uid, "")
+	}
 	fish := ""
 	if pending != nil {
 		fish = shortGUID(pending.FishGUID)

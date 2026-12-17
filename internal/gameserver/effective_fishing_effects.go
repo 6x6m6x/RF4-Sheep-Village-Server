@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 
 	"rf4server/internal/proto"
@@ -36,12 +37,50 @@ func (e effectiveFishingEffects) nodeLevel(nd skillNodeDef) int64 {
 	return total
 }
 
+func skillHandKey(uid int64) string {
+	return fmt.Sprintf("skill_hand:%d", uid)
+}
+
+// 水中各竿会独立更新快照，最后更新的竿不一定在手上。空串代表已放竿。
+func (s *Server) saveSkillHand(uid int64, gear string) {
+	if s.DB == nil {
+		return
+	}
+	ctx, key := s.dbCtx(), skillHandKey(uid)
+	if prev, ok, _ := s.DB.KVGet(ctx, key); ok && prev == gear {
+		return
+	}
+	if err := s.DB.KVSet(ctx, key, gear); err != nil {
+		s.log.Warn("保存手持竿技能状态失败", "uid", uid, "err", err)
+	}
+}
+
 func (s *Server) currentSkillGear(ctx context.Context, uid int64, gears ...string) string {
 	if len(gears) > 0 {
 		return gears[0]
 	}
+	var held string
+	var known bool
+	if s.DB != nil {
+		var err error
+		held, known, err = s.DB.KVGet(ctx, skillHandKey(uid))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			s.log.Warn("读取手持竿技能状态失败", "uid", uid, "err", err)
+			return ""
+		}
+		if known {
+			if held == "" {
+				return ""
+			}
+			// 重连时先恢复快照。原竿键仍可存在，但有效装备可能已被清空。
+			s.fishingState(uid)
+		}
+	}
 	s.fishMu.Lock()
-	st := s.fishStates[uid][s.heldFishingRods[uid]]
+	if !known {
+		held = s.heldFishingRods[uid]
+	}
+	st := s.fishStates[uid][held]
 	s.fishMu.Unlock()
 	if st != nil {
 		st.mu.Lock()
@@ -49,7 +88,7 @@ func (s *Server) currentSkillGear(ctx context.Context, uid int64, gears ...strin
 		st.mu.Unlock()
 		return gear
 	}
-	if s.DB != nil {
+	if !known && s.DB != nil {
 		if saved, err := s.DB.LoadFishingState(ctx, uid); err == nil && saved != nil {
 			return saved.GearGUID
 		}
