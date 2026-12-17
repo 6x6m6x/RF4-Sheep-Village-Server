@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
+
+	"rf4server/internal/proto"
 )
 
 // 官服 f5 锚点（A 级 14/14 样本，specs/changes/fish-official-data-tables/spec.md；
@@ -128,7 +131,7 @@ func TestFishF6MatchesOfficialTable(t *testing.T) {
 	}
 }
 
-// TestFightCurvesSpeciesPoolsLoaded 验证官方池按鱼种键直配（行数 = 官方抓包）。
+// TestFightCurvesSpeciesPoolsLoaded 验证实测池按鱼种键直配，刺鱼段照原池下发。
 func TestFightCurvesSpeciesPoolsLoaded(t *testing.T) {
 	srv, _ := newRigTestServer(t)
 	cases := []struct {
@@ -146,15 +149,53 @@ func TestFightCurvesSpeciesPoolsLoaded(t *testing.T) {
 		{"c.roach", 18},
 	}
 	for _, c := range cases {
-		curves := srv.buildFightCurves(c.species, 10)
-		if curves == nil || len(curves.Items) != c.rows {
-			t.Fatalf("%s 池行数=%d，期望直配官方 %d 行", c.species, len(curves.Items), c.rows)
+		name, base := srv.fightCurveBaseFor(c.species)
+		if name != c.species || len(base) != c.rows {
+			t.Fatalf("%s 得到 %s 池 %d 行，期望直配官方 %d 行", c.species, name, len(base), c.rows)
 		}
+		checkHookStages(t, c.species, base, srv.buildFightCurves(c.species, 10), 10)
 	}
 	// 未入库种仍走 archetype 借池兜底。
-	fallback := srv.buildFightCurves("not_in_calib", 10)
-	if fallback == nil || len(fallback.Items) == 0 {
-		t.Fatal("未入库种借池兜底失效")
+	name, base := srv.fightCurveBaseFor("not_in_calib")
+	pool, rows := srv.fightCurvePoolFor("not_in_calib")
+	if pool != name || len(rows) == 0 || !slices.Equal(rows, base) {
+		t.Fatal("未配置鱼种未沿用原始借池")
+	}
+	checkHookStages(t, "not_in_calib", base, srv.buildFightCurves("not_in_calib", 10), 10)
+}
+
+// 只在搏鱼阶段增加动作。按下发顺序逐列检查 100 系，包含整数字段及无穷时长。
+func checkHookStages(t *testing.T, species string, base [][19]float64, curves *proto.Value, pull float64) {
+	t.Helper()
+	var hook [][19]float64
+	for _, r := range base {
+		if r[0] < 300 {
+			hook = append(hook, r)
+		}
+	}
+	for _, row := range curves.Items {
+		if row.Fields[0].U32() >= 300 {
+			continue
+		}
+		if len(hook) == 0 {
+			t.Fatalf("%s 多出刺鱼段", species)
+		}
+		for col, want := range hook[0] {
+			if col == 8 || col == 9 {
+				want *= pull / base[0][8]
+			}
+			got := float64(row.Fields[col].U32())
+			if col >= 1 && col <= 14 {
+				got, want = f32At(row, col), float64(float32(want))
+			}
+			if got != want {
+				t.Fatalf("%s 刺鱼段 %v f%d=%v，期望 %v", species, hook[0][0], col, got, want)
+			}
+		}
+		hook = hook[1:]
+	}
+	if len(hook) != 0 {
+		t.Fatalf("%s 缺少 %d 条刺鱼段", species, len(hook))
 	}
 }
 
@@ -162,24 +203,28 @@ func TestFightCurvesSpeciesPoolsLoaded(t *testing.T) {
 // merlang 真池（39a1085 官服 14/14 抓包直配入库）。此前借 perch 池是淡水
 // 小杂鱼剧本（主搏 105 仅 4.5~8s、逃窜权重 1~2%、98% 时间碎潜水），实测
 // 84.2kg meagre 全程 19s 被匀速拖回、14/8 遥测零负步（2026-11-16 搏鱼秒起
-// 调查）。词表命中 marine 的未入库种（menek）必须与 merlang 拿到同一池：
-// 同 pull 同池 uniform 缩放，全部 19 列应逐行一致。
+// 调查）。单鳍鳕借牙鳕的实测池，刺鱼段与基准张力一致，搏鱼动作各自独立。
 func TestFightCurvesMarineFallbackUsesOfficialMerlang(t *testing.T) {
 	if pool := fishFightArchetypes["marine"].CurvePool; pool != "merlang" {
 		t.Fatalf("marine 组曲线池=%q，应为官方 merlang 池", pool)
 	}
 	srv, _ := newRigTestServer(t)
-	const pull = 100.0
-	menek := srv.buildFightCurves("menek", pull)
-	merlang := srv.buildFightCurves("merlang", pull)
-	if len(menek.Items) == 0 || len(menek.Items) != len(merlang.Items) {
-		t.Fatalf("menek 借池行数=%d，merlang 池=%d", len(menek.Items), len(merlang.Items))
+	menek, borrowed := srv.fightCurveBaseFor("menek")
+	merlang, original := srv.fightCurveBaseFor("merlang")
+	if menek != "merlang" || merlang != "merlang" || len(original) == 0 || !slices.Equal(borrowed, original) {
+		t.Fatalf("单鳍鳕与牙鳕的实测基准池不同 %s/%s", menek, merlang)
 	}
-	for i, row := range menek.Items {
-		for col := 0; col < 19; col++ {
-			if got, want := protoF32Field(row, col), protoF32Field(merlang.Items[i], col); got != want {
-				t.Fatalf("menek 行 %d 列 %d=%f，merlang 池=%f（借池应为官方 merlang 真池）", i, col, got, want)
+	for species, opening := range map[string]uint32{"menek": 302, "merlang": 304} {
+		curves := srv.buildFightCurves(species, 100)
+		checkHookStages(t, species, original, curves, 100)
+		var got uint32
+		for _, row := range curves.Items {
+			if row.Fields[0].U32() >= 300 && row.Fields[15].U32() > 0 {
+				got = row.Fields[0].U32()
 			}
+		}
+		if got != opening {
+			t.Fatalf("%s 开场动作=%d，期望 %d", species, got, opening)
 		}
 	}
 }

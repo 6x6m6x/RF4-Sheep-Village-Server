@@ -37,8 +37,7 @@ var fishFightArchetypes = map[string]fishFightArchetype{
 	// 6.5~20s、持续逃窜段 5~23s。此前借 perch 池是淡水小杂鱼剧本（主搏仅
 	// 4.5~8s、逃窜权重 1~2%、98% 时间 0.3~0.7s 碎潜水），实测 84.2kg meagre
 	// 全程 19s 被匀速拖回、14/8 遥测零负步（2026-11-16 搏鱼秒起调查）。张力
-	// 列按 pull/池基准 uniform 缩放，时长/速度/权重保持池原值，故大鱼直接
-	// 继承官方海鱼的搏斗节奏。
+	// 列按 pull/池基准统一缩放。刺鱼段沿用海鱼原值，搏鱼段按鱼种调节。
 	"marine": {Burst: 1.22, Duration: 1.02, Rest: 0.90, Stamina: 1.18, RestPower: 0.52, CurvePool: "merlang"},
 	"eel":    {Burst: 1.16, Duration: 0.78, Rest: 0.68, Stamina: 0.92, RestPower: 0.46, CurvePool: "a.sleeper"},
 	"apex":   {Burst: 1.58, Duration: 1.05, Rest: 1.05, Stamina: 1.55, RestPower: 0.56, CurvePool: "e.chub"},
