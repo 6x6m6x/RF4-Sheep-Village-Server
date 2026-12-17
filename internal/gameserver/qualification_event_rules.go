@@ -13,11 +13,10 @@ package gameserver
 // 供 5007.Idx4/5/6 下发与服务端竿型门控共用，保证「鱼竿」文案与判定一致。
 //
 // 缺口（qGapCounted，恒返回空键、保留静态分母，不造假进度）：
-//   - 「以下/所列/指定/下列水域」名单不在文案里：12603 13602 13603 14703 16002
+//   - 「以下/所列/指定/下列水域」名单不在文案里：12603 13602 13603 14703 15603 16002
 //     16103 17202 17302 17501 17602 17603 18302 18703 19101 19103 19202 19301
 //     19603 20002 20101 20102 20104 20203。
 //   - 「下列鱼种/四个鱼类/6 种鱼类」名单未知：12401 12403 16401 20401。
-//   - 「假啮齿动物」拟饵 item 无匹配：14901 18901。
 //   - 累计总重 30 公斤需重量累加计数器，现有集合长度机制不支持：13502 17502。
 //   - 渔线轮尺寸字段未确认，且唯一需要它的 19603 水域名单本就未知：整体留空。
 
@@ -47,15 +46,15 @@ const (
 // 分母让面板正常显示 0/N。缺失信号见文件头与各任务注释，补齐后替换为真过滤。
 func qGapCounted(qualificationEvent) string { return "" }
 
-// eventGapRuleIDs 是 32 条缺口任务（Counted=qGapCounted）。这些任务当前没有任何
+// eventGapRuleIDs 是 30 条缺口任务（Counted=qGapCounted）。这些任务当前没有任何
 // 能推进进度的事件，若下发到面板会表现为永久 0/N，故 eventTaskList 跳过它们、
 // 不作为可完成任务下发；规则表仍保留注册，待真实信号补齐后替换 qGapCounted
 // 并从本表移除即可开放。追踪见 issue #379。
 var eventGapRuleIDs = map[int64]bool{
 	12401: true, 12403: true, 12603: true, 13502: true, 13602: true, 13603: true,
-	14703: true, 14901: true, 15603: true, 16002: true, 16103: true, 16401: true,
+	14703: true, 15603: true, 16002: true, 16103: true, 16401: true,
 	17202: true, 17302: true, 17501: true, 17502: true, 17602: true, 17603: true,
-	18302: true, 18703: true, 18901: true, 19101: true, 19103: true, 19202: true,
+	18302: true, 18703: true, 19101: true, 19103: true, 19202: true,
 	19301: true, 19603: true, 20002: true, 20101: true, 20102: true, 20104: true,
 	20203: true, 20401: true,
 }
@@ -100,6 +99,12 @@ var eventRigClass = map[int64]int64{
 	16501: 3, 17102: 1, 17401: 3, 17503: 1, 18002: 1, 18003: 3,
 	18102: 1, 18702: 3, 19001: 1, 19202: 2, 19203: 3, 19303: 2,
 	20501: 3,
+}
+
+// item_def 中 Mouse、Squirrel、Chipmunk 的 mbemakijdeh 均为 10。
+// 同属水面拟饵的普通波扒（类型 5）不计入这两条任务。
+func qRodentLure(ev qualificationEvent) bool {
+	return ev.BaitCat == 17 && ev.LureType == 10
 }
 
 // eventQualificationRules 是分支 9..20 的 273 条判定。数量型按鱼种/饵去重，
@@ -265,8 +270,7 @@ var eventQualificationRules = []qualificationRuleDef{
 	{ID: 14801, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocKuori), qUltralight())},
 	{ID: 14802, Event: qevFishLanded, Counted: qCountSingle(qLineStrengthAtMost(1.5), qWeightAtLeast(500))},
 	{ID: 14803, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocMedvezhye, evLocCopper, evLocAmber), qSpeciesIn("c_barbel"), qWeightAtLeast(5000))},
-	// 14901 缺口：「假啮齿动物」拟饵 item 无匹配。
-	{ID: 14901, Event: qevFishLanded, Counted: qGapCounted},
+	{ID: 14901, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocTunguska, evLocYama), qRodentLure)},
 	{ID: 14902, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocLadogaIs), qSpeciesIn("salvel_l", "palia_lud", "palia_kr"))},
 	// 14903 三种鲽鱼：按鲽科鱼种去重（sea_kambala/庸鲽/马舌鲽/长吻黄盖鲽/长拟庸鲽/大菱鲆，待实机核对名单）。
 	{ID: 14903, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocNorthSea), qSpeciesIn("sea_kambala", "halibut_w", "halibut_b", "lh_kambala", "hippoglos_p", "turbot"))},
@@ -384,8 +388,7 @@ var eventQualificationRules = []qualificationRuleDef{
 	{ID: 18801, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocKuori, evLocOstrog), qSpeciesIn("sig_ostr", "sig_kuor"), qWeightAtLeast(1000))},
 	{ID: 18802, Event: qevFishLanded, Counted: qCountSingle(qLineStrengthAtMost(1.5), qWeightAtLeast(500))},
 	{ID: 18803, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocMedvezhye, evLocCopper, evLocAmber), qSpeciesIn("c_barbel"), qWeightAtLeast(5000))},
-	// 18901 缺口：「假啮齿动物」拟饵 item 无匹配。
-	{ID: 18901, Event: qevFishLanded, Counted: qGapCounted},
+	{ID: 18901, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocTunguska, evLocYama), qRodentLure)},
 	{ID: 18902, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocAkhtuba), qSpeciesIn("k_salmon"), qWeightAtLeast(10000))},
 	{ID: 18903, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocNorthSea), qSpeciesIn("red_fish", "sebastes_m", "sebastes_n"))},
 

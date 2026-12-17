@@ -1,4 +1,4 @@
-# 活动分支 9–20 任务判定（首期 241 条）
+# 活动分支 9–20 任务判定（当前 243 条）
 
 Status: done
 
@@ -11,9 +11,10 @@ Status: done
 
 ## Solution
 
-为活动分支补齐条件判定，复用永久资格的判定/封顶/增量链路。首期实装 241 条可判定
-任务并下发到面板；其余 32 条因条件信号缺失暂不下发（避免面板出现永久 0/N 的「可完成」
-任务），待真实信号补齐后开放。玩家完成合规渔获时，活动任务与永久任务一样推进进度、
+为活动分支补齐条件判定，复用永久资格的判定/封顶/增量链路。当前实装 243 条可判定
+任务并下发到面板（含 14901/18901 的啮齿动物拟饵判定）；其余 30 条因条件信号缺失
+暂不下发（避免面板出现永久 0/N 的「可完成」任务），待真实信号补齐后开放。
+玩家完成合规渔获时，活动任务与永久任务一样推进进度、
 达标当尾弹一次完成窗。
 
 ## User Stories
@@ -37,8 +38,8 @@ Status: done
 - `qualification_classify.go` 新增浮钓/底钓/船上/中轻硬度/线强度上限/味型/严格小于/
   与或组合等纯函数过滤工厂。
 - `qualification_targets.json` 追加 273 条静态分母（总 441）。
-- **缺口处理口径**：32 条信号缺失任务以 `qGapCounted`（恒空键）注册但**不下发**——
-  `eventGapRuleIDs` 列出这 32 个编号，`eventTaskList` 跳过它们。规则表保留注册，
+- **缺口处理口径**：30 条信号缺失任务以 `qGapCounted`（恒空键）注册但**不下发**——
+  `eventGapRuleIDs` 列出这 30 个编号，`eventTaskList` 跳过它们。规则表保留注册，
   后续补齐信号时替换 `qGapCounted` 并从 `eventGapRuleIDs` 移除即可开放。缺口清单与
   原因由关联 issue 追踪（见 Further Notes）。
 - 数据与迁移：不改表结构、不改 5003/5004/5005/5007 wire 形状与 args code，仅填充既有
@@ -54,7 +55,7 @@ Status: done
 - 协议（编解码回环）：`TestEventRule5007Conditions` 断言活动任务竿型/硬度/钓组大类/
   顺流位下发到 5007 对应字段。
 - 结构：`TestEventQualificationRulesCovered` 断言 273 编号阶梯无重复、分母 >0；
-  `TestEventGapTasksNotEmitted` 断言 32 缺口不下发、全分支实际下发 241；
+  `TestEventGapTasksNotEmitted` 断言 30 缺口不下发、全分支实际下发 243；
   `TestEventGapRulesNeverCount` 断言缺口对任意事件恒空键。
 - 节点：`TestEnvironmentAnniversaryNodesFollowSwitch`/`TestEnvironmentNewYearNodesFollowSwitch`
   按过滤后的任务数与编号校验活动节点；`TestEventNodesUseRealTargets` 校验分母取静态目标值。
@@ -68,7 +69,7 @@ Status: done
 
 ## Out of Scope
 
-- 不补齐 32 条缺口任务的真实信号（水域/鱼种名单、假啮齿拟饵、累计总重计数器、渔轮尺寸）；
+- 不补齐 30 条缺口任务的真实信号（水域/鱼种名单、累计总重计数器、渔轮尺寸）；
   这些由关联 issue 追踪，另行变更开放。
 - 不改永久资格分支 1–8 的规则与分母。
 - 不改协议 wire 形状和表结构。活动开关、结束时间及指定咬钩时段的判定修复见 qualification-telescopic-branch/spec.md。
@@ -88,14 +89,14 @@ Status: done
   高白鲑 peled；12503 文案缺第三处
   水域按已知两湖判；14501 小型勺子按 spoon 族（无尺寸阈值）；14903 三种鲽鱼按鲽科鱼种
   去重；「超过 X 公斤」按 ≥ X×1000+1 克。
-- 缺口追踪 issue：glance522/rf4_server_simulator#379（32 条按「水域名单未知/鱼种名单未知/
-  假啮齿拟饵/累计总重」分组列清单与开放流程）。
+- 缺口追踪 issue：glance522/rf4_server_simulator#379（30 条按「水域名单未知/鱼种名单未知/
+  累计总重」分组列清单与开放流程）。
 - 与 `qualification-progress` 的关系：该变更 Out of Scope 的「不引入活动分支判定」由本
   变更承接，已在其 spec 交叉引用本文件，消除冲突。
 ## 判定修正
 
 活动计数及发杯现检查开关、所选分支与结束时间。12301 使用持久化咬钩时间严格匹配
 23:00–04:00。20602/20603 分别保存两尾星鱼与两种罕见鱼种的证据，取较大单路径进度，
-不把两条路径混加。旧档进度保留，32 条缺口继续隐藏。实现与验证边界见
+不把两条路径混加。旧档进度保留，30 条缺口继续隐藏。实现与验证边界见
 `../qualification-telescopic-branch/spec.md`。线强度已实机抽测通过；活动开关、时间窗及备选路径尚未实机验收，
 本轮未运行本地测试或 vet。

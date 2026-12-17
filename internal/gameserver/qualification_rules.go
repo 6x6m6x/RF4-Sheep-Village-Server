@@ -521,7 +521,7 @@ var qualificationRules = []qualificationRuleDef{
 // ---- 限时活动分支 9..20（273 条）见 qualification_event_rules.go ----
 //
 // 活动规则在 init 里并入本表，复用同一判定/封顶/增量链路。水域/鱼种/饵类/线强度
-// 映射与缺口清单（名单未知的水域/鱼种、假啮齿拟饵、累计总重）见该文件头注释。
+// 映射与缺口清单（名单未知的水域/鱼种、累计总重）见该文件头注释。
 // 活动任务的竿型/硬度/钓组大类由 eventRodTypes/eventRodPowers/eventRigClass 提供，
 // qualificationRodTypesFor/RodPowerFor/RigClassFor 对分支 >=9 查这三张表。
 

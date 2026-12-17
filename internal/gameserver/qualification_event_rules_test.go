@@ -2,7 +2,9 @@ package gameserver
 
 import (
 	"context"
+	"strconv"
 	"testing"
+	"time"
 
 	"rf4server/internal/logging"
 	"rf4server/internal/proto"
@@ -86,9 +88,9 @@ func TestEventQualificationRulesCovered(t *testing.T) {
 // 缺口任务恒返回空键（不造假进度）；实装任务对合规事件返回非空键。
 func TestEventGapRulesNeverCount(t *testing.T) {
 	gaps := []int64{
-		12401, 12403, 12603, 13502, 13602, 13603, 14703, 14901, 15603,
+		12401, 12403, 12603, 13502, 13602, 13603, 14703, 15603,
 		16002, 16103, 16401, 17202, 17302, 17501, 17502, 17602, 17603,
-		18302, 18703, 18901, 19101, 19103, 19202, 19301, 19603,
+		18302, 18703, 19101, 19103, 19202, 19301, 19603,
 		20002, 20101, 20102, 20104, 20203, 20401,
 	}
 	byID := make(map[int64]qualificationRuleDef)
@@ -251,10 +253,55 @@ func TestEventRarityUsesIndividualGrade(t *testing.T) {
 	}
 }
 
-// 缺口任务不下发到面板：32 条缺口被跳过，全分支实际下发 241 条可完成任务。
+func TestEventRodentLureSpecies(t *testing.T) {
+	s := eventTestServerBranches(t, false, true, "14,18")
+	if err := s.DB.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	s.tunMu.Lock()
+	s.tunCache[eventEndKey] = float64(time.Now().Unix() + 3600)
+	s.tunMu.Unlock()
+	ctx := &Ctx{Sess: newProbeSess(s), Log: logging.Discard()}
+	for i, tc := range []struct {
+		loc, species, bait string
+		cat, lureType      int64
+		want               int
+	}{
+		{evLocBelaya, "taimen", "popper_2594", 17, 10, 0}, // 水域不符
+		{evLocYama, "kunja", "plug_w_2368", 17, 5, 0},     // 普通水面拟饵
+		{evLocYama, "kunja", "popper_2593", 17, 0, 0},     // 只有前缀，类型未知
+		{evLocYama, "kunja", "worm_01", 27, 10, 0},        // 非拟饵
+		{evLocTunguska, "taimen", "popper_2601", 17, 10, 1},
+		{evLocYama, "kunja", "popper_2593", 17, 10, 2},
+		{evLocTunguska, "kunja", "popper_2588", 17, 10, 2}, // 跨水域换饵，同种不重复
+		{evLocYama, "mikija", "popper_2588", 17, 10, 3},
+		{evLocYama, "malma", "popper_2591", 17, 10, 4},
+		{evLocYama, "kijuch", "popper_2593", 17, 10, 5},
+		{evLocYama, "trib_h", "popper_2593", 17, 10, 6},
+		{evLocYama, "lenok_t", "popper_2594", 17, 10, 7},
+		{evLocTunguska, "n.pike", "popper_2601", 17, 10, 7}, // 达标封顶
+	} {
+		s.evaluateQualifications(ctx, qualificationEvent{
+			Kind: qevFishLanded, CatchGUID: strconv.Itoa(i), LocLevel: tc.loc,
+			Species: tc.species, Bait: tc.bait, BaitCat: tc.cat, LureType: tc.lureType,
+		})
+		states, err := s.DB.QualificationStates(t.Context(), ctx.Sess.Userid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []int64{14901, 18901} {
+			st := states[id]
+			if len(st.Counted) != tc.want || (st.CompletedTS > 0) != (tc.want == 7) {
+				t.Fatalf("任务 %d，渔获 %+v：期望 %d/7，实得 %d/7，完成时间 %g", id, tc, tc.want, len(st.Counted), st.CompletedTS)
+			}
+		}
+	}
+}
+
+// 缺口任务不下发到面板：30 条缺口被跳过，全分支实际下发 243 条可完成任务。
 func TestEventGapTasksNotEmitted(t *testing.T) {
-	if len(eventGapRuleIDs) != 32 {
-		t.Fatalf("缺口任务应为 32 条，实得 %d", len(eventGapRuleIDs))
+	if len(eventGapRuleIDs) != 30 {
+		t.Fatalf("缺口任务应为 30 条，实得 %d", len(eventGapRuleIDs))
 	}
 	byID := make(map[int64]bool)
 	for _, r := range eventQualificationRules {
@@ -266,6 +313,7 @@ func TestEventGapTasksNotEmitted(t *testing.T) {
 		}
 	}
 	emitted := 0
+	rodentTasks := 0
 	for branch, counts := range eventTaskCounts {
 		for si, count := range counts {
 			stage := uint64(si + 1)
@@ -279,12 +327,21 @@ func TestEventGapTasksNotEmitted(t *testing.T) {
 				if eventGapRuleIDs[id] {
 					t.Fatalf("缺口任务 %d 不应下发到面板", id)
 				}
+				if id == 14901 || id == 18901 {
+					rodentTasks++
+					if got := *rule.Fields[3].Num; got != 7 {
+						t.Fatalf("任务 %d 应要求 7 种鱼，实得 %d", id, got)
+					}
+				}
 			}
 			emitted += len(list.Items)
 		}
 	}
-	if emitted != 241 {
-		t.Fatalf("实际下发应为 241 条可完成任务，实得 %d", emitted)
+	if rodentTasks != 2 {
+		t.Fatalf("应下发两条假啮齿动物拟饵任务，实得 %d", rodentTasks)
+	}
+	if emitted != 243 {
+		t.Fatalf("实际下发应为 243 条可完成任务，实得 %d", emitted)
 	}
 }
 
