@@ -309,6 +309,23 @@ func (s *Server) saveStackMountTx(ctx context.Context, tx *sql.Tx, parent *store
 	var displaced []string
 	release := func(guid string) { displaced = append(displaced, guid) }
 	placeRigComponent(comps, rt, comp, release)
+	if comp.Category == catLure && marineHookSlotLure(rt, comp.Extra) {
+		// 弓角自带钩。只退回同支线 300–302 的拟饵/海饵，保留 325–327 的吸引成分。
+		branch := comp.Extra - 250
+		for key, c := range comps {
+			if c.Extra != 300+branch || (c.Category != catLure && c.Category != catBait) {
+				continue
+			}
+			delete(comps, key)
+			release(c.GUID)
+			if err := deleteRigSettingsTx(ctx, tx, parent.GUID, "key=?", "bait_hook:"+c.GUID); err != nil {
+				return err
+			}
+		}
+		if err := deleteRigSettingsTx(ctx, tx, parent.GUID, "key=?", fmt.Sprintf("rebait:%d", branch)); err != nil {
+			return err
+		}
+	}
 	if !rigTypeFitsInstalledComps(rt, comps) {
 		var explicit bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM rod_setting WHERE guid=? AND key='rig_type_explicit' AND value='1')", parent.GUID).Scan(&explicit); err != nil {
@@ -420,6 +437,10 @@ func (s *Server) stackMountSnapshot(ctx context.Context, res *rigSetResult, prev
 	}
 	for _, rel := range res.Released {
 		fill(rel)
+		if !rel.Returned {
+			// 联动卸下的拆分子件已并回来源堆，客户端也要移除旧实例。
+			res.RemovedGUIDs = append(res.RemovedGUIDs, rel.GUID)
+		}
 	}
 	if prev != nil {
 		if prev.Returned {
