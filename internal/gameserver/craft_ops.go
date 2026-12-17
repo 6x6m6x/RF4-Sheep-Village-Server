@@ -999,6 +999,30 @@ func (r *craftRun) consumeExplicitTx(tx *sql.Tx) bool {
 	return true
 }
 
+// 背包制棒的每个需求只选一堆，数量由配方和制作次数决定。
+// 干混合要从选中的 type 120 实例取配方，网袋可凭临时 GUID 回退到同款库存。
+func (r *craftRun) validPVAMaterialSlots(byGUID map[string]*store.Item) bool {
+	if len(r.req.Materials) != len(r.demands) {
+		return false
+	}
+	slots := slotsByDemand(r.req.Materials)
+	for _, demand := range r.demands {
+		selected := slots[demand.DemandID]
+		if len(selected) != 1 || selected[0].GUID == "" {
+			return false
+		}
+		row := byGUID[selected[0].GUID]
+		if demand.DemandID == "craft_mat_feed_dry" {
+			if row == nil || row.TypeID != 120 {
+				return false
+			}
+		} else if row != nil && !containsStr(demandAccepts(demand), row.ItemID) {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *craftRun) consumeSlotsTx(tx *sql.Tx) bool {
 	cctx, uid, times := r.cctx, r.uid, r.times
 	if len(r.req.Materials) == 0 {
@@ -1017,6 +1041,9 @@ func (r *craftRun) consumeSlotsTx(tx *sql.Tx) bool {
 	byGUID := map[string]*store.Item{}
 	for _, it := range rows {
 		byGUID[it.GUID] = it
+	}
+	if r.producedRow.TypeID == 145 && !r.validPVAMaterialSlots(byGUID) {
+		return r.fail("PVA 制作材料槽与配方不符")
 	}
 	for _, slot := range r.req.Materials {
 		if slot.GUID == "" {
