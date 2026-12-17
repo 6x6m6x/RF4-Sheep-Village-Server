@@ -28,36 +28,28 @@ const tackleAidCooldown = 60 * time.Minute
 // tackleAidKVKey 保存备用渔具配置的 kv 键；改这个 JSON 即可更新，不必重启进程。
 const tackleAidKVKey = "tackle_aid_defs"
 
-// defaultTackleAidDefs 内置兜底：未配置的地图都用这两套基础装备。
+// defaultTackleAidDefs 管理机构的备用装备。每件发一份，线长和铅坠数量取物品定义。
 var defaultTackleAidDefs = []tackleAidDef{
 	{
 		Kind: "float",
 		Items: []tackleAidItem{
-			{ItemID: "tele_10012_tl16"},         // 浮子竿
-			{ItemID: "spin_5820"},               // 渔轮
-			{ItemID: "mono_15065", Qty: 120},    // 主线
-			{ItemID: "bob_25164"},               // 浮漂
-			{ItemID: "orig_20008_16"},           // 鱼钩
-			{ItemID: "msinkset_30015", Qty: 42}, // 铅坠组
+			{ItemID: "surv_rod"},     // 竹竿子
+			{ItemID: "surv_f_line"},  // 旧的钓鱼线
+			{ItemID: "surv_bob"},     // 羽毛浮标
+			{ItemID: "surv_hook"},    // 生锈的钓钩
+			{ItemID: "surv_sinkers"}, // 一套铅坠
 		},
 	},
 	{
 		Kind: "spin",
 		Items: []tackleAidItem{
-			{ItemID: "spin_10001_S60L"},      // 纺车竿
-			{ItemID: "spin_5820"},            // 渔轮
-			{ItemID: "mono_15065", Qty: 120}, // 主线
-			{ItemID: "spinner_2712"},         // 亮片拟饵
-			{ItemID: "orig_20008_16"},        // 鱼钩
+			{ItemID: "old_spinrod"},     // 旧纺车竿
+			{ItemID: "old_spinreel"},    // Vyatka-2
+			{ItemID: "surv_f_line"},     // 旧的钓鱼线
+			{ItemID: "old_spinnerlure"}, // 旧旋转亮片，自带 old_triplehook
 		},
 	},
 }
-
-// spareFloatTackle / spareSpinTackle 保留给测试与兜底引用。
-var (
-	spareFloatTackle = defaultTackleAidDefs[0].Items
-	spareSpinTackle  = defaultTackleAidDefs[1].Items
-)
 
 // tackleAidDefs 读当前生效的备用渔具表：优先 kv.tackle_aid_defs，缺失或解析失败用内置兜底。
 func (s *Server) tackleAidDefs(ctx context.Context) []tackleAidDef {
