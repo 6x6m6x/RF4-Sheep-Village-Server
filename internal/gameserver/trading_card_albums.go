@@ -129,7 +129,7 @@ func (s *Server) changeTradingCardAlbum(ctx *Ctx, deckKey, deckGUID, cardGUID st
 			return nil, fmt.Errorf("只能将收藏中的散卡入册")
 		}
 		if deckGUID == "" {
-			deck, err = scanTxItem(tx.QueryRowContext(c, `SELECT `+txItemCols+` FROM item
+			deck, err = store.ScanItem(tx.QueryRowContext(c, `SELECT `+store.ItemCols+` FROM item
 				WHERE uid=? AND item_id=? AND container=? ORDER BY created_ts,guid LIMIT 1`, uid, deckKey, tradingCardContainer))
 			if err == sql.ErrNoRows {
 				deck, err = candidate, nil

@@ -503,3 +503,100 @@ func TestSlotBaitRefillSkipsRemovedFeeder(t *testing.T) {
 		t.Fatalf("source changed: %+v", row)
 	}
 }
+
+// 同样的原料名称不保证配比相同。整批制作的倍数不应影响续装。
+func TestSlotBaitRefillPVAIngredientProportions(t *testing.T) {
+	db := openRecipeTestDB(t)
+	s := newSkillsCraftServer(t, db)
+	ctx := t.Context()
+	const uid = int64(1000001)
+	if _, err := db.EnsureProfile(ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	rod := baitTestRod(t, s)
+	net := feedTestSeed(t, s, uid, "hvz_pva_material", 3, nil)
+	makeStick := func(mats ...string) string {
+		t.Helper()
+		dry := feedTestSeed(t, s, uid, "feed_dry", 1, mats)
+		slots := []craftSlot{
+			{ItemID: "craft_mat_feed_dry", GUID: dry.GUID},
+			{ItemID: "craft_feed_pva_material", GUID: net.GUID},
+		}
+		body, ok := hCraft(economyTestCtx(s, uid, craftTreeWithSlots("craft_feed_pva_s", slots, 1)))
+		if !ok {
+			t.Fatal("未处理制棒请求")
+		}
+		resp := decodeTreeValue(t, s, body)
+		if u64Of(resp.Fields[0].Num) != 1 {
+			t.Fatal("制棒失败")
+		}
+		guid := treeRootGUID(resp.Fields[1].Val.Items[0])
+		row, err := db.GetItemByGUID(ctx, guid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 从每堆只剩最后一根开始，确保下一次补装必须跨堆。
+		s.setStackCount(ctx, row, 1)
+		return guid
+	}
+	const mix, add = "mix_groundpeas", "feedadds_bloodworms"
+	other := makeStick(mix, add)
+	selected := makeStick(mix, add, add)
+	same := makeStick(add, add, mix, mix, add, add)
+	if _, err := db.SQL.ExecContext(ctx, "UPDATE item SET created_ts=1 WHERE guid=?", other); err != nil {
+		t.Fatal(err)
+	}
+	m := s.rigSetComponent(ctx, uid, rod, catPVAStick, selected, 0,
+		rigSetOpts{ParentType: familyRod, EnforceCategory: true, SplitStack: true})
+	if m.Rejected || m.MountedGUID == "" {
+		t.Fatalf("挂载失败: %+v", m)
+	}
+	child := m.MountedGUID
+	for i := 0; i < 2; i++ {
+		if _, err := s.consumeBaitEvent(ctx, uid, rod, fmt.Sprintf("ratio-%d", i), []string{child}, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.reloadBaitForCast(ctx, uid, rod); err != nil {
+			t.Fatal(err)
+		}
+		if row, err := db.GetItemByGUID(ctx, other); err != nil || row == nil || row.Qty != 1 || row.Container != "backpack" {
+			t.Fatalf("第 %d 次续装误用单份红虫配方: %v", i+1, err)
+		}
+		comps := s.storedRigComponents(ctx, rod)
+		keys := rigCompKeysOfCategory(comps, catPVAStick)
+		if len(keys) != 1-i {
+			t.Fatalf("第 %d 次续装后有 %d 根棒，期望 %d", i+1, len(keys), 1-i)
+		}
+		if i == 0 {
+			if _, err := db.GetItemByGUID(ctx, same); err != sql.ErrNoRows {
+				t.Fatalf("等比例的双批库存未被使用: %v", err)
+			}
+			child = comps[keys[0]].GUID
+		}
+	}
+}
+
+func TestSlotBaitRefillPVASourceQuantities(t *testing.T) {
+	mix := [3]string{"mix", "mix_groundpeas", ""}
+	red := [3]string{"add", "crushed_boils", "boil_red"}
+	other := [3]string{"add", "crushed_boils", "boils_hvz_sc10"}
+	const base, crushed, mesh = "mix_groundpeas", "crushed_boils", "hvz_pva_material"
+	for _, tc := range []struct {
+		name  string
+		parts [][3]string
+		mats  []string
+		want  [][3]string
+	}{
+		{"同款两份", [][3]string{red, mix}, []string{base, crushed, mesh, crushed}, [][3]string{red, red, mix}},
+		{"各一份", [][3]string{red, other, mix}, []string{base, crushed, crushed}, [][3]string{red, other, mix}},
+		{"多来源份数不明", [][3]string{red, other, mix}, []string{base, crushed, crushed, crushed}, nil},
+		{"旧制作账", [][3]string{red, mix}, []string{"feed_dry", mesh}, [][3]string{red, mix}},
+		{"材料记录缺项", [][3]string{red, mix}, []string{base, mesh}, [][3]string{red, mix}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pvaRefillProportions(tc.parts, tc.mats); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("续装配方 = %v，期望 %v", got, tc.want)
+			}
+		})
+	}
+}

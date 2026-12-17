@@ -30,6 +30,16 @@ type slotBaitRefill struct {
 // PVA 的制作记录可能只含干混合和网袋。按客户端展示的配方比较，
 // 保留碎饵来源，忽略干混合实例 GUID、制作时间和添加剂排列顺序。
 func pvaIngredients(feed *proto.Value) [][3]string {
+	ingredients := pvaRecipeParts(feed)
+	for _, part := range ingredients {
+		if part[1] == "crushed_boils" && part[2] == "" {
+			return nil // 可计算窝料食性，但缺少原饵名称时不能判定另一堆的口味相同。
+		}
+	}
+	return ingredients
+}
+
+func pvaRecipeParts(feed *proto.Value) [][3]string {
 	if feed == nil || feed.Kind != proto.KindObj || feed.TypeID != 120 || len(feed.Fields) < 12 ||
 		!validFeedArray(feed.Fields[0].Val, "50", 121) || len(feed.Fields[0].Val.Items) == 0 ||
 		!validFeedArray(feed.Fields[1].Val, "52", 123) || !validFeedArray(feed.Fields[2].Val, "51", 122) {
@@ -44,9 +54,6 @@ func pvaIngredients(feed *proto.Value) [][3]string {
 			part := [3]string{group, item.Fields[0].StrOr()}
 			if len(item.Fields) > 1 {
 				part[2] = item.Fields[1].StrOr()
-			}
-			if part[1] == "crushed_boils" && part[2] == "" {
-				return nil // 旧碎饵缺少原饵名称，不能确定口味相同。
 			}
 			ingredients = append(ingredients, part)
 		}
@@ -65,7 +72,7 @@ func (s *Server) legacyPVAIngredientsTx(ctx context.Context, tx *sql.Tx, raw str
 	if err != nil {
 		return nil, err
 	}
-	return pvaIngredients(feed), nil
+	return pvaRefillProportions(pvaIngredients(feed), mats), nil
 }
 
 func (s *Server) pvaIngredientsTx(ctx context.Context, tx *sql.Tx, row *store.Item) ([][3]string, error) {
@@ -73,15 +80,76 @@ func (s *Server) pvaIngredientsTx(ctx context.Context, tx *sql.Tx, row *store.It
 	if err != nil || row.TypeID != 145 || len(fields) < 2 {
 		return nil, nil // 不可识别的库存不能阻断后面的同款。
 	}
+	guid := row.GUID
+	var parts [][3]string
 	if feed := fields[1].Val; feed != nil && feed.Kind != proto.KindNull {
-		return pvaIngredients(feed), nil
+		parts = pvaIngredients(feed)
+		if len(parts) == 0 {
+			return nil, nil
+		}
+		if id := feed.Fields[11].Hex; !isZeroGUID(id) {
+			guid = id // 背包制棒的实际原料记在所选干混合上。
+		}
 	}
 	var raw string
-	err = tx.QueryRowContext(ctx, `SELECT mats_json FROM groundbait_recipe WHERE instance_guid=?`, row.GUID).Scan(&raw)
+	err = tx.QueryRowContext(ctx, `SELECT mats_json FROM groundbait_recipe WHERE instance_guid=?`, guid).Scan(&raw)
 	if err != nil && err != sql.ErrNoRows {
 		return nil, err
 	}
+	if len(parts) > 0 {
+		return pvaRefillProportions(parts, groundbaitDecodeMaterials(raw)), nil
+	}
 	return s.legacyPVAIngredientsTx(ctx, tx, raw)
+}
+
+// 展示配方会合并同名原料。每套干混合有一份基底，按基底数还原每套
+// 的用量，避免把双批制作和一个配方放两份同名添加剂混为一谈。
+func pvaRefillProportions(parts [][3]string, mats []string) [][3]string {
+	counts := make(map[string]int)
+	for _, id := range mats {
+		if !groundbaitCarrierMaterial(id) {
+			counts[id]++
+		}
+	}
+	batches := 0
+	for _, part := range parts {
+		if part[0] == "mix" {
+			batches += counts[part[1]]
+		}
+	}
+	if batches == 0 {
+		return parts // 旧库存可能只记了干混合和网袋。
+	}
+	var recipe [][3]string
+	for i := 0; i < len(parts); {
+		part := parts[i]
+		end := i + 1
+		for end < len(parts) && parts[end][1] == part[1] {
+			end++
+		}
+		n := counts[part[1]]
+		if n == 0 || n%batches != 0 {
+			return parts // 记录不完整时仍按内嵌配方判断。
+		}
+		delete(counts, part[1])
+		perBatch := n / batches
+		if end-i > 1 {
+			// 多种碎饵共用一个物品名。无法分清各来源的份数时不跨堆。
+			if perBatch != end-i {
+				return nil
+			}
+			recipe = append(recipe, parts[i:end]...)
+		} else {
+			for range perBatch {
+				recipe = append(recipe, part)
+			}
+		}
+		i = end
+	}
+	if len(counts) != 0 {
+		return parts
+	}
+	return recipe
 }
 
 func (s *Server) rememberBaitRefillTx(ctx context.Context, tx *sql.Tx, rod, bait *store.Item, slots map[int64]rigComp) error {
@@ -187,12 +255,12 @@ func (s *Server) rememberBaitRefillTx(ctx context.Context, tx *sql.Tx, rod, bait
 }
 
 func (s *Server) refillSourceTx(ctx context.Context, tx *sql.Tx, uid int64, r slotBaitRefill) (*store.Item, error) {
-	const query = `SELECT ` + txItemCols + ` FROM item WHERE uid=? AND numeric_id=? AND container='backpack' AND COALESCE(rig_guid,'')='' AND qty>0`
+	const query = `SELECT ` + store.ItemCols + ` FROM item WHERE uid=? AND numeric_id=? AND container='backpack' AND COALESCE(rig_guid,'')='' AND qty>0`
 	if r.Slot.Category != catPVAStick {
-		return scanTxItem(tx.QueryRowContext(ctx, query+` AND COALESCE((SELECT mats_json FROM groundbait_recipe WHERE instance_guid=item.guid),'')=? ORDER BY created_ts,guid LIMIT 1`, uid, r.NumericID, r.Recipe))
+		return store.ScanItem(tx.QueryRowContext(ctx, query+` AND COALESCE((SELECT mats_json FROM groundbait_recipe WHERE instance_guid=item.guid),'')=? ORDER BY created_ts,guid LIMIT 1`, uid, r.NumericID, r.Recipe))
 	}
 	if r.PVASource != "" {
-		source, err := scanTxItem(tx.QueryRowContext(ctx, query+" AND guid=?", uid, r.NumericID, r.PVASource))
+		source, err := store.ScanItem(tx.QueryRowContext(ctx, query+" AND guid=?", uid, r.NumericID, r.PVASource))
 		if err != sql.ErrNoRows {
 			return source, err
 		}
@@ -213,7 +281,7 @@ func (s *Server) refillSourceTx(ctx context.Context, tx *sql.Tx, uid int64, r sl
 	}
 	defer rows.Close()
 	for rows.Next() {
-		row, err := scanTxItem(rows)
+		row, err := store.ScanItem(rows)
 		if err != nil {
 			return nil, err
 		}

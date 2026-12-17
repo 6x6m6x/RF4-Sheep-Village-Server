@@ -45,9 +45,9 @@ type deckStatuettePlan struct {
 // firstOwnedItemByItemID 事务外查玩家全部容器中的首个同定义物品。
 // 奖座可被 4/6 移到房屋等容器，判断“已拥有”不能只看背包。
 func (s *Server) firstOwnedItemByItemID(ctx context.Context, uid int64, itemID string) (*store.Item, error) {
-	row := s.DB.SQL.QueryRowContext(ctx, `SELECT `+txItemCols+` FROM item
+	row := s.DB.SQL.QueryRowContext(ctx, `SELECT `+store.ItemCols+` FROM item
 		WHERE uid=? AND item_id=? ORDER BY created_ts,guid LIMIT 1`, uid, itemID)
-	it, err := scanTxItem(row)
+	it, err := store.ScanItem(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -256,7 +256,7 @@ func hTradingCardLaminate(ctx *Ctx) ([]byte, bool) {
 	existingGUIDs := make([]string, 0, len(plan.statuettes))
 	granted := 0
 	for _, st := range plan.statuettes {
-		existing, terr := scanTxItem(tx.QueryRowContext(c, `SELECT `+txItemCols+
+		existing, terr := store.ScanItem(tx.QueryRowContext(c, `SELECT `+store.ItemCols+
 			` FROM item WHERE uid=? AND item_id=? ORDER BY created_ts,guid LIMIT 1`, uid, st))
 		if terr == nil {
 			tree := plan.trees[existing.GUID]

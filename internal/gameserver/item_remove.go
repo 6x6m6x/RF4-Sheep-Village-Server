@@ -59,7 +59,7 @@ func (s *Server) removeItemsAndRepairRigs(ctx context.Context, uid int64, guids 
 		}
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT `+txItemCols+` FROM item
+	rows, err := tx.QueryContext(ctx, `SELECT `+store.ItemCols+` FROM item
 		WHERE uid=? AND COALESCE(rig_guid,'')<>'' AND NOT EXISTS
 		(SELECT 1 FROM item parent WHERE parent.guid=item.rig_guid AND parent.uid=item.uid)`, uid)
 	if err != nil {
@@ -67,7 +67,7 @@ func (s *Server) removeItemsAndRepairRigs(ctx context.Context, uid int64, guids 
 	}
 	var orphans []*store.Item
 	for rows.Next() {
-		row, err := scanTxItem(rows)
+		row, err := store.ScanItem(rows)
 		if err != nil {
 			_ = rows.Close()
 			return nil, nil, err

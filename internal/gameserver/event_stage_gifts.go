@@ -258,7 +258,7 @@ func grantEventStageGiftItemTx(ctx context.Context, tx *sql.Tx, it *store.Item) 
 		}
 		// 与 grantPreparedItemTx 使用同一排序，容量判断和入账都在当前事务中。
 		query, args := stackMergeTargetQuery(it.UID, it.Container, it.ItemID, it.FieldsJSON)
-		row, err := scanTxItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
+		row, err := store.ScanItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
 		if err == nil {
 			cur := stackCountTx(ctx, tx, row)
 			merge = cur >= 0 && cur <= bundleQuantityLimit(row.WireClass)-it.Qty

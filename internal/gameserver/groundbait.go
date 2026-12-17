@@ -21,9 +21,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"sync"
 	"time"
+
+	"rf4server/internal/store"
 )
 
 //go:embed assets/groundbait_item_def.json
@@ -268,11 +271,56 @@ func (sess *Session) advanceGroundbaitClock() {
 	_ = sess.Srv.groundbaitGameHours(sess.pushCtx(), sess.Userid)
 }
 
-// groundbaitDeposit 是四种投放方式的唯一入口：手抛/打窝竿/食笼 PVA/弹弓都调它，
-// 通道只作为标签留账，方便以后分别调参。txnGuid 唯一约束提供幂等保护。
-// instanceGUID 是这份料的物品实例，自制窝料的用料就记在它身上（可为空）。
+// 背包制棒的扣料记录只有干混合与网袋，配方在内嵌的干混合实例里。
+// 展示数组会合并同名添加剂，原料种类吻合时用制作账还原各自份数。
+func pvaCastMaterials(ctx context.Context, q feedRecipeQuery, row *store.Item) ([]string, error) {
+	fields, err := FieldsFromJSON(row.FieldsJSON)
+	if err != nil || row.TypeID != 145 || len(fields) < 2 {
+		return nil, nil
+	}
+	feed := fields[1].Val
+	parts := pvaRecipeParts(feed)
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	mats := make([]string, 0, len(parts))
+	for _, part := range parts {
+		mats = append(mats, part[1])
+	}
+	guid := feed.Fields[11].Hex
+	if isZeroGUID(guid) {
+		guid = row.GUID // 贩卖机直接制棒，实际配料记在成品上。
+	}
+	var raw string
+	err = q.QueryRowContext(ctx, "SELECT mats_json FROM groundbait_recipe WHERE instance_guid=?", guid).Scan(&raw)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, err
+	}
+	recorded := groundbaitDecodeMaterials(raw)
+	for _, id := range recorded {
+		if !groundbaitCarrierMaterial(id) && !slices.Contains(mats, id) {
+			return mats, nil
+		}
+	}
+	for _, id := range mats {
+		if !slices.Contains(recorded, id) {
+			return mats, nil
+		}
+	}
+	return recorded, nil
+}
+
+// 打窝竿和弹弓等通过物品实例查找用料；PVA 的嵌入配方由调用方先读取。
 func (s *Server) groundbaitDeposit(ctx context.Context, uid int64, loc string, x, z float64, hasPos bool,
 	spot uint64, itemID string, portions float64, channel, txnGuid, instanceGUID string) {
+	s.depositGroundbaitUse(ctx, uid, loc, x, z, hasPos, spot,
+		groundbaitUse{ItemID: itemID, Units: portions, GUID: instanceGUID}, channel, txnGuid)
+}
+
+// 各投放通道共用同一本窝料账，txnGuid 唯一约束提供幂等保护。
+func (s *Server) depositGroundbaitUse(ctx context.Context, uid int64, loc string, x, z float64, hasPos bool,
+	spot uint64, use groundbaitUse, channel, txnGuid string) {
+	itemID, portions := use.ItemID, use.Units
 	if !s.groundbaitEnabled() || uid == 0 || loc == "" || portions <= 0 || txnGuid == "" {
 		return
 	}
@@ -285,7 +333,11 @@ func (s *Server) groundbaitDeposit(ctx context.Context, uid int64, loc string, x
 	// 这个名。所以按实例把实际用料查出来冻进这一行账本：之后那份料可能被吃掉、
 	// 删掉，而窝还要活几个小时，判鱼时不该回头查一个已经不存在的实例。
 	matsJSON := ""
-	if mats := s.groundbaitInstanceMaterials(ctx, instanceGUID); len(mats) > 0 {
+	mats := use.Materials
+	if len(mats) == 0 {
+		mats = s.groundbaitInstanceMaterials(ctx, use.GUID)
+	}
+	if len(mats) > 0 {
 		if encoded, merr := json.Marshal(mats); merr == nil {
 			matsJSON = string(encoded)
 		}
@@ -1025,8 +1077,8 @@ func (s *Server) depositCastGroundbait(sess *Session, st *FishState, change bait
 	st.mu.Unlock()
 	ctx := sess.pushCtx()
 	for i, use := range change.Groundbait {
-		s.groundbaitDeposit(ctx, sess.Userid, loc, x, z, has, spot, use.ItemID, use.Units,
-			groundbaitChannelFor(use.Category, rigType), fmt.Sprintf("%s#%d", eventKey, i), use.GUID)
+		s.depositGroundbaitUse(ctx, sess.Userid, loc, x, z, has, spot, use,
+			groundbaitChannelFor(use.Category, rigType), fmt.Sprintf("%s#%d", eventKey, i))
 	}
 }
 

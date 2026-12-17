@@ -223,13 +223,14 @@ type Item struct {
 	CreatedTS   float64
 }
 
-// itemCols 物品查询的公共列清单（Scan 顺序）。
-const itemCols = `
+// ItemCols 是完整物品行的列清单，顺序与 ScanItem 一致。
+const ItemCols = `
 		guid, uid, COALESCE(item_id,''), COALESCE(numeric_id,0), COALESCE(wire_class,''),
 		COALESCE(type_id,0), container, slot, COALESCE(rig_guid,''), qty, buy_price,
 		COALESCE(fields_json,''), durability, workmanship, COALESCE(created_ts,0)`
 
-func scanItem(row *sql.Row) (*Item, error) {
+// ScanItem 按 ItemCols 读取单行或结果集的当前行，不推进或关闭结果集。
+func ScanItem(row interface{ Scan(...any) error }) (*Item, error) {
 	it := &Item{}
 	err := row.Scan(&it.GUID, &it.UID, &it.ItemID, &it.NumericID, &it.WireClass,
 		&it.TypeID, &it.Container, &it.Slot, &it.RigGUID, &it.Qty, &it.BuyPrice,
@@ -240,20 +241,12 @@ func scanItem(row *sql.Row) (*Item, error) {
 	return it, nil
 }
 
-// ListItemsByContainer 取某容器全部物品。
-func (d *DB) ListItemsByContainer(ctx context.Context, uid int64, container string) ([]*Item, error) {
-	rows, err := d.SQL.QueryContext(ctx, `
-		SELECT `+itemCols+` FROM item WHERE uid=? AND container=? ORDER BY slot, created_ts`, uid, container)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+// scanItems 收集完整物品行，由查询方负责关闭 rows。
+func scanItems(rows *sql.Rows) ([]*Item, error) {
 	var out []*Item
 	for rows.Next() {
-		it := &Item{}
-		if err := rows.Scan(&it.GUID, &it.UID, &it.ItemID, &it.NumericID, &it.WireClass,
-			&it.TypeID, &it.Container, &it.Slot, &it.RigGUID, &it.Qty, &it.BuyPrice,
-			&it.FieldsJSON, &it.Durability, &it.Workmanship, &it.CreatedTS); err != nil {
+		it, err := ScanItem(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, it)
@@ -281,4 +274,15 @@ func intToStr(v int64) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+// ListItemsByContainer 取某容器全部物品。
+func (d *DB) ListItemsByContainer(ctx context.Context, uid int64, container string) ([]*Item, error) {
+	rows, err := d.SQL.QueryContext(ctx, `
+		SELECT `+ItemCols+` FROM item WHERE uid=? AND container=? ORDER BY slot, created_ts`, uid, container)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanItems(rows)
 }

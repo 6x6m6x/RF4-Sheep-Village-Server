@@ -555,8 +555,8 @@ func (d *DB) GetItemByGUIDTx(ctx context.Context, tx *sql.Tx, guid string) (*Ite
 }
 
 func getItemByGUID(ctx context.Context, q dbtx, guid string) (*Item, error) {
-	row := q.QueryRowContext(ctx, `SELECT `+itemCols+` FROM item WHERE guid=?`, guid)
-	return scanItem(row)
+	row := q.QueryRowContext(ctx, `SELECT `+ItemCols+` FROM item WHERE guid=?`, guid)
+	return ScanItem(row)
 }
 
 // GetItemGUIDByRigSlot 查钓组槽位装的物品 guid（rig_component）。

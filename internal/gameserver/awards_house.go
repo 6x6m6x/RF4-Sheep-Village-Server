@@ -84,7 +84,7 @@ func (s *Server) ensureAwardsInHouse(ctx context.Context, uid int64) (int, error
 // playerRewardItemsTx 在事务内读取玩家奖赏行。store.DB 单连接下事务持有期间
 // 不能再调用 DB 方法，所以这里直接用 *sql.Tx 查询。
 func playerRewardItemsTx(ctx context.Context, tx *sql.Tx, uid int64) ([]*store.Item, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT `+txItemCols+`
+	rows, err := tx.QueryContext(ctx, `SELECT `+store.ItemCols+`
 		FROM item WHERE uid=? AND container IN ('house','backpack','keepnet')
 		ORDER BY created_ts, guid`, uid)
 	if err != nil {
@@ -93,7 +93,7 @@ func playerRewardItemsTx(ctx context.Context, tx *sql.Tx, uid int64) ([]*store.I
 	defer rows.Close()
 	out := make([]*store.Item, 0)
 	for rows.Next() {
-		it, err := scanTxItem(rows)
+		it, err := store.ScanItem(rows)
 		if err != nil {
 			return nil, err
 		}

@@ -209,23 +209,13 @@ func (d *DB) DeleteItemRefs(ctx context.Context, guid string) error {
 // 结果按 created_ts、guid 稳定排序。
 func (d *DB) ListItemsByContainers(ctx context.Context, uid int64, containers []string) ([]*Item, error) {
 	q, args := placeholders(`
-		SELECT `+itemCols+` FROM item WHERE uid=? AND container IN (`, containers, ") ORDER BY created_ts, guid")
+		SELECT `+ItemCols+` FROM item WHERE uid=? AND container IN (`, containers, ") ORDER BY created_ts, guid")
 	rows, err := d.SQL.QueryContext(ctx, q, append([]interface{}{uid}, args...)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*Item
-	for rows.Next() {
-		it := &Item{}
-		if err := rows.Scan(&it.GUID, &it.UID, &it.ItemID, &it.NumericID, &it.WireClass,
-			&it.TypeID, &it.Container, &it.Slot, &it.RigGUID, &it.Qty, &it.BuyPrice,
-			&it.FieldsJSON, &it.Durability, &it.Workmanship, &it.CreatedTS); err != nil {
-			return nil, err
-		}
-		out = append(out, it)
-	}
-	return out, rows.Err()
+	return scanItems(rows)
 }
 
 // UpdateItemQty 只更新 qty 列。没有字段快照的实例适用此函数，

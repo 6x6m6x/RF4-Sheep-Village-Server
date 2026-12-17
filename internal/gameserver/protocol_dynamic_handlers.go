@@ -81,9 +81,15 @@ func hDynamicHanditemThrow(ctx *Ctx) ([]byte, bool) {
 	clientDist := dist
 	dist = srv.handitemThrowDistance(dbctx, hand, clientDist)
 	baitItemID, baitGUID := "", ""
+	var baitMaterials []string
 	if loaded := handitemLoadedGUIDFromRow(hand); loaded != "" {
 		if row, rerr := srv.DB.GetItemByGUID(dbctx, loaded); rerr == nil && row != nil {
 			baitItemID, baitGUID = row.ItemID, row.GUID
+			if mats, merr := pvaCastMaterials(dbctx, srv.DB.SQL, row); merr != nil {
+				srv.log.Warn("弹弓 PVA 配方读取失败", "item", row.ItemID, "loaded", shortGUID(loaded), "err", merr)
+			} else {
+				baitMaterials = mats
+			}
 		}
 	}
 	var upserts []*proto.Value
@@ -118,8 +124,9 @@ func hDynamicHanditemThrow(ctx *Ctx) ([]byte, bool) {
 				// 现场一眼能分清楚，调参不用再猜。
 				ctx.Log.Info("手持工具窝料落点", "src", gbSrc, "x", gbX, "z", gbZ,
 					"has_pos", gbHas, "dist", dist)
-				srv.groundbaitDeposit(ctx.Sess.pushCtx(), uid, gbLoc, gbX, gbZ, gbHas, gbSpot,
-					baitItemID, 1, "catapult", handitemThrowTxn(handGUID, ctx.Sess.ID, ctx.CallID), baitGUID)
+				srv.depositGroundbaitUse(ctx.Sess.pushCtx(), uid, gbLoc, gbX, gbZ, gbHas, gbSpot,
+					groundbaitUse{ItemID: baitItemID, Units: 1, GUID: baitGUID, Materials: baitMaterials},
+					"catapult", handitemThrowTxn(handGUID, ctx.Sess.ID, ctx.CallID))
 			}
 		}
 	}
@@ -1074,6 +1081,14 @@ func hHandThrowGroundbait(ctx *Ctx) ([]byte, bool) {
 		ctx.Log.Info("手抛暂不接管", "item", row.ItemID, "category", cat)
 		return nil, false
 	}
+	var materials []string
+	if cat == catPVAStick {
+		materials, err = pvaCastMaterials(pushCtx, srv.DB.SQL, row)
+		if err != nil {
+			ctx.Log.Warn("手抛 PVA 配方读取失败", "item", row.ItemID, "hand", shortGUID(guid), "err", err)
+			return nil, false
+		}
+	}
 	if _, cerr := srv.consumeItemQtyErr(pushCtx, row, 1); cerr != nil {
 		// 写库失败时背包没变，不能推送也不入窝账，交给下一发重试。
 		ctx.Log.Warn("手抛扣料失败", "item", row.ItemID, "hand", shortGUID(guid), "err", cerr)
@@ -1085,14 +1100,14 @@ func hHandThrowGroundbait(ctx *Ctx) ([]byte, bool) {
 	} else {
 		ctx.Sess.Push4_21([]string{guid})
 	}
-	srv.depositHandThrownGroundbait(ctx, row.ItemID, row.GUID, handThrowDistance(ctx.Tree))
+	srv.depositHandThrownGroundbait(ctx, row.ItemID, row.GUID, materials, handThrowDistance(ctx.Tree))
 	return nil, false
 }
 
 // depositHandThrownGroundbait 把手抛出去的这一团记进窝账：通道 hand，份数缺省 1
 // （groundbait_hand_portions 可调），落点沿用弹弓那套三档选择。
 // 幂等键带 call_id：同一次请求重发只入一次账。
-func (s *Server) depositHandThrownGroundbait(ctx *Ctx, itemID, guid string, dist float64) {
+func (s *Server) depositHandThrownGroundbait(ctx *Ctx, itemID, guid string, materials []string, dist float64) {
 	uid := ctx.Sess.Userid
 	st := s.stateFor(uid)
 	if st == nil {
@@ -1116,6 +1131,7 @@ func (s *Server) depositHandThrownGroundbait(ctx *Ctx, itemID, guid string, dist
 		return
 	}
 	ctx.Log.Info("手抛窝料落点", "src", gbSrc, "x", gbX, "z", gbZ, "has_pos", gbHas, "dist", dist)
-	s.groundbaitDeposit(ctx.Sess.pushCtx(), uid, gbLoc, gbX, gbZ, gbHas, gbSpot, itemID, portions, "hand",
-		fmt.Sprintf("hand:%s:%d:%d", itemID, ctx.Sess.ID, ctx.CallID), guid)
+	s.depositGroundbaitUse(ctx.Sess.pushCtx(), uid, gbLoc, gbX, gbZ, gbHas, gbSpot,
+		groundbaitUse{ItemID: itemID, Units: portions, GUID: guid, Materials: materials},
+		"hand", fmt.Sprintf("hand:%s:%d:%d", itemID, ctx.Sess.ID, ctx.CallID))
 }

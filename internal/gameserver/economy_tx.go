@@ -102,34 +102,18 @@ func applyWalletTx(ctx context.Context, tx *sql.Tx, uid, silverDelta, goldDelta 
 	return addTxnTx(ctx, tx, uid, kind, itemID, guid, silverDelta, goldDelta, note)
 }
 
-const txItemCols = `
-	guid, uid, COALESCE(item_id,''), COALESCE(numeric_id,0), COALESCE(wire_class,''),
-	COALESCE(type_id,0), container, slot, COALESCE(rig_guid,''), qty, buy_price,
-	COALESCE(fields_json,''), durability, workmanship, COALESCE(created_ts,0)`
-
-func scanTxItem(row interface{ Scan(...any) error }) (*store.Item, error) {
-	it := &store.Item{}
-	err := row.Scan(&it.GUID, &it.UID, &it.ItemID, &it.NumericID, &it.WireClass,
-		&it.TypeID, &it.Container, &it.Slot, &it.RigGUID, &it.Qty, &it.BuyPrice,
-		&it.FieldsJSON, &it.Durability, &it.Workmanship, &it.CreatedTS)
-	if err != nil {
-		return nil, err
-	}
-	return it, nil
-}
-
 func getItemTx(ctx context.Context, tx *sql.Tx, guid string) (*store.Item, error) {
-	return scanTxItem(tx.QueryRowContext(ctx,
-		`SELECT `+txItemCols+` FROM item WHERE guid=?`, guid))
+	return store.ScanItem(tx.QueryRowContext(ctx,
+		`SELECT `+store.ItemCols+` FROM item WHERE guid=?`, guid))
 }
 
 func getOwnedItemTx(ctx context.Context, tx *sql.Tx, uid int64, guid string) (*store.Item, error) {
-	return scanTxItem(tx.QueryRowContext(ctx,
-		`SELECT `+txItemCols+` FROM item WHERE guid=? AND uid=?`, guid, uid))
+	return store.ScanItem(tx.QueryRowContext(ctx,
+		`SELECT `+store.ItemCols+` FROM item WHERE guid=? AND uid=?`, guid, uid))
 }
 
 func listItemsTx(ctx context.Context, tx *sql.Tx, uid int64, containers []string) ([]*store.Item, error) {
-	q := `SELECT ` + txItemCols + ` FROM item WHERE uid=? AND container IN (?,?) ORDER BY created_ts, guid`
+	q := `SELECT ` + store.ItemCols + ` FROM item WHERE uid=? AND container IN (?,?) ORDER BY created_ts, guid`
 	args := []any{uid}
 	if len(containers) >= 2 {
 		args = append(args, containers[0], containers[1])
@@ -145,7 +129,7 @@ func listItemsTx(ctx context.Context, tx *sql.Tx, uid int64, containers []string
 	defer rows.Close()
 	var out []*store.Item
 	for rows.Next() {
-		it, err := scanTxItem(rows)
+		it, err := store.ScanItem(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -259,7 +243,7 @@ func grantPreparedItemTx(ctx context.Context, tx *sql.Tx, prepared *store.Item, 
 	}
 	if merge && countableCategories[def.Category] {
 		query, args := stackMergeTargetQuery(prepared.UID, prepared.Container, prepared.ItemID, prepared.FieldsJSON)
-		row, err := scanTxItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
+		row, err := store.ScanItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
 		if err == nil {
 			fields, err := FieldsFromJSON(row.FieldsJSON)
 			if err != nil {
@@ -306,7 +290,7 @@ const crushedBoilsItemID = "crushed_boils"
 // stackMergeTargetQuery 限定可合并的已有堆。碎饵的 125.f0 区分原料，
 // 无来源旧堆只能与同样无来源的物品合并；发送与容量预检必须共用此条件。
 func stackMergeTargetQuery(uid int64, container, itemID, fieldsJSON string) (string, []any) {
-	query := `SELECT ` + txItemCols + ` FROM item WHERE uid=? AND container=? AND item_id=?`
+	query := `SELECT ` + store.ItemCols + ` FROM item WHERE uid=? AND container=? AND item_id=?`
 	args := []any{uid, container, itemID}
 	if itemID == crushedBoilsItemID {
 		query += ` AND COALESCE(json_extract(fields_json,'$[0].v'),'') =

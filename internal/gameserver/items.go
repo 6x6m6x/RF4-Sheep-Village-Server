@@ -1672,7 +1672,7 @@ func (s *Server) AddToStack(ctx context.Context, uid int64, itemID, container st
 	}
 	// 直接发放的碎饵没有来源，不能合入已有口味或规格的堆。
 	query, args := stackMergeTargetQuery(uid, container, itemID, "[]")
-	row, err := scanTxItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
+	row, err := store.ScanItem(tx.QueryRowContext(ctx, query+` ORDER BY slot, created_ts, guid LIMIT 1`, args...))
 	merged := err == nil
 	if errors.Is(err, sql.ErrNoRows) {
 		row = fresh

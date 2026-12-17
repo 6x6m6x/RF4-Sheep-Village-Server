@@ -84,7 +84,7 @@ type tradingQueryer interface {
 }
 
 func tradingInventory(ctx context.Context, q tradingQueryer, uid int64) ([]*store.Item, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+txItemCols+` FROM item WHERE uid=? AND container IN (?,?)
+	rows, err := q.QueryContext(ctx, `SELECT `+store.ItemCols+` FROM item WHERE uid=? AND container IN (?,?)
 		AND numeric_id IN (SELECT numeric_id FROM item_def WHERE category IN (78,82)) ORDER BY created_ts,guid`, uid, tradingCardContainer, "card_deck")
 	if err != nil {
 		return nil, err
@@ -92,7 +92,7 @@ func tradingInventory(ctx context.Context, q tradingQueryer, uid int64) ([]*stor
 	defer rows.Close()
 	items := []*store.Item{}
 	for rows.Next() {
-		it, err := scanTxItem(rows)
+		it, err := store.ScanItem(rows)
 		if err != nil {
 			return nil, err
 		}
