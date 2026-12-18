@@ -3,9 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -414,11 +417,16 @@ func (d *DB) CountItemsByContainers(ctx context.Context, uid int64, containers [
 	return n, err
 }
 
-// ItemGUIDsByContainers 指定容器集合的 guid 列表（按 slot/created 排序）。
+// 列表与快照共用顺序。跨容器整体排序，按原列排序以保留 created_ts 为 NULL 的位置。
+func containerSnapshotSQL(columns string, uid int64, containers []string) (string, []any) {
+	q, args := placeholders("SELECT "+columns+" FROM item WHERE uid=? AND container IN (", containers, ") ORDER BY slot, created_ts, guid")
+	return q, append([]any{uid}, args...)
+}
+
+// ItemGUIDsByContainers 指定容器集合的 guid 列表（按 slot/created/guid 排序）。
 func (d *DB) ItemGUIDsByContainers(ctx context.Context, uid int64, containers []string) ([]string, error) {
-	q, args := placeholders(`
-		SELECT guid FROM item WHERE uid=? AND container IN (`, containers, ") ORDER BY slot, created_ts, guid")
-	rows, err := d.SQL.QueryContext(ctx, q, append([]interface{}{uid}, args...)...)
+	q, args := containerSnapshotSQL("guid", uid, containers)
+	rows, err := d.SQL.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -432,6 +440,69 @@ func (d *DB) ItemGUIDsByContainers(ctx context.Context, uid int64, containers []
 		out = append(out, g)
 	}
 	return out, rows.Err()
+}
+
+// ListSnapshotItems 按 ItemGUIDsByContainers 的顺序返回可读实例和全部 GUID。
+// 即使个别实例损坏，调用方仍可使用部分结果，3/31 需要保留损坏行的 GUID。
+func (d *DB) ListSnapshotItems(ctx context.Context, uid int64, containers []string) ([]*Item, []string, error) {
+	query, args := containerSnapshotSQL(ItemCols, uid, containers)
+	return readSnapshotItems(ctx, d.SQL, query, args)
+}
+
+// ItemsByGUIDs 按玩家分批获取指定实例，缺失或损坏的行不入表。调用方按请求顺序取用。
+func (d *DB) ItemsByGUIDs(ctx context.Context, uid int64, guids []string) (map[string]*Item, error) {
+	items := make(map[string]*Item)
+	var firstErr error
+	// 4/4 每页最多 500 项，另留一个 uid 参数，兼容 999 参数的 SQLite。
+	// 一元 + 使 SQLite 不用 uid 索引扫描整份库存，改按 GUID 主键查找。uid 列和参数均为整数。
+	for batch := range slices.Chunk(guids, 500) {
+		query, args := placeholders("SELECT "+ItemCols+" FROM item WHERE +uid=? AND guid IN (", batch, ")")
+		rows, _, err := readSnapshotItems(ctx, d.SQL, query, append([]any{uid}, args...))
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		for _, it := range rows {
+			items[it.GUID] = it
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return items, firstErr
+}
+
+// 只在允许部分成功的快照路径跳过坏行。返回前释放单连接，构树还要查定义和装配。
+func readSnapshotItems(ctx context.Context, q dbtx, query string, args []any) ([]*Item, []string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var items []*Item
+	var guids []string
+	var firstErr error
+	for rows.Next() {
+		it := &Item{}
+		var guid sql.NullString
+		err := it.scan(rows, &guid)
+		if !guid.Valid {
+			if err != nil {
+				return items, guids, err
+			}
+			// 与 GUID 列表查询一致，NULL 主键不能作为客户端标识。
+			return nil, nil, errors.New("物品 GUID 为 NULL")
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			it.GUID = guid.String
+			items = append(items, it)
+		}
+		guids = append(guids, guid.String)
+	}
+	return items, guids, errors.Join(firstErr, rows.Err())
 }
 
 // placeholders 生成 "?,?,?" 占位串（SQLite 顺序参数）。

@@ -232,13 +232,17 @@ const ItemCols = `
 // ScanItem 按 ItemCols 读取单行或结果集的当前行，不推进或关闭结果集。
 func ScanItem(row interface{ Scan(...any) error }) (*Item, error) {
 	it := &Item{}
-	err := row.Scan(&it.GUID, &it.UID, &it.ItemID, &it.NumericID, &it.WireClass,
-		&it.TypeID, &it.Container, &it.Slot, &it.RigGUID, &it.Qty, &it.BuyPrice,
-		&it.FieldsJSON, &it.Durability, &it.Workmanship, &it.CreatedTS)
-	if err != nil {
+	if err := it.scan(row, &it.GUID); err != nil {
 		return nil, err
 	}
 	return it, nil
+}
+
+// 快照可单独接收首列 GUID，在后续列转换失败时仍保留该标识。
+func (it *Item) scan(row interface{ Scan(...any) error }, guid any) error {
+	return row.Scan(guid, &it.UID, &it.ItemID, &it.NumericID, &it.WireClass,
+		&it.TypeID, &it.Container, &it.Slot, &it.RigGUID, &it.Qty, &it.BuyPrice,
+		&it.FieldsJSON, &it.Durability, &it.Workmanship, &it.CreatedTS)
 }
 
 // scanItems 收集完整物品行，由查询方负责关闭 rows。

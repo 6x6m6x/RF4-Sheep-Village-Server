@@ -241,9 +241,16 @@ func hItemDetails(ctx *Ctx) ([]byte, bool) {
 		}
 		ctx.Log.Info("4/5 奖赏容器", "uid", ctx.Sess.Userid, "requested", len(guids), "matched", len(out.Items))
 	} else if containers := nativeInventoryContainers(container); containers != nil {
+		byGUID, err := srv.DB.ItemsByGUIDs(cctx, ctx.Sess.Userid, guids)
+		if err != nil {
+			srv.log.Warn("4/5 读取物品详情不完整", "err", err)
+		}
 		for _, g := range guids {
-			row, err := srv.DB.GetItemByGUID(cctx, g)
-			if err != nil || row == nil || row.UID != ctx.Sess.Userid || !inventoryContainerMatches(row.Container, containers) {
+			if cctx.Err() != nil {
+				break
+			}
+			row := byGUID[g]
+			if row == nil || !inventoryContainerMatches(row.Container, containers) {
 				continue
 			}
 			tree, terr := srv.ItemToTree(cctx, row)
@@ -399,29 +406,32 @@ func build800(f0, f1, f2 *proto.Value) *proto.Value {
 
 // loadContainerItemTrees 按查询顺序构树。3/31 的 f2 需要原始 GUID，
 // 即使某件物品读取或构树失败，也只跳过它的物品树。
-func (s *Server) loadContainerItemTrees(ctx context.Context, uid int64, container string) (*proto.Value, []string) {
+func (s *Server) loadContainerItemTrees(ctx context.Context, uid int64, containers []string,
+	build func(context.Context, *store.Item) (*proto.Value, error)) (*proto.Value, []string) {
+	rows, guids, err := s.DB.ListSnapshotItems(ctx, uid, containers)
+	if err != nil {
+		s.log.Warn("读取容器快照不完整", "containers", containers, "err", err)
+	}
 	trees := proto.Args(proto.S("61"))
-	guids, _ := s.DB.ItemGUIDsByContainers(ctx, uid, []string{container})
-	for _, guid := range guids {
-		row, err := s.DB.GetItemByGUID(ctx, guid)
-		if err != nil {
-			continue
+	trees.Items = make([]*proto.Value, 0, len(rows))
+	for i, row := range rows {
+		rows[i] = nil // 随构树释放已处理行的大字段。
+		if ctx.Err() != nil {
+			break
 		}
-		tree, err := s.ItemToTree(ctx, row)
-		if err != nil {
-			continue
+		if tree, err := build(ctx, row); err == nil {
+			trees.Items = append(trees.Items, tree)
 		}
-		trees.Items = append(trees.Items, tree)
 	}
 	return trees, guids
 }
 
-// encodeBackpackRigSnapshot 供 3/30 和世界交互共用。与 buildRigSnapshotFull
-// 不同，背包和装备分别查询、分别放入 f0 和 f1。
+// encodeBackpackRigSnapshot 供 3/30 和世界交互共用，保留背包与装备
+// 分别查询和编码失败处理。
 func (s *Server) encodeBackpackRigSnapshot(sess *Session) ([]byte, error) {
 	ctx := sess.pushCtx()
-	bp, _ := s.loadContainerItemTrees(ctx, sess.Userid, "backpack")
-	rg, _ := s.loadContainerItemTrees(ctx, sess.Userid, "rig")
+	bp, _ := s.loadContainerItemTrees(ctx, sess.Userid, []string{"backpack"}, s.ItemToTree)
+	rg, _ := s.loadContainerItemTrees(ctx, sess.Userid, []string{"rig"}, s.ItemToTree)
 	return proto.EncodeValue(build800(bp, rg, proto.Null()), sess.Table())
 }
 
@@ -442,7 +452,7 @@ func hRigSyncRig(ctx *Ctx) ([]byte, bool) {
 	if !srv.requireDB(ctx) {
 		return nil, false
 	}
-	rg, rguids := srv.loadContainerItemTrees(ctx.Sess.pushCtx(), ctx.Sess.Userid, "rig")
+	rg, rguids := srv.loadContainerItemTrees(ctx.Sess.pushCtx(), ctx.Sess.Userid, []string{"rig"}, srv.ItemToTree)
 	ga := proto.GuidArr(rguids)
 	body, err := proto.EncodeValue(build800(proto.Null(), rg, ga), ctx.Sess.Table())
 	if err != nil {
