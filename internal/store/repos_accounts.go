@@ -162,17 +162,27 @@ func (s *DB) AccountUseridTaken(ctx context.Context, userid int64) (bool, error)
 	return found, err
 }
 
-// NextUseridSeq 自动递增分配 userid：从 profile 最大 uid 之后开始。
+// NextUseridSeq 为新注册分配 userid：固定从 userid_start+AccountUIDOffset
+// （默认 1000020）起，且始终大于现有 profile 最大 uid。老档续用原 uid，不占新号段。
 func (s *DB) NextUseridSeq(ctx context.Context) (int64, error) {
 	var maxUID int64
 	if err := s.SQL.QueryRowContext(ctx,
 		`SELECT COALESCE(MAX(uid), 0) FROM profile`).Scan(&maxUID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
-	if maxUID < 1000001 {
-		maxUID = 1000001
+	// 与后台建号一致，优先遵循 kv.userid_start 覆盖。
+	start := int64(1000001)
+	var raw string
+	if err := s.SQL.QueryRowContext(ctx, `SELECT v FROM kv WHERE k='userid_start'`).Scan(&raw); err == nil {
+		if n, convErr := strconv.ParseInt(raw, 10, 64); convErr == nil && n > 0 {
+			start = n
+		}
 	}
-	return maxUID + 1, nil
+	next := start + AccountUIDOffset
+	if maxUID+1 > next {
+		next = maxUID + 1
+	}
+	return next, nil
 }
 
 // UnboundProfiles 列出已有存档但尚未绑定登录账号的玩家。底层走 gw_account。

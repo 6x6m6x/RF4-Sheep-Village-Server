@@ -34,10 +34,11 @@ const (
 	AccountStatusDisabled = "disabled"
 )
 
-// AccountUIDOffset 账号 UID 相对 userid_start 的偏移。
-// 旧逻辑按来源 IP 发的 UID 从 userid_start(+1) 起；账号 UID 从 +1000 起，
-// 两段区间分开，避免已存在的局域网存档和账号撞号。
-const AccountUIDOffset = 1000
+// AccountUIDOffset 新号 UID 相对 userid_start 的偏移。
+// 老档（15 个以内）占 userid_start+1 起的号段；新号固定从 userid_start+19
+// （默认 1000001+19=1000020）起，中间留空档，避免与任何老档撞号。
+// 老号续用原 uid，不参与本偏移；后续新号由 kv.account_uid_seq 单调递增。
+const AccountUIDOffset = 19
 
 // ErrAccountExists 用户名已被占用（大小写不敏感）。
 var ErrAccountExists = errors.New("用户名已被注册")

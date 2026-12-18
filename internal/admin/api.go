@@ -1042,6 +1042,22 @@ func (s *Server) handlePlayerUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.Name != nil && *req.Name != "" {
 		name = *req.Name
 	}
+	// 昵称即登录名：后台改昵称必须同步 gw_account.username，且不能撞已有账号。
+	if name != p.Name {
+		if reason := store.ValidAccountName(name); reason != "" {
+			httpError(w, 400, reason)
+			return
+		}
+		taken, terr := s.db.UsernameTakenByOther(ctx, name, req.UID)
+		if terr != nil {
+			httpError(w, 500, "账号名检查失败")
+			return
+		}
+		if taken {
+			httpError(w, 409, "该昵称已被其他账号使用")
+			return
+		}
+	}
 	// 等级和经验必须保持一致：只改等级时按进度曲线回填对应经验；
 	// 否则下一次经验结算会按累计经验重新计算等级。
 	lvl, xpAfter := gameserver.AdminResolveLevelXP(req.Level, req.XP, p.Level, p.XP)
@@ -1075,6 +1091,14 @@ func (s *Server) handlePlayerUpdate(w http.ResponseWriter, r *http.Request) {
 		args = append(args, avatar)
 	}
 	args = append(args, float64(time.Now().Unix()), req.UID)
+	if name != p.Name {
+		if _, err := s.db.SQL.ExecContext(ctx,
+			`UPDATE gw_account SET username=?, updated_ts=? WHERE userid=?`,
+			name, float64(time.Now().Unix()), req.UID); err != nil {
+			httpError(w, 500, err.Error())
+			return
+		}
+	}
 	_, err = s.db.SQL.ExecContext(ctx, `
 		UPDATE profile SET name=?, level=?, xp=?, silver=?, gold=?, bank=?,
 		 membership=?, membership_exp=?, role=?`+avatarSet+`, updated_ts=?

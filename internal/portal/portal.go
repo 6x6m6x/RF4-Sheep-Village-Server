@@ -21,8 +21,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"rf4server/internal/store"
 )
@@ -297,7 +295,8 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	username := s.sessionUsername(r)
+	// 昵称即登录名，改名后登录凭据会变：按 uid 实时取当前账号名，不用会话里的旧值。
+	username := s.currentUsername(r.Context(), uid)
 	storedUID, passSHA1, found, err := s.db.AccountLookup(r.Context(), username)
 	if err != nil {
 		fail(w, 500, "账号读取失败，请重试")
@@ -339,6 +338,15 @@ func (s *Server) authorizedSession(w http.ResponseWriter, r *http.Request) (sess
 	return value, true
 }
 
+// currentUsername 按 uid 从账号表取当前登录名。昵称即登录名，改名后必须实时读取。
+func (s *Server) currentUsername(ctx context.Context, uid int64) string {
+	var name string
+	if err := s.db.SQL.QueryRowContext(ctx, `SELECT username FROM gw_account WHERE userid=?`, uid).Scan(&name); err != nil {
+		return ""
+	}
+	return name
+}
+
 // sessionUsername 从会话取登录账号名；调用方须先通过 identity 鉴权。
 func (s *Server) sessionUsername(r *http.Request) string {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -375,26 +383,18 @@ func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
 	}
 	// accountUsername 是登录凭据（session 里的账号名，只读）；nickname 是游戏内
 	// 昵称（profile.name，可改名）。两者彻底分开，避免"改昵称=改账号"的错觉。
-	accountUsername := s.sessionUsername(r)
+	accountUsername := s.currentUsername(r.Context(), uid)
+	if accountUsername == "" {
+		accountUsername = s.sessionUsername(r)
+	}
 	write(w, map[string]any{"userId": uid, "accountUsername": accountUsername, "username": p.Name, "nickname": p.Name, "avatar": p.Avatar, "level": p.Level, "stars": p.Stars, "region": p.Region, "premium": m.Active, "premiumUntil": until, "goldMinor": p.Gold, "silverMinor": p.Silver})
 }
 
-// validAccountName 返回空串表示合法。昵称与后台玩家资料共用 profile.name，
-// 因此只做保守校验：非空、长度适中、仅字母/数字/下划线/短横线/空格。
+// validAccountName 返回空串表示合法。
+// 昵称即登录名：注册、后台建号、两套改名入口统一走 store.ValidAccountName，
+// 允许中文/空格/符号（只挡控制字符），长度上限与 profile.name 对齐为 24 字符。
 func validAccountName(name string) string {
-	if name == "" {
-		return "账号名不能为空"
-	}
-	if utf8.RuneCountInString(name) > 16 {
-		return "账号名最多 16 个字符"
-	}
-	for _, r := range name {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == ' ' {
-			continue
-		}
-		return "账号名只能包含中英文字母、数字、空格、下划线和短横线"
-	}
-	return ""
+	return store.ValidAccountName(name)
 }
 
 func (s *Server) rename(w http.ResponseWriter, r *http.Request) {
@@ -435,7 +435,16 @@ func (s *Server) rename(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "金币不足：改名需要 1 金币")
 		return
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE profile SET name=?, gold=gold-?, updated_ts=? WHERE uid=?`, name, renameCostMinor, float64(time.Now().Unix()), uid); err != nil {
+	// 昵称即登录名：同一事务同步 profile.name 与 gw_account.username，避免改完名旧名还能登录。
+	if err := store.RenameAccountTx(ctx, tx, uid, name, time.Now().Unix()); err != nil {
+		if errors.Is(err, store.ErrAccountExists) {
+			fail(w, 409, "该昵称已被其他账号使用")
+		} else {
+			fail(w, 500, "改名保存失败，请重试")
+		}
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE profile SET gold=gold-? WHERE uid=?`, renameCostMinor, uid); err != nil {
 		fail(w, 500, "改名保存失败，请重试")
 		return
 	}

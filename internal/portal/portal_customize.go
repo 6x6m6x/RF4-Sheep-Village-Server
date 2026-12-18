@@ -2,6 +2,7 @@ package portal
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"rf4server/internal/store"
 )
 
 // 服务中心自定义：改名/头像，单价 5000 金分（50 金币）（见 store.PortalCustomizePriceGold）。
@@ -49,12 +52,16 @@ func (s *Server) customizeName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" || len([]rune(req.Name)) > 24 {
-		fail(w, 400, "昵称需为 1~24 个字符")
+	if reason := store.ValidAccountName(req.Name); reason != "" {
+		fail(w, 400, reason)
 		return
 	}
 	if err := s.db.PortalRename(r.Context(), uid, req.Name, time.Now().Unix()); err != nil {
-		fail(w, 400, err.Error())
+		if errors.Is(err, store.ErrAccountExists) {
+			fail(w, 409, "该昵称已被其他账号使用")
+		} else {
+			fail(w, 400, err.Error())
+		}
 		return
 	}
 	gold, price, _ := s.db.PortalCustomizeStatus(r.Context(), uid)

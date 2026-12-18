@@ -23,10 +23,10 @@ func portalCustomizePrice(premium bool) int64 {
 }
 
 // PortalRename 玩家在服务中心改名：扣 5000 金分（50 金币），写新昵称与流水。
-// 名称限制由调用方校验；这里再兜底一次非空与长度。
+// 昵称即登录名：同一事务同步 gw_account.username，名称规则与注册/后台建号统一。
 func (d *DB) PortalRename(ctx context.Context, uid int64, name string, now int64) error {
-	if uid <= 0 || len([]rune(name)) == 0 || len([]rune(name)) > 24 {
-		return fmt.Errorf("昵称需为 1~24 个字符")
+	if reason := ValidAccountName(name); reason != "" {
+		return fmt.Errorf("%s", reason)
 	}
 	tx, err := d.SQL.BeginTx(ctx, nil)
 	if err != nil {
@@ -45,8 +45,10 @@ func (d *DB) PortalRename(ctx context.Context, uid int64, name string, now int64
 	if gold < price {
 		return fmt.Errorf("金币不足，需要 %d 金分（%d 金币）", price, price/100)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE profile SET name=?,gold=gold-?,updated_ts=? WHERE uid=?`,
-		name, price, float64(now), uid); err != nil {
+	if err := RenameAccountTx(ctx, tx, uid, name, now); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE profile SET gold=gold-? WHERE uid=?`, price, uid); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO txn(uid,ts,kind,item_id,gold_delta,note) VALUES(?,?,'portal_rename','',?,'portal_customize')`,

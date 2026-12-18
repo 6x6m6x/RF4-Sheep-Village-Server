@@ -95,7 +95,7 @@ func (s *Server) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	username := strings.TrimSpace(req.Username)
 	if !usernameValid(username) {
-		httpError(w, 400, "用户名需为 3-20 位字母、数字或下划线")
+		httpError(w, 400, store.ValidAccountName(username))
 		return
 	}
 	// 配置单账号名是保留名：建同名玩家账号会遮蔽旧存档的按 IP 身份。
@@ -316,19 +316,10 @@ func (s *Server) useridStart() int64 {
 // defaultUseridStart 与 config 的 gateway.userid_start 默认值保持一致。
 const defaultUseridStart = 1000001
 
-// usernameValid 复用注册接口的用户名格式约束。
+// usernameValid 与自助注册、两套改名入口共用 store 的统一规则：
+// 昵称即登录名，允许中文/空格/符号（只挡控制字符），1~24 个字符。
 func usernameValid(name string) bool {
-	if len(name) < 3 || len(name) > 20 {
-		return false
-	}
-	for _, r := range name {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_':
-		default:
-			return false
-		}
-	}
-	return true
+	return store.ValidAccountName(name) == ""
 }
 
 // sha1Hex 是 SHA1(明文密码) 的小写十六进制。

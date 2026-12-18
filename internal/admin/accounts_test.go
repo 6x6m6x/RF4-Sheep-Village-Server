@@ -130,9 +130,12 @@ func TestAdminCreatesPlayerAccount(t *testing.T) {
 		t.Fatalf("重名建号应 409，实得 %d", code)
 	}
 
-	// 非法用户名应 400；本地定制允许任意非空密码，短密码也必须建号成功。
-	if code, _ := call("POST", "/api/accounts", token, `{"username":"a!","password":"secret123"}`); code != 400 {
-		t.Fatalf("非法用户名应 400，实得 %d", code)
+	// 昵称即登录名：符号/中文合法，只挡控制字符；本地定制允许任意非空密码。
+	if code, _ := call("POST", "/api/accounts", token, `{"username":"a\u0001b","password":"secret123"}`); code != 400 {
+		t.Fatalf("含控制字符的用户名应 400，实得 %d", code)
+	}
+	if code, _ := call("POST", "/api/accounts", token, `{"username":"喜羊羊★","password":"secret123"}`); code != 200 {
+		t.Fatalf("中文/符号昵称应允许建号，实得 %d", code)
 	}
 	if code, _ := call("POST", "/api/accounts", token, `{"username":"angler2","password":"123"}`); code != 200 {
 		t.Fatalf("非空短密码应允许建号，实得 %d", code)

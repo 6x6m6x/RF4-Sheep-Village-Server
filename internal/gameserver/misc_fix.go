@@ -423,9 +423,8 @@ func hChangeName(ctx *Ctx) ([]byte, bool) {
 		return nil, false // 交给兜底链
 	}
 	cctx := ctx.Sess.pushCtx()
-	if _, err := srv.DB.SQL.ExecContext(cctx,
-		`UPDATE profile SET name=?, updated_ts=? WHERE uid=?`,
-		name, float64(time.Now().Unix()), ctx.Sess.Userid); err != nil {
+	// 昵称即登录名：3/20 改名必须同步 gw_account.username，否则旧名仍能登录。
+	if err := srv.DB.RenameAccount(cctx, ctx.Sess.Userid, name, time.Now().Unix()); err != nil {
 		ctx.Log.Warn("3/20 改名落库失败", "err", err)
 		return nil, false
 	}
