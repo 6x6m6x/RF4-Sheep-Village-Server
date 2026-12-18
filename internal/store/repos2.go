@@ -2,9 +2,8 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
+	"database/sql"
 	"fmt"
 	"math"
 	"math/big"
