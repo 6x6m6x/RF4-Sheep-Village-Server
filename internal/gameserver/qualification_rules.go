@@ -46,6 +46,7 @@ type qualificationEvent struct {
 	BaitClass      int64         // 天然饵饵类（item_def fopbhlmkcpe：2/7=昆虫，9=颗粒，13=面团）
 	BaitFlavor     int64         // item_def acclagajcdn：实为可用钩号上限（下限 kpopjffooed），不是味型；字段名沿用以兼容已存快照
 	LureType       int64         // 拟饵类型（item_def mbemakijdeh），拟饵族判定用
+	LureSizeClass  int64         // 拟饵规格档位（item_def gkfbafmbpam，1=微型）
 	LureLenCM      float64       // 拟饵长度（厘米，item_def bbhhojphpfa）
 	BaitSizeMM     float64       // 饵尺寸/直径（毫米，item_def hkgndoipdlc）
 	Grade          int64         // 档位（1..4，4=蓝冠）
@@ -316,26 +317,26 @@ var qualificationRules = []qualificationRuleDef{
 	// ---- 分支 3 轻型、超轻渔具（阶段 1-7）----
 	// 轻型=UL/ULL/L，超轻=UL/ULL（竿 item_id 尾缀）；竿型由 5007.Idx5 逐条限定。
 	// 硬度档逐条按 5007.Idx6 对齐：只列 L 的任务不能再收 UL，列 UL/L 的任务不能只收 UL。
-	// 「小拟饵」按不超过 4cm 判（与 3301/3402 的 4cm 上限同源）。
+	// 3102 只限微型规格（Idx24），3301/3402 另限长度（Idx26）。
 	// 阶段 1
 	{ID: 3001, Event: qevFishLanded, Counted: qCountSpecies(qLight(), qLOnly())},
 	{ID: 3002, Event: qevFishLanded, Counted: qCountSingle(qLight(), qLOnly(), qWeightAtLeast(1500))},
 	{ID: 3003, Event: qevFishLanded, Counted: qCountSingle(qLight(), qLureFamilyIn("spinner"), qGradeAtLeast(3))},
 	// 阶段 2
 	{ID: 3101, Event: qevFishLanded, Counted: qCountSingle(qLight(), qLOnly(), qWeightAtLeast(3000))},
-	{ID: 3102, Event: qevFishLanded, Counted: qCountSingle(qLight(), qLureLenAtMost(4), qSpeciesIn("c.roach", "ruffe", "s.bream", "wa_bream"))},
+	{ID: 3102, Event: qevFishLanded, Counted: qCountSingle(qLight(), qMicroLure, qSpeciesIn("c.roach", "ruffe", "s.bream", "wa_bream"))},
 	{ID: 3103, Event: qevFishLanded, Counted: qCountSingle(qLight(), qJigOrSbirolino(), qSpeciesIn("a.sleeper"), qGradeAtLeast(3))},
 	// 阶段 3
 	{ID: 3201, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qWeightAtLeast(5000))},
 	{ID: 3202, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qSpeciesIn("cha_herring"), qGradeAtLeast(3))},
 	{ID: 3203, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qSpeciesIn("pumps_sunfish"), qGradeAtLeast(3))},
 	// 阶段 4
-	{ID: 3301, Event: qevFishLanded, Counted: qCountSingle(qFromShore(), qUltralight(), qLureFamilyIn("wobbler"), qLureLenAtMost(4), qGradeAtLeast(3))},
+	{ID: 3301, Event: qevFishLanded, Counted: qCountSingle(qFromShore(), qUltralight(), qLureFamilyIn("wobbler"), qMicroLure, qLureLenAtMost(4), qGradeAtLeast(3))},
 	{ID: 3302, Event: qevFishLanded, Counted: qCountSingle(qLightSpinning(), qLOnly(), qWeightAtLeast(10000), qGradeAtLeast(3))},
 	{ID: 3303, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qSpeciesIn("a_grayling"), qGradeAtLeast(3))},
 	// 阶段 5
 	{ID: 3401, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qWeightAtLeast(2500), qGradeAtLeast(3))},
-	{ID: 3402, Event: qevFishLanded, Counted: qCountSingle(qFromShore(), qUltralight(), qLureTypeIn(5), qLureLenAtMost(4), qGradeAtLeast(3))},
+	{ID: 3402, Event: qevFishLanded, Counted: qCountSingle(qFromShore(), qUltralight(), qLureTypeIn(5), qMicroLure, qLureLenAtMost(4), qGradeAtLeast(3))},
 	{ID: 3403, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qSpeciesIn("b_herring"), qGradeAtLeast(3))},
 	// 阶段 6
 	{ID: 3501, Event: qevFishLanded, Counted: qCountSpecies(qULSpinning(), qGradeAtLeast(3))},
@@ -640,12 +641,15 @@ func (s *Server) qualificationEventForCatch(ctx context.Context, f *RolledFish, 
 		rarity = s.DB.SpeciesRarity(ctx, f.Species)
 	}
 	bait := f.QualBait
-	// 旧存档的咬钩快照没有拟饵类型（qual_bait_lure_type 是后加字段）。升级窗口内
-	// 已挂钩、重启后才结算的鱼在这里按 item_id 反查一次，避免 X-Walker 这类
-	// item_id 前缀与真实类型不一致的饵被前缀兜底误判。
-	if bait.Cat == 17 && bait.LureType == 0 && bait.ID != "" && s.DB != nil {
-		if def, err := s.DB.GetItemDefByItemID(ctx, bait.ID); err == nil && def != nil {
-			bait.LureType = itemDefInt(def, lureAttrType)
+	// 旧咬钩快照可能缺少拟饵类型或规格，只按原物品 ID 补齐缺失字段。
+	if bait.Cat == 17 && (bait.LureType == 0 || bait.LureSizeClass == 0) && bait.ID != "" && s.DB != nil {
+		if def, err := s.DB.GetItemDefByItemID(ctx, bait.ID); err == nil && def != nil && def.Category == 17 {
+			if bait.LureType == 0 {
+				bait.LureType = itemDefInt(def, lureAttrType)
+			}
+			if bait.LureSizeClass == 0 {
+				bait.LureSizeClass = itemDefInt(def, lureAttrSizeClass)
+			}
 		}
 	}
 	ev.Species, ev.NameZh = f.Species, f.Name
@@ -654,7 +658,7 @@ func (s *Server) qualificationEventForCatch(ctx context.Context, f *RolledFish, 
 	ev.Grade, ev.CatchGUID, ev.Rarity = f.Grade, f.FishGUID, rarity
 	ev.Bait, ev.BaitCat = bait.ID, bait.Cat
 	ev.BaitClass, ev.BaitFlavor = bait.Class, bait.Flavor
-	ev.LureType = bait.LureType
+	ev.LureType, ev.LureSizeClass = bait.LureType, bait.LureSizeClass
 	ev.LureLenCM, ev.BaitSizeMM = bait.LenCM, bait.SizeMM
 	ev.MountedBait = bait.Mounted
 	// 旧存档的咬钩快照没有 qual_bait_mounted（后加字段）。升级窗口内已挂钩、
@@ -685,14 +689,17 @@ func qualificationHasGUID(fish []store.QualificationFish, guid string) bool {
 // ID..SizeMM 是主饵（拟饵优先、天然饵取第一个），供既有规则判定；
 // Mounted 是钩上挂载的全部组件，供「仅含某种饵」的 only 判定。
 type qualificationBait struct {
-	ID       string
-	Cat      int64
-	Class    int64
-	Flavor   int64
-	LureType int64 // 拟饵类型（item_def mbemakijdeh），拟饵族判定的权威来源
-	LenCM    float64
-	SizeMM   float64
-	Mounted  []mountedBait
+	ID            string
+	Cat           int64
+	Class         int64
+	Flavor        int64
+	LureType      int64 // 拟饵类型（item_def mbemakijdeh），拟饵族判定的权威来源
+	LureSizeClass int64
+	LenCM         float64
+	SizeMM        float64
+	Mounted       []mountedBait
+	// 表水小饵按判鱼所用的饵身长度判断，保留资格任务原有的 LenCM 口径。
+	SmallTopwater bool
 }
 
 // mountedBait 是钩上单个挂载饵组件的快照。Cat 为 mountedBaitUnknown 表示咬钩后
@@ -705,13 +712,13 @@ type mountedBait struct {
 
 const mountedBaitUnknown = -1
 
-// lureAttrLengthCM / baitAttrSizeMM / baitAttrFlavor / lureAttrType 是饵定义属性键。
-// 拟饵长度与天然饵尺寸都是 F32 位型，钩号上限（baitAttrFlavor，历史命名）与拟饵类型是整型。
+// 拟饵长度与天然饵尺寸都是 F32 位型，钩号上限（baitAttrFlavor，历史命名）、拟饵类型与规格是整型。
 const (
-	lureAttrLengthCM = "bbhhojphpfa"
-	baitAttrSizeMM   = "hkgndoipdlc"
-	baitAttrFlavor   = "acclagajcdn"
-	lureAttrType     = "mbemakijdeh"
+	lureAttrLengthCM  = "bbhhojphpfa"
+	baitAttrSizeMM    = "hkgndoipdlc"
+	baitAttrFlavor    = "acclagajcdn"
+	lureAttrType      = "mbemakijdeh"
+	lureAttrSizeClass = "gkfbafmbpam"
 )
 
 // qualificationMountedBait 从咬钩时的挂载快照解析饵信息。
@@ -740,8 +747,9 @@ func (s *Server) qualificationMountedBait(ctx context.Context, baitGUIDs string)
 				hasLure = true
 				lure = qualificationBait{
 					ID: def.ItemID, Cat: 17,
-					LureType: itemDefInt(def, lureAttrType),
-					LenCM:    itemDefF32(def, lureAttrLengthCM),
+					LureType:      itemDefInt(def, lureAttrType),
+					LureSizeClass: itemDefInt(def, lureAttrSizeClass),
+					LenCM:         itemDefF32(def, lureAttrLengthCM),
 				}
 			}
 		case 27:

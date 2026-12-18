@@ -52,6 +52,7 @@ type FishingFish struct {
 	QualBaitClass    int64           `json:"qual_bait_class,omitempty"`
 	QualBaitFlavor   int64           `json:"qual_bait_flavor,omitempty"`
 	QualBaitLureType int64           `json:"qual_bait_lure_type,omitempty"`
+	QualBaitLureSize int64           `json:"qual_bait_lure_size,omitempty"` // 拟饵规格档位，0 表示未知
 	QualBaitLenCM    float64         `json:"qual_bait_len_cm,omitempty"`
 	QualBaitSizeMM   float64         `json:"qual_bait_size_mm,omitempty"`
 	QualBaitMounted  []QualBaitMount `json:"qual_bait_mounted,omitempty"`

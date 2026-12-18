@@ -422,7 +422,8 @@ type RolledFish struct {
 	ModelVariant string
 	// NoEntity 表示客户端明确拒收过这尾鱼的实体（14/12 f0=3/5）。鱼确实咬了钩，
 	// 只是客户端画不出来：不再重派，但 14/4 照常结算，不能把渔获一起丢掉。
-	NoEntity bool
+	NoEntity bool	SmallTopwater bool // 表水小饵（资格任务 3102/3301/3402 判定用，PR875）
+
 }
 
 // stateFor 按 uid 取/建状态。

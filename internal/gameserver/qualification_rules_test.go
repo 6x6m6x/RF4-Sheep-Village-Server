@@ -2,6 +2,7 @@ package gameserver
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strconv"
 	"testing"
@@ -502,7 +503,7 @@ func TestQualificationBranch3Filters(t *testing.T) {
 	}
 
 	// 3301「岸边 超轻 ≤4cm 鱼形硬饵 稀有鱼」：船长、超尺寸、非超轻都不计。
-	base := qualificationEvent{Species: "perch", Grade: 3, IsShore: true, RodPower: "UL", Bait: "crank_a", BaitCat: 17, LureLenCM: 4}
+	base := qualificationEvent{Species: "perch", Grade: 3, IsShore: true, RodPower: "UL", Bait: "crank_a", BaitCat: 17, LureSizeClass: 1, LureLenCM: 4}
 	ev := base
 	ev.IsShore = false
 	catch(ev)
@@ -539,13 +540,80 @@ func TestQualificationBranch3Filters(t *testing.T) {
 	}
 
 	// 3102「轻型/超轻 小拟饵 拟鲤/梅花鲈/银鲷/白眼欧鳊」：鱼种不符不计。
-	catch(qualificationEvent{Species: "bream", RodPower: "L", Bait: "spoon_a", BaitCat: 17, LureLenCM: 3})
+	catch(qualificationEvent{Species: "bream", RodPower: "L", Bait: "spoon_a", BaitCat: 17, LureSizeClass: 1, LureLenCM: 3})
 	if n, ts := state(3102); n != 0 || ts != 0 {
 		t.Fatalf("鱼种不符不应计入 3102，实得 %d/%g", n, ts)
 	}
-	catch(qualificationEvent{Species: "ruffe", RodPower: "UL", Bait: "spoon_a", BaitCat: 17, LureLenCM: 3})
+	catch(qualificationEvent{Species: "ruffe", RodPower: "UL", Bait: "spoon_a", BaitCat: 17, LureSizeClass: 1, LureLenCM: 3})
 	if n, ts := state(3102); n != 1 || ts == 0 {
 		t.Fatalf("超轻小拟饵梅花鲈应达标 3102，实得 %d/%g", n, ts)
+	}
+}
+
+// 5007.Idx24=1 限定微型规格。仅 3301、3402 还要求 Idx26 的 4cm 上限。
+func TestQualificationMicroLures(t *testing.T) {
+	srv, _ := newStaticRigTestServer(t)
+	sess := newProbeSess(srv)
+	for _, tc := range []struct {
+		item string
+		want []int64
+	}{
+		{"spinnerbaits_1570", []int64{3102}}, // 微型，资格长度 5
+		{"crank_2603", nil},                  // 普通，资格长度 4
+		{"plug_w_2368", nil},                 // 普通，资格长度 3
+		{"crankbaits_2013", []int64{3102, 3301}},
+		{"topwater_1923", []int64{3102, 3402}},
+		{"topwater_p_1470", []int64{3102}}, // 微型，超过 3402 的长度上限
+	} {
+		t.Run(tc.item, func(t *testing.T) {
+			it := economyTestItem(t, srv, sess.Userid, tc.item, "rig", 1)
+			f := &RolledFish{BaitGUIDs: it.GUID, Species: "c.roach", Grade: 3}
+			f.QualBait = srv.qualificationMountedBait(t.Context(), f)
+			if f.QualBait.LureSizeClass == 0 {
+				t.Fatal("咬钩时未记录拟饵规格")
+			}
+			ev := srv.qualificationEventForCatch(t.Context(), f, 5)
+			ev.RodType, ev.RodPower = 1, "UL"
+			changed := landOnce(t, ev)
+			for _, id := range []int64{3102, 3301, 3402} {
+				if _, got := changed[id]; got != slices.Contains(tc.want, id) {
+					t.Errorf("任务 %d 计入=%v，拟饵快照 %+v", id, got, f.QualBait)
+				}
+			}
+		})
+	}
+}
+
+func TestQualificationLureSizeSnapshot(t *testing.T) {
+	srv, _ := newStaticRigTestServer(t)
+	f := &RolledFish{QualBait: qualificationBait{ID: "topwater_1923", Cat: 17, LureType: 5}}
+	// 上一版快照已有类型，缺规格时仍需回填。
+	if ev := srv.qualificationEventForCatch(t.Context(), f, 5); ev.LureSizeClass != 1 {
+		t.Fatalf("旧快照应回填微型规格，实得 %d", ev.LureSizeClass)
+	}
+	// 已保存的规格优先于当前物品定义，即使还需补查类型。
+	f.QualBait.LureType, f.QualBait.LureSizeClass = 0, 2
+	raw, err := json.Marshal(rolledFishToStore(f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved store.FishingFish
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	restored := rolledFishFromStore(&saved)
+	if ev := srv.qualificationEventForCatch(t.Context(), restored, 5); ev.LureType != 5 || ev.LureSizeClass != 2 {
+		t.Fatalf("应只补查拟饵类型，实得类型 %d 规格 %d", ev.LureType, ev.LureSizeClass)
+	}
+	// 旧快照查不到规格时，长度达标也不能推进微型拟饵任务。
+	f.QualBait = qualificationBait{ID: "unknown", Cat: 17, LureType: 5, LenCM: 3}
+	ev := srv.qualificationEventForCatch(t.Context(), f, 5)
+	ev.Species, ev.Grade, ev.RodPower = "c.roach", 3, "UL"
+	changed := landOnce(t, ev)
+	for _, id := range []int64{3102, 3402} {
+		if _, ok := changed[id]; ok {
+			t.Errorf("未知规格不应计入 %d", id)
+		}
 	}
 }
 
@@ -1359,7 +1427,7 @@ func TestQualificationLureTypesFollowWire(t *testing.T) {
 	} {
 		ev := qualificationEvent{
 			Species: "lenok_o", Grade: 3, RodType: 1, RigType: 5, RodPower: "UL", IsShore: true,
-			Bait: tc.bait, BaitCat: tc.cat, LureType: tc.lureType, LureLenCM: 4,
+			Bait: tc.bait, BaitCat: tc.cat, LureType: tc.lureType, LureSizeClass: 1, LureLenCM: 4,
 		}
 		changed := landOnce(t, ev)
 		for _, id := range []uint64{1302, 1501, 3402} {

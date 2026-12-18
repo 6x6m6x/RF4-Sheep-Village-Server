@@ -262,7 +262,12 @@ func qLOnly() qFilter {
 	}
 }
 
-// qLureLenAtMost 拟饵长度上限（厘米）；「小拟饵」按不超过 4cm 判。
+// qMicroLure 对应 5007.Idx24 的微型档位，规格未知时不按长度推断。
+func qMicroLure(ev qualificationEvent) bool {
+	return ev.BaitCat == 17 && ev.LureSizeClass == 1
+}
+
+// qLureLenAtMost 拟饵长度上限（厘米）。
 func qLureLenAtMost(cm float64) qFilter {
 	return func(ev qualificationEvent) bool {
 		return ev.BaitCat == 17 && ev.LureLenCM > 0 && ev.LureLenCM <= cm
