@@ -166,11 +166,12 @@ func stackFields(row *store.Item) ([]proto.Field, error) {
 	return fields, nil
 }
 
-// fields 是这次从来源 JSON 独立解析的副本，写回来源时仍使用原始快照。
-func (s *Server) createMountedChildTx(ctx context.Context, tx *sql.Tx, src *store.Item, fields []proto.Field, parent, source string, take, slot int64) (*store.Item, error) {
+// buildMountedChild 原地填写从来源 JSON 独立解析的 fields，返回尚未入库的子件。
+// 取量和来源引用由调用方决定。写回来源时仍使用 src 的原始快照。
+func buildMountedChild(src *store.Item, fields []proto.Field, parent, source string, take, slot int64) (*store.Item, error) {
 	child := &store.Item{
 		GUID: NewItemGUID(), UID: src.UID, ItemID: src.ItemID, NumericID: src.NumericID,
-		WireClass: src.WireClass, TypeID: src.TypeID, Container: "rig", RigGUID: parent, Qty: take,
+		WireClass: src.WireClass, TypeID: src.TypeID, Qty: take,
 		Durability: src.Durability, Workmanship: src.Workmanship, CreatedTS: float64(time.Now().Unix()),
 	}
 	if !setMountedCount(src.WireClass, fields, take) {
@@ -191,6 +192,14 @@ func (s *Server) createMountedChildTx(ctx context.Context, tx *sql.Tx, src *stor
 		fields[c].Num = ptrU64(uint64(netTicksNow()))
 	}
 	if err := setMountFields(child, fields, parent, slot); err != nil {
+		return nil, err
+	}
+	return child, nil
+}
+
+func (s *Server) createMountedChildTx(ctx context.Context, tx *sql.Tx, src *store.Item, fields []proto.Field, parent, source string, take, slot int64) (*store.Item, error) {
+	child, err := buildMountedChild(src, fields, parent, source, take, slot)
+	if err != nil {
 		return nil, err
 	}
 	if err := insertItemTx(ctx, tx, child); err != nil {
