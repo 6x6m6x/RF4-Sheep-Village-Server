@@ -78,6 +78,9 @@ const rigTypeSimpleJig = int64(6)
 // 该钓组的三条支线以引线为锚点，拆引线必须级联拆掉支线上的其余组件。
 const rigTypeMarinePaternoster = int64(57)
 
+// rigTypeMarineFlyingCollar 是海钓天平钓组（rig_MarineBottomWithFlyingColarLure）。
+const rigTypeMarineFlyingCollar = int64(58)
+
 // categorySlotField 标记使用专用字段而不是 f5 组件的品类。
 var categorySlotField = map[int64]string{
 	catLine: csLine,
@@ -198,8 +201,9 @@ var rigSlotTemplates = map[int64][]rigSlotTemplate{
 		{[]int64{27}, 300}, {[]int64{27}, 301}, {[]int64{27}, 302},
 		{[]int64{17}, 325}, {[]int64{17}, 326}, {[]int64{17}, 327},
 		{[]int64{17}, 250}, {[]int64{17}, 251}, {[]int64{17}, 252}},
-	58: {{[]int64{13}, 175}, {[]int64{29}, 200}, {[]int64{13}, 150}, {[]int64{12}, 250}},
-	59: {{[]int64{13}, 175}, {[]int64{29}, 200}, {[]int64{13}, 150}, {[]int64{12}, 250}, {[]int64{12}, 251}, {[]int64{12}, 252}},
+	// 天平钓组的硅胶海虫和鱼柳条共用一个饵位，换装时须退回原组件。
+	rigTypeMarineFlyingCollar: {{[]int64{13}, 175}, {[]int64{29}, 200}, {[]int64{13}, 150}, {[]int64{12}, 250}, {[]int64{catLure, catBait}, 300}},
+	59:                        {{[]int64{13}, 175}, {[]int64{29}, 200}, {[]int64{13}, 150}, {[]int64{12}, 250}, {[]int64{12}, 251}, {[]int64{12}, 252}},
 }
 
 // canonicalRigIndex 保存钓组类型未知时使用的全局兜底索引。
@@ -233,7 +237,70 @@ func hasFixedMarineBaitSlots(rigType int64) bool {
 
 // 单钩双饵和海洋底部双支线都显式区分 350/351。其他多钩钓组仍按钩饵映射。
 func hasIndexedBaitPair(rigType int64) bool {
+	// 海钓天平（58）共用饵位，不走 350/351 配对索引。
+	if rigType == rigTypeMarineFlyingCollar {
+		return false
+	}
 	return hasFixedMarineBaitSlots(rigType) || len(slotIndicesFor(rigType, catHook)) <= 1
+}
+
+// 固定饵位和对应的海钩按模板索引编号，其他组件仍按数组顺序编号。
+func usesFixedSlotOrdinal(rigType, category int64) bool {
+	switch category {
+	case catHook:
+		return hasFixedMarineBaitSlots(rigType)
+	case catBait:
+		return rigType == rigTypeMarinePaternoster || hasIndexedBaitPair(rigType)
+	}
+	return false
+}
+
+// fixedMarineBranchOrdinal 返回海钓固定支线组件的支线序号。
+// 组件 ordinal 还要保证同一支线上的饵、拟饵和吸引成分互不覆盖，
+// 因此这里只用于钩饵关联，不能直接替代 rigCompKey 的组件序号。
+func fixedMarineBranchOrdinal(rigType, category, extra int64) (int64, bool) {
+	switch rigType {
+	case 55, 56:
+		switch category {
+		case catHook:
+			if extra >= 250 && extra <= 251 {
+				return extra - 250, true
+			}
+		case catBait:
+			if extra >= 350 && extra <= 351 {
+				return extra - 350, true
+			}
+		case catLure:
+			if extra >= 325 && extra <= 326 {
+				return extra - 325, true
+			}
+		}
+	case rigTypeMarinePaternoster:
+		switch category {
+		case catHook:
+			if extra >= 250 && extra <= 252 {
+				return extra - 250, true
+			}
+		case catBait:
+			if extra >= 300 && extra <= 302 {
+				return extra - 300, true
+			}
+		case catLure:
+			// 300–302 是「拟饵或海饵」，325–327 是吸引成分。
+			// 250–252 是钩位本身，由 Gummi 自带钩决定，不映射到兄弟支线。
+			if extra >= 300 && extra <= 302 {
+				return extra - 300, true
+			}
+			if extra >= 325 && extra <= 327 {
+				return extra - 325, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func marineHookSlotLure(rigType, extra int64) bool {
+	return rigType == rigTypeMarinePaternoster && extra >= 250 && extra <= 252
 }
 
 // slotIndicesFor 返回指定钓组类型和品类对应的规范索引列表。
@@ -492,7 +559,7 @@ func (s *Server) releaseRigComponentItem(ctx context.Context, row *store.Item) *
 
 // normalizeBaitIndexes 把旧档里落在 350 段的天然饵改写到钓组声明的饵位索引。
 //
-// rig57 客户端的「拟饵或海饵」位是 300–302：旧实现把天然饵一律写成 350，
+// 链斗式的「拟饵或海饵」位是 300–302，天平的「海虫或鱼柳」位是 300。旧实现把天然饵写成 350，
 // 客户端在自己的 300 段找不到组件，表现为饵装不上、界面上也没有这一行，
 // 玩家连拆都拆不掉。rig55/56 的 350/351 本身合法，保持不动。
 //
