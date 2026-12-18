@@ -33,9 +33,6 @@ const (
 	rodPodSlotTypeID = 11502
 	rodPodSlotName   = "369"
 
-	// rodPodMaxSlots 防止畸形包把数组撑爆。
-	rodPodMaxSlots = 8
-
 	// rodPodInjectSlots 控制是否在 4/5 物品树下发 f1（竿位报警器设置）。
 	rodPodInjectSlots = true
 )
@@ -82,16 +79,6 @@ func defaultRodPodSlot() *proto.Value {
 	return encodeRodPodSlot(1, 0, 0, 0.5)
 }
 
-// defaultRodPodSlots 按竿架型号构造 f1：N 个默认竿位设置。
-func defaultRodPodSlots(itemID string, numericID int64) *proto.Value {
-	n := rodPodSlotCount(itemID, numericID)
-	items := make([]*proto.Value, n)
-	for i := range items {
-		items[i] = defaultRodPodSlot()
-	}
-	return buildRodPodSlotsArray(items)
-}
-
 // slotNum 取竿位对象第 i 个字段的整数值。
 func slotNum(v *proto.Value, i int) uint64 {
 	if v == nil || i < 0 || i >= len(v.Fields) || v.Fields[i].Num == nil {
@@ -100,43 +87,52 @@ func slotNum(v *proto.Value, i int) uint64 {
 	return *v.Fields[i].Num
 }
 
-// decodeRodPodSlots 把 f1 的 typedarr 解回逐槽（启用/颜色/声音/音量）。
-// 兼容旧数据里存的裸 7 字节元素（KindRaw）：按 codec 布局就地还原。
-func decodeRodPodSlots(v *proto.Value) []*proto.Value {
-	if v == nil || v.Kind != proto.KindTypedArr {
-		return nil
+func validRodPodSlot(v *proto.Value) bool {
+	if v == nil || v.Kind != proto.KindObj || v.TypeID != rodPodSlotTypeID || v.Class != rodPodSlotCodec || len(v.Fields) != 4 {
+		return false
 	}
-	out := make([]*proto.Value, 0, len(v.Items))
-	for _, it := range v.Items {
-		if it == nil {
+	for _, f := range v.Fields {
+		if f.Num == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// rodPodSlotsFor 按型号补齐 f1。下标就是物理竿位，不能跳过空位后把后面的设置前移。
+// 兼容旧数据里存的裸 7 字节元素（KindRaw）：按 codec 布局就地还原。
+func rodPodSlotsFor(row *store.Item, v *proto.Value) []*proto.Value {
+	out := make([]*proto.Value, rodPodSlotCount(row.ItemID, row.NumericID))
+	// DecodeValue 将线上 typedarr 读成带类型编号的 args。
+	if v != nil && v.Kind != proto.KindTypedArr && !(v.Kind == proto.KindArgs && v.ArgCodeStr() == rodPodSlotName) {
+		v = nil
+	}
+	for i := range out {
+		it := v.ArgItem(i)
+		if validRodPodSlot(it) {
+			out[i] = it
 			continue
 		}
-		switch it.Kind {
-		case proto.KindObj:
-			out = append(out, encodeRodPodSlot(slotNum(it, 0), slotNum(it, 1), slotNum(it, 2),
-				math.Float32frombits(uint32(slotNum(it, 3)))))
-		case proto.KindRaw:
+		out[i] = defaultRodPodSlot()
+		if it != nil && it.Kind == proto.KindRaw {
 			b, err := hex.DecodeString(it.Hex)
 			if err != nil || len(b) != 7 {
 				continue
 			}
-			out = append(out, encodeRodPodSlot(uint64(b[0]), uint64(b[1]), uint64(b[2]),
-				math.Float32frombits(uint32(b[3])|uint32(b[4])<<8|uint32(b[5])<<16|uint32(b[6])<<24)))
+			out[i] = encodeRodPodSlot(uint64(b[0]), uint64(b[1]), uint64(b[2]),
+				math.Float32frombits(uint32(b[3])|uint32(b[4])<<8|uint32(b[5])<<16|uint32(b[6])<<24))
 		}
 	}
 	return out
 }
 
-// ensureRodPodSlots 给没有竿位设置的竿架补默认值（只补内存树，不改库里已有数据）。
+// ensureRodPodSlots 只补内存树，不改库里已有数据。
 func ensureRodPodSlots(it *store.Item, fields []proto.Field) {
 	idx := fieldIdxByCS(rodPodWireClass, rodPodSlotsCS)
 	if idx < 0 || idx >= len(fields) {
 		return
 	}
-	if len(decodeRodPodSlots(fields[idx].Val)) > 0 {
-		return
-	}
-	fields[idx] = proto.FVal("VAL", defaultRodPodSlots(it.ItemID, it.NumericID))
+	fields[idx] = proto.FVal("VAL", buildRodPodSlotsArray(rodPodSlotsFor(it, fields[idx].Val)))
 }
 
 // normalizeRodPodSlot 把客户端上报的设置压成固定 4 字段对象（越界值夹紧）。
@@ -204,14 +200,11 @@ func registerRodPod(d *Dispatch) {
 // 参数为 args[枚举, 竿架 guid, 竿位, 设置对象]。
 func hRodPodSetSlot(ctx *Ctx) ([]byte, bool) {
 	guid, ints, obj := rodPodArgsOf(ctx.Tree)
-	if guid == "" || len(ints) == 0 || obj == nil {
+	if guid == "" || len(ints) == 0 || !validRodPodSlot(obj) {
 		return nil, true
 	}
 	// 首个整数是客户端枚举，竿位序号取最后一个整数。
-	slot := int(ints[len(ints)-1])
-	if slot < 0 || slot >= rodPodMaxSlots {
-		return nil, true
-	}
+	slot := ints[len(ints)-1]
 	row, fields, ok := rodPodRowFor(ctx, guid)
 	if !ok {
 		ctx.Log.Info("18/1 竿架不存在或不属于本玩家", "竿架", shortGUID(guid))
@@ -221,21 +214,18 @@ func hRodPodSetSlot(ctx *Ctx) ([]byte, bool) {
 	if idx < 0 || idx >= len(fields) {
 		return nil, true
 	}
-	items := decodeRodPodSlots(fields[idx].Val)
-	if len(items) == 0 {
-		// 存量竿架还没落过 f1：先按型号铺满默认竿位，避免把竿位数缩水。
-		n := rodPodSlotCount(row.ItemID, row.NumericID)
-		for i := 0; i < n; i++ {
-			items = append(items, defaultRodPodSlot())
-		}
-	}
-	for len(items) <= slot {
-		items = append(items, defaultRodPodSlot())
+	items := rodPodSlotsFor(row, fields[idx].Val)
+	if slot < 0 || slot >= int64(len(items)) {
+		return nil, true
 	}
 	items[slot] = normalizeRodPodSlot(obj)
 	fields[idx] = proto.FVal("VAL", buildRodPodSlotsArray(items))
-	ctx.Sess.Srv.saveItemFields(ctx.Sess.pushCtx(), row, fields)
-	ctx.Log.Info("18/1 竿位报警器设置", "竿架", shortGUID(guid), "竿位", slot)
+	if err := ctx.Sess.Srv.saveItemFields(ctx.Sess.pushCtx(), row, fields); err != nil {
+		ctx.Log.Warn("18/1 竿位设置保存失败", "竿架", shortGUID(guid), "竿位", slot, "err", err)
+		return nil, true
+	}
+	ctx.Log.Info("18/1 竿位报警器设置", "竿架", shortGUID(guid), "竿位", slot,
+		"启用", slotNum(items[slot], 0) != 0, "音量", math.Float32frombits(uint32(slotNum(items[slot], 3))))
 	return nil, true
 }
 
@@ -259,7 +249,10 @@ func hRodPodSetMaster(ctx *Ctx) ([]byte, bool) {
 		return nil, true
 	}
 	fields[idx].Num = ptrU64(value)
-	ctx.Sess.Srv.saveItemFields(ctx.Sess.pushCtx(), row, fields)
+	if err := ctx.Sess.Srv.saveItemFields(ctx.Sess.pushCtx(), row, fields); err != nil {
+		ctx.Log.Warn("18/2 竿架主设置保存失败", "竿架", shortGUID(guid), "err", err)
+		return nil, true
+	}
 	ctx.Log.Info("18/2 竿架主设置", "竿架", shortGUID(guid), "值", value)
 	return nil, true
 }

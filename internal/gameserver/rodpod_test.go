@@ -87,6 +87,63 @@ func TestRodPodSlotCountByModel(t *testing.T) {
 	}
 }
 
+// 缺位不能让另一个竿位的静音设置前移。验证 4/5 实际编码及 18/1 写回。
+func TestRodPodPartialSlotsKeepPositions(t *testing.T) {
+	srv, db := newRigTestServer(t)
+	row, err := srv.CreateItem(t.Context(), 1000001, "rod_pod_03g", "backpack", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields, err := FieldsFromJSON(row.FieldsJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := fieldIdxByCS(row.WireClass, rodPodSlotsCS)
+	fields[idx] = proto.FVal("VAL", buildRodPodSlotsArray([]*proto.Value{
+		proto.Null(), encodeRodPodSlot(0, 3, 7, 0),
+	}))
+	if err := srv.saveItemFields(t.Context(), row, fields); err != nil {
+		t.Fatal(err)
+	}
+	before := mustItem(t, db, row.GUID).FieldsJSON
+	check := func(wantColor uint64) {
+		t.Helper()
+		ctx := dynamicTestCtx(srv, probeArgsGuids([]string{row.GUID}))
+		body, ok := hItemDetails(ctx)
+		tree, n, err := proto.DecodeValue(body, 0, srv.Table())
+		if !ok || err != nil || n != len(body) || tree.ArgCodeStr() != "61" || tree.ArgCount() != 1 {
+			t.Fatalf("4/5 竿架回读失败: %v", err)
+		}
+		arr := tree.Items[0].Fields[idx].Val
+		if arr.ArgCodeStr() != rodPodSlotName || arr.ArgCount() != 3 {
+			t.Fatalf("4/5 竿位数=%d，期望 3", arr.ArgCount())
+		}
+		for i, want := range [][4]uint64{
+			{1, wantColor, 0, uint64(math.Float32bits(0.5))},
+			{0, 3, 7, 0},
+			{1, 0, 0, uint64(math.Float32bits(0.5))},
+		} {
+			slot := arr.Items[i]
+			if slot.TypeID != rodPodSlotTypeID || len(slot.Fields) != 4 {
+				t.Fatalf("竿位 %d 对象错误: %+v", i, slot)
+			}
+			for j, v := range want {
+				if got := slotNum(slot, j); got != v {
+					t.Errorf("竿位 %d 字段 %d=%d，期望 %d", i, j, got, v)
+				}
+			}
+		}
+	}
+	check(0)
+	if mustItem(t, db, row.GUID).FieldsJSON != before {
+		t.Fatal("读竿架不应改写存档")
+	}
+	ctx := dynamicTestCtx(srv, rigRequestTree(t, proto.U32(0), proto.Guid(row.GUID),
+		proto.U32(0), encodeRodPodSlot(1, 2, 0, 0.5)))
+	hRodPodSetSlot(ctx)
+	check(2)
+}
+
 func TestRodPodSetSlotPersists(t *testing.T) {
 	srv, db := newRigTestServer(t)
 	ctx := context.Background()
@@ -133,6 +190,28 @@ func TestRodPodSetSlotPersists(t *testing.T) {
 	arr2 := tree2.Fields[fieldIdxByCS(row.WireClass, rodPodSlotsCS)].Val
 	if arr2.Kind != proto.KindTypedArr || len(arr2.Items) != 3 || *arr2.Items[1].Fields[1].Num != 3 {
 		t.Fatalf("重新装载后竿位设置丢失：%+v", arr2)
+	}
+}
+
+func TestRodPodRejectsInvalidSlotUpdate(t *testing.T) {
+	srv, db := newRigTestServer(t)
+	row, err := srv.CreateItem(t.Context(), 1000001, "rod_pod_03r", "backpack", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := mustItem(t, db, row.GUID).FieldsJSON
+	for _, tc := range []struct {
+		slot uint32
+		obj  *proto.Value
+	}{
+		{3, defaultRodPodSlot()},
+		{0, proto.Obj(rodPodSlotCodec, rodPodSlotTypeID)},
+	} {
+		tree := proto.Args524(proto.U32(0), proto.Guid(row.GUID), proto.U32(tc.slot), tc.obj)
+		hRodPodSetSlot(dynamicTestCtx(srv, tree))
+		if mustItem(t, db, row.GUID).FieldsJSON != before {
+			t.Fatalf("无效设置改写了竿架，竿位=%d", tc.slot)
+		}
 	}
 }
 

@@ -250,6 +250,18 @@ func hItemDetails(ctx *Ctx) ([]byte, bool) {
 			if terr != nil {
 				continue
 			}
+			if row.WireClass == rodPodWireClass && ctx.Log != nil {
+				slots := tree.Field(fieldIdxByCS(row.WireClass, rodPodSlotsCS)).Val
+				if slots.ArgCount() == 3 {
+					var enabled [3]bool
+					var volume [3]float32
+					for i, slot := range slots.Items {
+						enabled[i] = slotNum(slot, 0) != 0
+						volume[i] = proto.F32FromBits(uint32(slotNum(slot, 3)))
+					}
+					ctx.Log.Info("4/5 竿位报警器设置", "竿架", shortGUID(row.GUID), "启用", enabled, "音量", volume)
+				}
+			}
 			// 奖赏物品无论从哪个容器取，都必须以 f4=14 下发：客户端
 			// 「奖赏」摆放标签按该分组取物，house=10 会被过滤掉。
 			if row.WireClass == "enikeammfen" && row.TypeID == 2015 {
@@ -1495,6 +1507,11 @@ func hFishingPull(ctx *Ctx) ([]byte, bool) {
 	st.mu.Lock()
 	wasHooked := st.Hooked
 	pending, gear, rigType := st.Pending, st.GearGuid, st.RigType
+	// 架上抬竿不一定有 17/7。记录动作之前的状态，便于和同竿 14/14、14/11 对时。
+	fish, confirmed := "", false
+	if pending != nil {
+		fish, confirmed = shortGUID(pending.FishGUID), pending.HookConfirmed
+	}
 	castActive, resolved := st.CastActive, st.Resolved
 	isLure := rigTypeLureFamily[rigType]
 	if isLure {
@@ -1558,7 +1575,8 @@ func hFishingPull(ctx *Ctx) ([]byte, bool) {
 		ctx.Log.Info("14/9 重复确认已中钩鱼，幂等恢复 Hooked", "rod", shortGUID(gear),
 			"fish", shortGUID(pending.FishGUID))
 	} else {
-		ctx.Log.Info("14/9 抬杆/小刺", "len", len(ctx.Body), "hex", traceHexHead(ctx.Body, 96), "rig_type", rigType)
+		ctx.Log.Info("14/9 抬杆/小刺", "len", len(ctx.Body), "hex", traceHexHead(ctx.Body, 96), "rig_type", rigType,
+			"rod", shortGUID(gear), "fish", fish, "was_hooked", wasHooked, "confirmed", confirmed)
 	}
 	if announce {
 		srv.notifyFishHooked(ctx.Sess, hookedFish, gear)

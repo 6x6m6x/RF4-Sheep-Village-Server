@@ -50,6 +50,55 @@ func TestRodReadKeepsVersionUntilEquipmentChanges(t *testing.T) {
 	}
 }
 
+// 先放竿再中鱼：玩家拿着另一根竿时，发鱼和中鱼钩帧都必须指向架上的竿。
+func TestParkedRodBiteAndHookBeforeTake(t *testing.T) {
+	s, _ := newRigTestServer(t)
+	t.Cleanup(func() { stopFishingRecoveryTimers(s) })
+	rod, other := baitTestRod(t, s), baitTestRod(t, s)
+	if !s.rigSetType(t.Context(), 1000001, rod, 26) {
+		t.Fatal("切换浮饵钓组失败")
+	}
+	hook := mountHookForBaitTest(t, s, rod, 0)
+	mountHookForBaitTest(t, s, other, 0)
+	saveMountTypeForTest(t, s, rod, 1024)
+	baitTestMount(t, s, rod, "crn_cb_bfc", 6, 350)
+	conn, peer := cleanupTestTunnel(t, "parked-rod")
+	sess := registerBiteTestSession(t, s, 703, conn)
+	pushes := handitemPushReader(t, peer)
+	st := s.selectFishingRod(sess.Userid, rod)
+	fish := &RolledFish{FishGUID: newFishGUID(), Species: "n_asagi", Grade: 1, WeightG: 3000, LengthM: .47}
+	st.mu.Lock()
+	st.RigType, st.CastActive, st.InWater = 26, true, true
+	st.CastTs, st.Armed = time.Now().Add(-time.Minute), fish
+	ticket := fishingTimerTicket{st.castGeneration, st.biteTicket}
+	st.mu.Unlock()
+	put := dynamicTestCtx(s, rigRequestTree(t, proto.Guid(rod)))
+	put.Main, put.Sub, put.Sess, put.ExpectResponse = 17, 8, sess, false
+	hRodPut(put)
+	held := s.selectFishingRod(sess.Userid, other)
+	s.onRodBiteTimerTicket(sess.Userid, st, ticket)
+	env := nextPush(t, pushes)
+	bite, _, err := proto.DecodeValue(env.Body, 0, s.Table())
+	if env.Main != 14 || env.Sub != 14 || err != nil || bite.ArgCount() != 2 ||
+		bite.Items[0].Hex != rod || bite.Items[1].Field(0).Hex != fish.FishGUID ||
+		bite.Items[1].Field(23).Hex != hook || f32At(bite.Items[1], 19) != 1 {
+		t.Fatalf("架上竿 14/14 发鱼错误: %d/%d %v %+v", env.Main, env.Sub, err, bite)
+	}
+	hooked := dynamicTestCtx(s, rigRequestTree(t, proto.Guid(rod), proto.Guid(fish.FishGUID),
+		wiregen.MustMakeObj("ogcmpcbkgep", nil), proto.U32(1)))
+	hooked.Main, hooked.Sub, hooked.Sess = 14, 11, sess
+	hFishingHooked(hooked)
+	env = nextPush(t, pushes)
+	sync, _, err := proto.DecodeValue(env.Body, 0, s.Table())
+	if env.Main != 4 || env.Sub != 22 || err != nil || sync.ArgCount() != 1 ||
+		!pushHasGUID(deepGUIDs(sync), hook) || objFlagsOf(t, sync.Items[0])&hookMountedFlag == 0 {
+		t.Fatalf("架上竿缺少对应的 4/22 中鱼钩帧: %d/%d %v %+v", env.Main, env.Sub, err, sync)
+	}
+	if !st.Hooked || st.Pending != fish || held.Hooked || held.Pending != nil || s.fishingState(sess.Userid) != held {
+		t.Fatal("中鱼状态串竿")
+	}
+}
+
 func TestPutAndTakePreserveThreeHookedRods(t *testing.T) {
 	s, _ := newRigTestServer(t)
 	t.Cleanup(func() { stopFishingRecoveryTimers(s) })
