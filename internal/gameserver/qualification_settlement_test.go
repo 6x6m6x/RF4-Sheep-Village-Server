@@ -3,6 +3,7 @@ package gameserver
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -224,7 +225,8 @@ func catchSettlementKey(uid int64, fishGUID string) string {
 	return fmt.Sprintf("catch-settlement:%d:%s", uid, strings.ToLower(fishGUID))
 }
 
-func TestQualification4402UsesSettledBaseXP(t *testing.T) {
+func qualificationMemberServer(t *testing.T) (*Server, int64) {
+	t.Helper()
 	srv, db := newDetachTestServer(t)
 	if err := db.Migrate(); err != nil {
 		t.Fatal(err)
@@ -237,6 +239,12 @@ func TestQualification4402UsesSettledBaseXP(t *testing.T) {
 	if _, err := db.SQL.ExecContext(ctx, `UPDATE profile SET membership=1,membership_exp=? WHERE uid=?`, time.Now().Unix()+3600, uid); err != nil {
 		t.Fatal(err)
 	}
+	return srv, uid
+}
+
+func TestQualification4402UsesSettledBaseXP(t *testing.T) {
+	srv, uid := qualificationMemberServer(t)
+	ctx := t.Context()
 	// bream 官服锚：g3 c=1.4999（记录卡），g2 缺档=锚÷档乘 6.25=0.239984/g；会员加成翻倍。
 	// 完成线 qBaseXPAtLeast(7000) → 用 30kg 让 base 过线覆盖 complete 分支。
 	for _, tc := range []struct {
@@ -259,5 +267,40 @@ func TestQualification4402UsesSettledBaseXP(t *testing.T) {
 		if err != nil || !replay.replayed {
 			t.Fatalf("settlement replay failed: %+v %v", replay, err)
 		}
+	}
+}
+
+func TestQualificationBaseXPThresholdsWithMembership(t *testing.T) {
+	srv, uid := qualificationMemberServer(t)
+	for _, tc := range []struct {
+		id, rod, rig, threshold int64
+	}{
+		{5402, rodTypeMatch, 21, 10000},
+		{6402, rodTypePicker, 12, 15000},
+		{7302, rodTypeCarp, 24, 40000},
+	} {
+		t.Run(fmt.Sprint(tc.id), func(t *testing.T) {
+			// 先结算差 1 点的鱼，再结算恰好达标的鱼。两次的会员总经验都超过门槛。
+			for _, base := range []int64{tc.threshold - 1, tc.threshold} {
+				weight := int64(math.Ceil(float64(base) / fishXPRateFor("bream", 2)))
+				fish := &RolledFish{FishGUID: newFishGUID(), Species: "bream", Grade: 2, WeightG: weight, LocLevel: evLocBelaya}
+				ev := qualificationEvent{
+					Kind: qevFishLanded, CatchGUID: fish.FishGUID, Species: fish.Species, WeightG: weight,
+					RodType: tc.rod, RigType: tc.rig, CastM: 30,
+				}
+				result, err := srv.settleCatchOnceWithQualification(t.Context(), uid, fish, tc.rig, &ev)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.baseXP != base || result.totalXP != 2*base {
+					t.Fatalf("结算经验不符，基础 %d，总计 %d，期望 %d/%d", result.baseXP, result.totalXP, base, 2*base)
+				}
+				st, advanced := result.qualChanges[tc.id]
+				want := base == tc.threshold
+				if advanced != want || (st.CompletedTS > 0) != want {
+					t.Fatalf("基础经验 %d，总经验 %d，进度变化=%v，完成时间=%g", base, result.totalXP, advanced, st.CompletedTS)
+				}
+			}
+		})
 	}
 }

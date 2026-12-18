@@ -721,12 +721,12 @@ func TestQualificationBranches56Filters(t *testing.T) {
 		t.Fatalf("5202 应达标，实得 %d/%g", n, ts)
 	}
 
-	// 5402 竞赛竿(5) + ≥30m + ≥10000 XP。
-	catch(qualificationEvent{Species: "bream", RodType: 5, CastM: 29.9, XP: 12000})
+	// 5402 竞赛竿(5) + ≥30m + 基础经验 ≥10000。
+	catch(qualificationEvent{Species: "bream", RodType: 5, CastM: 29.9, BaseXP: 12000, XP: 12000})
 	if n, ts := state(5402); n != 0 || ts != 0 {
 		t.Fatalf("29.9m 不应计入 5402，实得 %d/%g", n, ts)
 	}
-	catch(qualificationEvent{Species: "bream", RodType: 5, CastM: 30, XP: 10000})
+	catch(qualificationEvent{Species: "bream", RodType: 5, CastM: 30, BaseXP: 10000, XP: 10000})
 	if n, ts := state(5402); n != 1 || ts == 0 {
 		t.Fatalf("5402 应达标，实得 %d/%g", n, ts)
 	}

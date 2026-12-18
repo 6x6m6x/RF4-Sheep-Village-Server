@@ -710,7 +710,7 @@ func TestCastOverMaxRequestedCountsForQualification(t *testing.T) {
 	}
 	rule := findCastDistanceRule(t, 5402)
 	ev := qualificationEvent{Kind: qevFishLanded, CatchGUID: "qual-5402",
-		Species: "midori_g", RodType: rodTypeMatch, CastM: castM, XP: 20000}
+		Species: "midori_g", RodType: rodTypeMatch, CastM: castM, BaseXP: 20000, XP: 20000}
 	if rule.Counted(ev) == "" {
 		t.Fatalf("5402 应接受 %.2f m 的客户端上报距离", castM)
 	}
@@ -741,7 +741,7 @@ func TestCastOverMaxRequestedInvalidInputQualificationBoundary(t *testing.T) {
 	// 同一份伪造值仍满足 5402 的距离条件——这个不对称是有意的，见上个用例说明。
 	assertCastAchievements(t, srv, sess.Userid, castM)
 	ev := qualificationEvent{Kind: qevFishLanded, CatchGUID: "qual-fake",
-		Species: "midori_g", RodType: rodTypeMatch, CastM: castM, XP: 20000}
+		Species: "midori_g", RodType: rodTypeMatch, CastM: castM, BaseXP: 20000, XP: 20000}
 	if rule.Counted(ev) == "" {
 		t.Fatal("上限钳制后 150 m 仍满足 5402 的距离下界，本用例锁定该预期")
 	}
@@ -902,7 +902,7 @@ func TestCastOverMaxRequestedAdvancesQualification5402(t *testing.T) {
 		t.Helper()
 		return srv.evaluateQualifications(ctx, qualificationEvent{
 			Kind: qevFishLanded, CatchGUID: guid, Species: "bream",
-			RodType: rod, CastM: castM, XP: xp,
+			RodType: rod, CastM: castM, BaseXP: xp, XP: xp,
 		})
 	}
 
@@ -912,10 +912,10 @@ func TestCastOverMaxRequestedAdvancesQualification5402(t *testing.T) {
 	}
 	// 经验不足（9999 < 10000）：距离够也不计。
 	if ch := land("5402-xp", rodTypeMatch, 9999); ch[5402].RuleID != 0 {
-		t.Fatal("5402 要求 ≥10000 XP，9999 不应计数")
+		t.Fatal("5402 要求基础经验 ≥10000，9999 不应计数")
 	}
 	// 竞赛竿 + 采信距离 + 足量经验：达标。
 	if ch := land("5402-ok", rodTypeMatch, 20000); ch[5402].CompletedTS == 0 {
-		t.Fatal("竞赛竿 + 采信距离 + 20000 XP 应完成 5402")
+		t.Fatal("竞赛竿 + 采信距离 + 20000 基础经验应完成 5402")
 	}
 }

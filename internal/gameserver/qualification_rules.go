@@ -402,7 +402,7 @@ var qualificationRules = []qualificationRuleDef{
 	{ID: 5303, Event: qevFishLanded, Counted: qCountSingle(qDrifting(), qSpeciesIn("bream", "e_bream"), qGradeAtLeast(3))},
 	// 阶段 5
 	{ID: 5401, Event: qevFishLanded, Counted: qCountSingle(qIsNight(), qDrifting(), qGradeAtLeast(3))},
-	{ID: 5402, Event: qevFishLanded, Counted: qCountSingle(qCastDistanceAtLeast(30), qXPAtLeast(10000))},
+	{ID: 5402, Event: qevFishLanded, Counted: qCountSingle(qCastDistanceAtLeast(30), qBaseXPAtLeast(10000))},
 	{ID: 5403, Event: qevFishLanded, Counted: qCountSpecies(qGradeAtLeast(3))},
 	// 阶段 6
 	{ID: 5501, Event: qevFishLanded, Counted: qCountSingle(qRodIn(5), qRigIn(30), qGradeAtLeast(3))},
@@ -434,7 +434,7 @@ var qualificationRules = []qualificationRuleDef{
 	{ID: 6303, Event: qevFishLanded, Counted: qCountSingle(qRodIn(9), qSpeciesIn("ruffe_n"), qGradeAtLeast(3))},
 	// 阶段 5
 	{ID: 6401, Event: qevFishLanded, Counted: qCountSpecies(qRodIn(9, 10))},
-	{ID: 6402, Event: qevFishLanded, Counted: qCountSingle(qRodIn(9), qXPAtLeast(15000))},
+	{ID: 6402, Event: qevFishLanded, Counted: qCountSingle(qRodIn(9), qBaseXPAtLeast(15000))},
 	{ID: 6403, Event: qevFishLanded, Counted: qCountSingle(qRodIn(9, 10), qSpeciesIn("b_bream"), qGradeAtLeast(3))},
 	// 阶段 6
 	{ID: 6501, Event: qevFishLanded, Counted: qCountSingle(qRodIn(9), qWeightAtLeast(30000))},
@@ -466,7 +466,7 @@ var qualificationRules = []qualificationRuleDef{
 	{ID: 7203, Event: qevFishLanded, Counted: qCountSingle(qRigIn(hairRigTypes...), qSpeciesIn("carp", "m_carp"), qGradeAtLeast(3))},
 	// 阶段 4
 	{ID: 7301, Event: qevFishLanded, Counted: qCountSingle(qRigIn(29), qGradeAtLeast(3))},
-	{ID: 7302, Event: qevFishLanded, Counted: qCountSingle(qRigIn(hairRigTypes...), qXPAtLeast(40000))},
+	{ID: 7302, Event: qevFishLanded, Counted: qCountSingle(qRigIn(hairRigTypes...), qBaseXPAtLeast(40000))},
 	{ID: 7303, Event: qevFishLanded, Counted: qCountSingle(qRigIn(hairRigTypes...), qSpeciesIn("g_carp", "b_carp"), qGradeAtLeast(3))},
 	// 阶段 5
 	{ID: 7401, Event: qevFishLanded, Counted: qCountSpecies(qSpeciesIn(ghostCarpKeys...))},

@@ -311,10 +311,6 @@ func qOnlyBaitSizeAtMost(mm float64) qFilter {
 	}
 }
 
-func qXPAtLeast(xp int64) qFilter {
-	return func(ev qualificationEvent) bool { return ev.XP >= xp }
-}
-
 func qBaseXPAtLeast(xp int64) qFilter {
 	return func(ev qualificationEvent) bool { return ev.BaseXP >= xp }
 }
