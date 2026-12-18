@@ -17,26 +17,7 @@ import (
 
 // rigSnapshot800 构造背包和装备容器的 800 快照。
 func (s *Server) rigSnapshot800(ctx *Ctx) []byte {
-	cctx := ctx.Sess.pushCtx()
-	bp := proto.Args(proto.S("61"))
-	rg := proto.Args(proto.S("61"))
-	guids, _ := s.DB.ItemGUIDsByContainers(cctx, ctx.Sess.Userid, []string{"backpack"})
-	for _, g := range guids {
-		if row, err := s.DB.GetItemByGUID(cctx, g); err == nil {
-			if tree, terr := s.ItemToTree(cctx, row); terr == nil {
-				bp.Items = append(bp.Items, tree)
-			}
-		}
-	}
-	rguids, _ := s.DB.ItemGUIDsByContainers(cctx, ctx.Sess.Userid, []string{"rig"})
-	for _, g := range rguids {
-		if row, err := s.DB.GetItemByGUID(cctx, g); err == nil {
-			if tree, terr := s.ItemToTree(cctx, row); terr == nil {
-				rg.Items = append(rg.Items, tree)
-			}
-		}
-	}
-	body, err := proto.EncodeValue(build800(bp, rg, proto.Null()), ctx.Sess.Table())
+	body, err := s.encodeBackpackRigSnapshot(ctx.Sess)
 	if err != nil {
 		return emptyArgsBody()
 	}

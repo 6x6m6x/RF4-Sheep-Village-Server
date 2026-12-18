@@ -397,31 +397,40 @@ func build800(f0, f1, f2 *proto.Value) *proto.Value {
 	})
 }
 
+// loadContainerItemTrees 按查询顺序构树。3/31 的 f2 需要原始 GUID，
+// 即使某件物品读取或构树失败，也只跳过它的物品树。
+func (s *Server) loadContainerItemTrees(ctx context.Context, uid int64, container string) (*proto.Value, []string) {
+	trees := proto.Args(proto.S("61"))
+	guids, _ := s.DB.ItemGUIDsByContainers(ctx, uid, []string{container})
+	for _, guid := range guids {
+		row, err := s.DB.GetItemByGUID(ctx, guid)
+		if err != nil {
+			continue
+		}
+		tree, err := s.ItemToTree(ctx, row)
+		if err != nil {
+			continue
+		}
+		trees.Items = append(trees.Items, tree)
+	}
+	return trees, guids
+}
+
+// encodeBackpackRigSnapshot 供 3/30 和世界交互共用。与 buildRigSnapshotFull
+// 不同，背包和装备分别查询、分别放入 f0 和 f1。
+func (s *Server) encodeBackpackRigSnapshot(sess *Session) ([]byte, error) {
+	ctx := sess.pushCtx()
+	bp, _ := s.loadContainerItemTrees(ctx, sess.Userid, "backpack")
+	rg, _ := s.loadContainerItemTrees(ctx, sess.Userid, "rig")
+	return proto.EncodeValue(build800(bp, rg, proto.Null()), sess.Table())
+}
+
 func hRigSyncBackpack(ctx *Ctx) ([]byte, bool) {
 	srv := ctx.Sess.Srv
 	if !srv.requireDB(ctx) {
 		return nil, false
 	}
-	cctx := ctx.Sess.pushCtx()
-	bp := proto.Args(proto.S("61"))
-	rg := proto.Args(proto.S("61"))
-	guids, _ := srv.DB.ItemGUIDsByContainers(cctx, ctx.Sess.Userid, []string{"backpack"})
-	for _, g := range guids {
-		if row, err := srv.DB.GetItemByGUID(cctx, g); err == nil {
-			if tree, terr := srv.ItemToTree(cctx, row); terr == nil {
-				bp.Items = append(bp.Items, tree)
-			}
-		}
-	}
-	rguids, _ := srv.DB.ItemGUIDsByContainers(cctx, ctx.Sess.Userid, []string{"rig"})
-	for _, g := range rguids {
-		if row, err := srv.DB.GetItemByGUID(cctx, g); err == nil {
-			if tree, terr := srv.ItemToTree(cctx, row); terr == nil {
-				rg.Items = append(rg.Items, tree)
-			}
-		}
-	}
-	body, err := proto.EncodeValue(build800(bp, rg, proto.Null()), ctx.Sess.Table())
+	body, err := srv.encodeBackpackRigSnapshot(ctx.Sess)
 	if err != nil {
 		return nil, false
 	}
@@ -433,16 +442,7 @@ func hRigSyncRig(ctx *Ctx) ([]byte, bool) {
 	if !srv.requireDB(ctx) {
 		return nil, false
 	}
-	cctx := ctx.Sess.pushCtx()
-	rg := proto.Args(proto.S("61"))
-	rguids, _ := srv.DB.ItemGUIDsByContainers(cctx, ctx.Sess.Userid, []string{"rig"})
-	for _, g := range rguids {
-		if row, err := srv.DB.GetItemByGUID(cctx, g); err == nil {
-			if tree, terr := srv.ItemToTree(cctx, row); terr == nil {
-				rg.Items = append(rg.Items, tree)
-			}
-		}
-	}
+	rg, rguids := srv.loadContainerItemTrees(ctx.Sess.pushCtx(), ctx.Sess.Userid, "rig")
 	ga := proto.GuidArr(rguids)
 	body, err := proto.EncodeValue(build800(proto.Null(), rg, ga), ctx.Sess.Table())
 	if err != nil {
