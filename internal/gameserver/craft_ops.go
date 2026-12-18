@@ -58,7 +58,7 @@ type craftBatchSpec struct {
 }
 
 // craftBatchSpecFor 返回产物的批次规则。
-// 窝料一套固定出 60 个。PVA 棒用已有干混合时按根制作，贩卖机按整套配料制作。
+// 窝料一套固定出 60 个。PVA 棒在背包内按可用材料计算根数，贩卖机按整套配料制作。
 // 拟饵/引线/PVA 网/奖板等整件产物一次只能做 1 件；其余按 maxCraftQty。
 func craftBatchSpecFor(def *store.ItemDef, vending bool) craftBatchSpec {
 	if def == nil {
@@ -134,8 +134,7 @@ func cutFishPiecesForWeightG(weightG int64) int64 {
 }
 
 // rewriteCraftOutputQty 覆盖已构造产物行的数量（数量槽与 row.Qty 同步改）。
-// 仅用于产量不按定义单位量折算的配方：切鱼块按鱼重计件，而 prepareNewItem
-// 会把 fish_pieces 按单位量 30 折算（一刀 30 块，官服 512g 鱼只出 1 块）。
+// 背包 PVA 和切鱼块要等事务中读到实际材料数量或鱼重才能确定产量。
 func rewriteCraftOutputQty(row *store.Item, pieces int64) error {
 	if row == nil || pieces < 1 || pieces == row.Qty {
 		return nil
@@ -1004,28 +1003,50 @@ func (r *craftRun) consumeExplicitTx(tx *sql.Tx) bool {
 	return true
 }
 
-// 背包制棒的每个需求只选一堆，数量由配方和制作次数决定。
-// 干混合要从选中的 type 120 实例取配方，网袋可凭临时 GUID 回退到同款库存。
-func (r *craftRun) validPVAMaterialSlots(byGUID map[string]*store.Item) bool {
+// 默认制作一次尽量装满一批。只用选中的干混合，网袋的临时 GUID
+// 与实际扣料一样按配方查找库存。指定多根时保留原有按根扣料和不足回滚。
+func (r *craftRun) pvaStickCountTx(tx *sql.Tx, byGUID map[string]*store.Item) int64 {
 	if len(r.req.Materials) != len(r.demands) {
-		return false
+		return 0
 	}
+	count := r.spec.Limit
 	slots := slotsByDemand(r.req.Materials)
 	for _, demand := range r.demands {
 		selected := slots[demand.DemandID]
 		if len(selected) != 1 || selected[0].GUID == "" {
-			return false
+			return 0
 		}
 		row := byGUID[selected[0].GUID]
+		allowed := demandAccepts(demand)
 		if demand.DemandID == "craft_mat_feed_dry" {
 			if row == nil || row.TypeID != 120 {
-				return false
+				return 0
 			}
-		} else if row != nil && !containsStr(demandAccepts(demand), row.ItemID) {
-			return false
+		} else if row != nil && !containsStr(allowed, row.ItemID) {
+			return 0
 		}
+		if r.times > 1 {
+			continue
+		}
+		var available int64
+		if row != nil {
+			if row.Qty <= 0 {
+				return 0
+			}
+			available = stackCountTx(r.cctx, tx, row)
+		} else {
+			for _, it := range byGUID {
+				if it.Qty > 0 && containsStr(allowed, it.ItemID) {
+					available += stackCountTx(r.cctx, tx, it)
+				}
+			}
+		}
+		count = min(count, available/max(1, demand.need()))
 	}
-	return true
+	if r.times > 1 {
+		return r.times
+	}
+	return count
 }
 
 func (r *craftRun) consumeSlotsTx(tx *sql.Tx) bool {
@@ -1047,8 +1068,15 @@ func (r *craftRun) consumeSlotsTx(tx *sql.Tx) bool {
 	for _, it := range rows {
 		byGUID[it.GUID] = it
 	}
-	if r.producedRow.TypeID == 145 && !r.validPVAMaterialSlots(byGUID) {
-		return r.fail("PVA 制作材料槽与配方不符")
+	if r.producedRow.TypeID == 145 {
+		times = r.pvaStickCountTx(tx, byGUID)
+		if times < 1 {
+			return r.fail("PVA 制作材料槽与配方不符或材料不足")
+		}
+		// 根数同时决定扣料和成品数量，熟练度仍按请求的制作次数结算。
+		if err := rewriteCraftOutputQty(r.producedRow, times); err != nil {
+			return r.fail("PVA 产量写入失败", "err", err)
+		}
 	}
 	for _, slot := range r.req.Materials {
 		if slot.GUID == "" {

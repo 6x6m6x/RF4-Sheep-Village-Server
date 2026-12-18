@@ -1,6 +1,6 @@
 package gameserver
 
-// 制作份数上限与固定产出：一套材料窝料出 60 个、干混合按根制作 PVA 棒、
+// 制作份数上限与固定产出：一套材料窝料出 60 个、PVA 棒默认按批制作并按根扣料、
 // 茶咖啡出 6 份；同时验证材料槽路径按“需求数量 × 制作份数”扣料。
 
 import (
@@ -308,9 +308,11 @@ func TestCraftBatchCapsAndSlotScaling(t *testing.T) {
 			if !craft(box, c.recipe, slots, 1) {
 				t.Fatal("第二次 PVA 制作应成功")
 			}
-			per := c.units / c.cap
-			if rows, qty := rowsOf(uid, c.output); rows != 2 || qty != c.units+per {
+			if rows, qty := rowsOf(uid, c.output); rows != 2 || qty != 2*c.units {
 				t.Fatalf("%s 两组应各占一格，实得 rows=%d qty=%d", c.output, rows, qty)
+			}
+			if dryLeft, netLeft := countOf(uid, "feed_dry"), countOf(uid, "hvz_pva_material"); dryLeft != 80 || netLeft != 200-2*c.cap {
+				t.Fatalf("两批后干混合剩 %d，网袋剩 %d", dryLeft, netLeft)
 			}
 		})
 	}

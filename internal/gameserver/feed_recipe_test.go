@@ -111,51 +111,61 @@ func TestPVADryMixPortions(t *testing.T) {
 	s := newSkillsCraftServer(t, db)
 	ctx := t.Context()
 	for i, tc := range []struct {
-		size            string
-		perStick, limit int64
-	}{{"s", 1, 60}, {"m", 2, 30}, {"l", 5, 12}} {
+		size  string
+		limit int64
+	}{{"s", 60}, {"m", 30}, {"l", 12}} {
 		t.Run(tc.size, func(t *testing.T) {
 			uid := int64(45100 + i)
 			if _, err := db.EnsureProfile(ctx, uid); err != nil {
 				t.Fatal(err)
 			}
-			dry := feedTestSeed(t, s, uid, "feed_dry", 60, []string{"mix_combi"})
+			// 先实际做一盆干混合，再把制作结果里的实例交给制棒请求。
+			mix := feedTestSeed(t, s, uid, "mix_combi", 1, nil)
+			body, ok := hCraft(economyTestCtx(s, uid, craftTreeWithSlots("craft_feed_dry", []craftSlot{
+				{ItemID: "craft_feed_generic_mix_1", GUID: mix.GUID},
+			}, 1)))
+			if !ok {
+				t.Fatal("干混合制作未处理")
+			}
+			dry := decodeTreeValue(t, s, body)
+			if dry.Fields[0].U32() != 1 || countOfItem(t, s, ctx, uid, "feed_dry") != 60 {
+				t.Fatal("一盆干混合应有 60 份")
+			}
 			net := feedTestSeed(t, s, uid, "hvz_pva_material", tc.limit, nil)
 			slots := []craftSlot{
-				{ItemID: "craft_mat_feed_dry", GUID: dry.GUID},
+				{ItemID: "craft_mat_feed_dry", GUID: treeRootGUID(dry.Fields[1].Val.Items[0])},
 				{ItemID: "craft_feed_pva_material", GUID: net.GUID},
 			}
-			var made int64
-			for _, n := range []int64{1, 1, tc.limit - 2} {
-				body, ok := hCraft(economyTestCtx(s, uid, craftTreeWithSlots("craft_feed_pva_"+tc.size, slots, uint64(n))))
-				if !ok {
-					t.Fatal("9/1 未处理")
+			recipe := "craft_feed_pva_" + tc.size
+			body, ok = hCraft(economyTestCtx(s, uid, craftTreeWithSlots(recipe, slots, 1)))
+			if !ok {
+				t.Fatal("9/1 未处理")
+			}
+			result := decodeTreeValue(t, s, body)
+			if result.Fields[0].U32() != 1 {
+				t.Fatal("一盆干混合制作失败")
+			}
+			for _, idx := range []int{1, 6} {
+				items := result.Fields[idx].Val.Items
+				if len(items) != 1 || items[0].TypeID != 145 {
+					t.Fatalf("803.f%d 应只有一组 PVA 成品", idx)
 				}
-				result := decodeTreeValue(t, s, body)
-				if result.Fields[0].U32() != 1 {
-					t.Fatalf("制作 %d 根失败", n)
+				if got := int64(items[0].Fields[5].U32()); got != tc.limit {
+					t.Errorf("803.f%d 应有 %d 根，实得 %d", idx, tc.limit, got)
 				}
-				for _, idx := range []int{1, 6} {
-					var got int64
-					for _, item := range result.Fields[idx].Val.Items {
-						if item.TypeID == 145 {
-							got += int64(item.Fields[5].U32())
-						}
-					}
-					if got != n {
-						t.Fatalf("803.f%d 应有 %d 根，实得 %d", idx, n, got)
-					}
+				assertFeedIngredients(t, items[0].Fields[1].Val, [][]string{{"mix_combi"}, {}, {}})
+			}
+			for id, want := range map[string]int64{
+				"pva_stick_" + tc.size: tc.limit,
+				"feed_dry":             0,
+				"hvz_pva_material":     0,
+			} {
+				if got := countOfItem(t, s, ctx, uid, id); got != want {
+					t.Errorf("%s 数量 = %d，预期 %d", id, got, want)
 				}
-				made += n
-				for id, want := range map[string]int64{
-					"pva_stick_" + tc.size: made,
-					"feed_dry":             60 - made*tc.perStick,
-					"hvz_pva_material":     tc.limit - made,
-				} {
-					if got := countOfItem(t, s, ctx, uid, id); got != want {
-						t.Fatalf("累计做 %d 根后 %s 数量 = %d，预期 %d", made, id, got, want)
-					}
-				}
+			}
+			if craftOKSlots(t, s, uid, recipe, slots, 1) {
+				t.Fatal("材料耗尽后不能再次制作")
 			}
 		})
 	}
@@ -307,7 +317,7 @@ func TestFeedRecipePVAVending(t *testing.T) {
 	if _, err := db.SQL.Exec(`UPDATE profile SET silver=100000 WHERE uid=?`, uid); err != nil {
 		t.Fatal(err)
 	}
-	if !vendOK(t, s, uid, "craft_feed_pva_s_vend", []craftSlot{
+	slots := []craftSlot{
 		{ItemID: "craft_feed_generic_mix_1", Species: "mix_groundpeas"},
 		{ItemID: "craft_feed_generic_add_1", Species: "feedadds_corn"},
 		{ItemID: "craft_feed_generic_add_2", Species: "feedadds_cookies"},
@@ -315,27 +325,30 @@ func TestFeedRecipePVAVending(t *testing.T) {
 		{ItemID: "craft_feed_pva_add_4", Species: "feedadds_peas"},
 		{ItemID: "craft_feed_generic_aroma_1", Species: "aroma_vanila"},
 		{ItemID: "craft_feed_pva_material", Species: "hvz_pva_material"},
-	}, 1) {
-		t.Fatal("贩卖机制作失败")
+	}
+	want := map[string]int64{"pva_stick_s": 60, "pva_stick_m": 30, "pva_stick_l": 12}
+	for _, size := range []string{"s", "m", "l"} {
+		if !vendOK(t, s, uid, "craft_feed_pva_"+size+"_vend", slots, 1) {
+			t.Fatalf("贩卖机制作 %s 失败", size)
+		}
 	}
 	rows, err := db.ListItemsByContainers(t.Context(), uid, []string{"backpack"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range rows {
-		if row.ItemID != "pva_stick_s" {
-			continue
+		if qty, ok := want[row.ItemID]; !ok || row.Qty != qty {
+			t.Fatalf("贩卖机 %s 应产出 %d 根，实得 %d", row.ItemID, qty, row.Qty)
 		}
-		if row.Qty != 60 {
-			t.Fatalf("贩卖机一套 10 克棒应产出 60 根，实得 %d", row.Qty)
-		}
+		delete(want, row.ItemID)
 		fields, err := FieldsFromJSON(row.FieldsJSON)
 		if err != nil {
 			t.Fatal(err)
 		}
 		assertFeedIngredients(t, fields[1].Val, [][]string{{"mix_groundpeas"}, {"aroma_vanila"},
 			{"feedadds_corn", "feedadds_cookies", "feedadds_bloodworms", "feedadds_peas"}})
-		return
 	}
-	t.Fatal("没有 PVA 产物")
+	if len(want) != 0 {
+		t.Fatalf("贩卖机缺少 PVA 产物 %v", want)
+	}
 }
