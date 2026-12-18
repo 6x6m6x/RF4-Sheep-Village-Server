@@ -16,7 +16,7 @@ func (d *DB) DetachReturnToBackpack(ctx context.Context, guid string) error {
 	if guid == "" {
 		return nil
 	}
-	return detachReturnToBackpack(ctx, d.SQL, guid)
+	return requireItemWrite(detachReturnToBackpack(ctx, d.SQL, guid))
 }
 
 // DetachReturnToBackpackTx 是 DetachReturnToBackpack 的事务内版本，
@@ -25,13 +25,12 @@ func (d *DB) DetachReturnToBackpackTx(ctx context.Context, tx *sql.Tx, guid stri
 	if guid == "" {
 		return nil
 	}
-	return detachReturnToBackpack(ctx, tx, guid)
+	return requireItemWrite(detachReturnToBackpack(ctx, tx, guid))
 }
 
-func detachReturnToBackpack(ctx context.Context, q dbtx, guid string) error {
-	_, err := q.ExecContext(ctx,
+func detachReturnToBackpack(ctx context.Context, q dbtx, guid string) (sql.Result, error) {
+	return q.ExecContext(ctx,
 		`UPDATE item SET rig_guid=NULL, container='backpack', slot=0 WHERE guid=?`, guid)
-	return err
 }
 
 // DetachRestoreSourceStack 更新来源堆的数量。调用方负责同步物品字段中的
@@ -40,7 +39,18 @@ func (d *DB) DetachRestoreSourceStack(ctx context.Context, guid string, count in
 	if guid == "" {
 		return nil
 	}
-	_, err := d.SQL.ExecContext(ctx,
-		`UPDATE item SET qty=? WHERE guid=?`, count, guid)
-	return err
+	return requireItemWrite(detachRestoreSourceStack(ctx, d.SQL, guid, count))
+}
+
+// DetachRestoreSourceStackTx 是 DetachRestoreSourceStack 的事务内版本，
+// 与拆分件删除、父件更新共用同一 SQLite 写事务。
+func (d *DB) DetachRestoreSourceStackTx(ctx context.Context, tx *sql.Tx, guid string, count int64) error {
+	if guid == "" {
+		return nil
+	}
+	return requireItemWrite(detachRestoreSourceStack(ctx, tx, guid, count))
+}
+
+func detachRestoreSourceStack(ctx context.Context, q dbtx, guid string, count int64) (sql.Result, error) {
+	return q.ExecContext(ctx, `UPDATE item SET qty=? WHERE guid=?`, count, guid)
 }

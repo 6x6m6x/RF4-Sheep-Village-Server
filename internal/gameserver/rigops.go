@@ -2030,21 +2030,22 @@ func (s *Server) rigDetachAt(ctx context.Context, parentGUID string, slot, ordin
 	if compGUID != "" {
 		if prev, oerr := s.DB.GetItemByGUID(ctx, compGUID); oerr == nil && prev != nil {
 			if s.refundableSplitChild(ctx, prev) {
-				// 拆分子实例整条删除，并把钩上剩余份数退回来源堆。
-				srcGUID := splitSourceGUID(prev)
-				refund := s.stackCountOf(ctx, prev)
-				if refund < 1 {
-					refund = 1
+				// 拆分子实例整条删除 + 余量退回来源堆，必须在同一事务内完成
+				// （PR824）：中途失败则整体回滚，钩上份数既不多出也不少掉。
+				srcGUID, _, atomicOK, aerr := s.refundSplitChildAtomic(ctx, prev)
+				if aerr != nil {
+					s.log.Warn("拆卸退堆原子提交失败，保留原装配", "err", aerr, "item", shortGUID(compGUID))
+					return nil
 				}
-				_ = s.DB.DeleteItems(ctx, []string{compGUID})
+				if !atomicOK {
+					// 来源堆在读取期间失效：不删除子件，避免数量凭空消失。
+					return nil
+				}
 				res.DeletedGUID = compGUID
 				if srcGUID != "" {
-					if src, serr := s.DB.GetItemByGUID(ctx, srcGUID); serr == nil && src != nil {
-						s.setStackCount(ctx, src, s.stackCountOf(ctx, src)+refund)
-						if fresh, ferr := s.DB.GetItemByGUID(ctx, srcGUID); ferr == nil && fresh != nil {
-							res.SourceTree, _ = s.itemTree(ctx, fresh)
-							res.SourceGUID = srcGUID
-						}
+					if fresh, ferr := s.DB.GetItemByGUID(ctx, srcGUID); ferr == nil && fresh != nil {
+						res.SourceTree, _ = s.itemTree(ctx, fresh)
+						res.SourceGUID = srcGUID
 					}
 				}
 			} else {

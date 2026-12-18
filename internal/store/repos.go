@@ -206,6 +206,7 @@ func nullIfEmpty(s string) interface{} {
 
 // Item 背包物品实例（item 表行；fields_json 保真重建报文）。
 type Item struct {
+	Origin      ItemOrigin `json:"-"` // 只在构造到入库之间携带，读取物品行时为 nil。
 	GUID        string
 	UID         int64
 	ItemID      string

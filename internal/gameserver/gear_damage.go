@@ -1355,8 +1355,8 @@ func (s *Server) applyLineLossTx(ctx context.Context, tx *sql.Tx, rod *store.Ite
 						// 客户端上报的实际放线量：断线时真正被拉出去的那段。
 						lossLength = int64(policy.lineOutM + 0.5)
 						applied = true
-					} else if fixed := s.tunableF("line_break_loss_m", 0); fixed > 0 {
-						lossLength = int64(fixed)
+					} else if fixedLoss > 0 {
+						lossLength = int64(fixedLoss)
 						applied = true
 					}
 					// 上报了正数但不足 1 米：至少扣 1 米。否则 0.01 这种值

@@ -477,3 +477,44 @@ func (s *Server) stackMountSnapshot(ctx context.Context, res *rigSetResult, prev
 	res.UpdatedTrees = append(res.UpdatedTrees, releasedReturnTrees(res.Released)...)
 	return snapshotErr
 }
+
+// refundSplitChildAtomic 把"删除拆分件 + 余量退回来源堆"放进同一个 SQLite
+// 写事务（PR824）：任一步失败则整体回滚，数量既不多出也不少掉。
+//
+// 由于 store.DB 只有一个连接，事务持有期间不能再调用 store.DB 方法，因此
+// 归属判定、来源堆读取和数量计算全部在开启事务之前完成；事务内只执行写入。
+// 调用方负责在成功后用 s.itemTree 生成返回给客户端的快照。
+//
+// 返回 (来源堆GUID, 退回后数量, 是否原子处理)。ok=false 表示该子件不适用
+// 退堆路径（非拆分件或来源堆失效），调用方应回落到原有退回背包逻辑。
+func (s *Server) refundSplitChildAtomic(ctx context.Context, child *store.Item) (string, int64, bool, error) {
+	if child == nil || !s.refundableSplitChild(ctx, child) {
+		return "", 0, false, nil
+	}
+	srcGUID := splitSourceGUID(child)
+	src, err := s.DB.GetItemByGUID(ctx, srcGUID)
+	if err != nil || src == nil {
+		return "", 0, false, nil
+	}
+	refund := s.stackCountOf(ctx, child)
+	if refund < 1 {
+		refund = 1
+	}
+	newQty := s.stackCountOf(ctx, src) + refund
+
+	tx, err := beginEconomyTx(ctx, s.DB)
+	if err != nil {
+		return "", 0, true, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.DB.DeleteItemCascadeTx(ctx, tx, child.GUID); err != nil {
+		return "", 0, true, err
+	}
+	if err := s.setStackCountTx(ctx, tx, src, newQty); err != nil {
+		return "", 0, true, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", 0, true, err
+	}
+	return srcGUID, newQty, true, nil
+}

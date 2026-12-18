@@ -351,7 +351,25 @@ func (d *DB) PlaceAccessInsert(ctx context.Context, uid int64, place, kind strin
 
 // InsertItem 新增物品行。
 func (d *DB) InsertItem(ctx context.Context, it *Item) error {
-	return requireItemWrite(d.SQL.ExecContext(ctx, `
+	if it.Origin == nil {
+		return insertItemRow(ctx, d.SQL, it)
+	}
+	return d.withTx(ctx, func(tx *sql.Tx) error { return InsertItemTx(ctx, tx, it) })
+}
+
+// InsertItemTx 先确认物品确实落库，再在同一事务中记录来源。
+func InsertItemTx(ctx context.Context, tx *sql.Tx, it *Item) error {
+	if err := insertItemRow(ctx, tx, it); err != nil {
+		return err
+	}
+	if it.Origin != nil {
+		return it.Origin.Record(ctx, tx, it.GUID, it.ItemID)
+	}
+	return nil
+}
+
+func insertItemRow(ctx context.Context, q SQLExecer, it *Item) error {
+	return requireItemWrite(q.ExecContext(ctx, `
 		INSERT INTO item(guid, uid, item_id, numeric_id, wire_class, type_id, container, slot,
 		                 rig_guid, qty, buy_price, fields_json, created_ts, durability, workmanship)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -519,6 +537,7 @@ func placeholders(prefix string, vals []string, suffix string) (string, []interf
 
 // ItemDef 物品定义行。
 type ItemDef struct {
+	Origin    ItemOrigin `json:"-"`
 	NumericID int64
 	ItemID    string
 	Category  int64
@@ -529,15 +548,7 @@ type ItemDef struct {
 
 // GetItemDef 按 numeric_id 取定义。
 func (d *DB) GetItemDef(ctx context.Context, numericID int64) (*ItemDef, error) {
-	row := d.SQL.QueryRowContext(ctx, `
-		SELECT numeric_id, COALESCE(item_id,''), COALESCE(category,0), COALESCE(kind,''),
-		       COALESCE(brand,''), COALESCE(attrs_json,'')
-		FROM item_def WHERE numeric_id=?`, numericID)
-	def := &ItemDef{}
-	if err := row.Scan(&def.NumericID, &def.ItemID, &def.Category, &def.Kind, &def.Brand, &def.AttrsJSON); err != nil {
-		return nil, err
-	}
-	return def, nil
+	return LookupItemDef(ctx, d.SQL, numericID)
 }
 
 // ItemDefCategories 批量按 numeric_id 取品类（4/22 搏鱼推送热路径专用）。
@@ -579,15 +590,7 @@ func (d *DB) ItemDefCategories(ctx context.Context, numericIDs []int64) (map[int
 
 // GetItemDefByItemID 按 systemID 取定义。
 func (d *DB) GetItemDefByItemID(ctx context.Context, itemID string) (*ItemDef, error) {
-	row := d.SQL.QueryRowContext(ctx, `
-		SELECT numeric_id, COALESCE(item_id,''), COALESCE(category,0), COALESCE(kind,''),
-		       COALESCE(brand,''), COALESCE(attrs_json,'')
-		FROM item_def WHERE item_id=?`, itemID)
-	def := &ItemDef{}
-	if err := row.Scan(&def.NumericID, &def.ItemID, &def.Category, &def.Kind, &def.Brand, &def.AttrsJSON); err != nil {
-		return nil, err
-	}
-	return def, nil
+	return LookupItemDefByItemID(ctx, d.SQL, itemID)
 }
 
 // ListItemDefsByCategory 按品类读取全部物品定义。

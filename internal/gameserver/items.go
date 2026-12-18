@@ -426,8 +426,25 @@ func fieldCSName(class string, idx int) string {
 	return ""
 }
 
+// itemContext 为没有会话的后台操作补齐目录，不替换调用方已绑定的玩家。
+func (s *Server) itemContext(ctx context.Context, uid int64) context.Context {
+	if s == nil || s.ItemCatalog == nil || uid <= 0 || store.ItemCatalogOwner(ctx) != 0 {
+		return ctx
+	}
+	return store.WithItemCatalog(ctx, uid, s.ItemCatalog)
+}
+
+// itemOwnerOnly 防止按系统 ID 发放时把请求者的活动目录借给另一位玩家。
+func itemOwnerOnly(ctx context.Context, uid int64) context.Context {
+	if owner := store.ItemCatalogOwner(ctx); owner != 0 && owner != uid {
+		return store.WithItemCatalog(ctx, 0, nil)
+	}
+	return ctx
+}
+
 // ItemToTree 由 PG item 行重建完整物品树（4/5、14/2、4/22 共用）。
 func (s *Server) ItemToTree(ctx context.Context, it *store.Item) (*proto.Value, error) {
+	ctx = s.itemContext(ctx, it.UID)
 	fields, err := FieldsFromJSON(it.FieldsJSON)
 	if err != nil {
 		return nil, err
@@ -453,7 +470,7 @@ func (s *Server) ItemToTree(ctx context.Context, it *store.Item) (*proto.Value, 
 	}
 
 	// 状态位零值兜底（存量行为 0 → 客户端当未初始化）
-	def, derr := s.DB.GetItemDef(ctx, it.NumericID)
+	def, derr := s.DB.GetItemDefForItem(ctx, it)
 	if derr != nil {
 		def = nil
 	}
@@ -627,6 +644,7 @@ func (s *Server) canonicalizeItemPhysicalFields(ctx context.Context, it *store.I
 	if s.DB == nil || it == nil || len(fields) == 0 {
 		return false
 	}
+	ctx = s.itemContext(ctx, it.UID)
 	changed := false
 	class := it.WireClass
 	for _, pair := range []struct {
@@ -654,7 +672,7 @@ func (s *Server) canonicalizeItemPhysicalFields(ctx context.Context, it *store.I
 		}
 	}
 
-	def, err := s.DB.GetItemDef(ctx, it.NumericID)
+	def, err := s.DB.GetItemDefForItem(ctx, it)
 	if err != nil || def == nil {
 		return changed
 	}
@@ -870,7 +888,7 @@ func setWireFloat(fields []proto.Field, class string, idx int, v float64) bool {
 
 // rebuildRod 鱼竿 idx {0,1,2,3,4,5,16,18} 动态重建。
 func (s *Server) rebuildRod(ctx context.Context, it *store.Item, obj *proto.Value) error {
-	def, err := s.DB.GetItemDef(ctx, it.NumericID)
+	def, err := s.DB.GetItemDefForItem(ctx, it)
 	if err != nil {
 		return nil // 无定义：保留快照
 	}

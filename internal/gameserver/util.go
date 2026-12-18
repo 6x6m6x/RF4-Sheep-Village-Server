@@ -40,11 +40,16 @@ func obsRegistry(obs *metrics.Server) *prometheus.Registry {
 }
 
 // dbCtx 服务端 DB 调用上下文（超时保护）。
+// 5 秒预算到期时标准库的 timer 会自行触发取消，不必再为每个调用常驻一个
+// 等待 ctx.Done() 的 goroutine（那会在批量操作期间累积上千个协程，见 PR884）。
+// 调用方若需要提前释放定时器，改用 newDBContext() 并显式 cancel。
 func (s *Server) dbCtx() context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	go func() {
-		<-ctx.Done()
-		cancel()
-	}()
+	_ = cancel // timer 到期自动取消；不另起等待协程
 	return ctx
+}
+
+// newDBContext 为单次操作提供独立 5 秒预算，调用方在最后一次使用后 cancel。
+func newDBContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Second)
 }

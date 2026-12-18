@@ -50,6 +50,9 @@ type Server struct {
 	DB       *store.DB // 可空：模板兜底降级（生产由 cmd 装配）
 	workshop workshopPriceCache
 
+	// ItemCatalog 由宿主在启动前装配，运行中只读。nil 保持原版静态目录。
+	ItemCatalog store.ItemCatalog
+
 	locationMu sync.Mutex // Serializes membership transitions; never held during socket or DB teardown.
 	mu         sync.Mutex
 	sessions   map[uint64]*Session // 网关 sid -> 会话
