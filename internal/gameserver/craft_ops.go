@@ -79,7 +79,7 @@ func craftBatchSpecFor(def *store.ItemDef, vending bool) craftBatchSpec {
 			spec.Yield = spec.Limit
 		}
 		return spec
-	case 13, 15, 17, 61, 71:
+	case 13, 15, 17, catPVAStringer, 71:
 		return craftBatchSpec{Limit: 1, Yield: 1}
 	}
 	return craftBatchSpec{Limit: maxCraftQty, Yield: 1}
@@ -904,6 +904,11 @@ func (r *craftRun) consumeMaterialTx(tx *sql.Tx, row *store.Item, qty int64) (in
 func (r *craftRun) consumeInputsTx(tx *sql.Tx) bool {
 	srv, cctx, uid := r.srv, r.cctx, r.uid
 	req, recipe, demands, times := r.req, r.recipe, r.demands, r.times
+	if r.outputDef.Category == catPVAStringer {
+		if err := r.preparePVAStringerTx(tx); err != nil {
+			return r.fail("PVA 水溶网配料失败", "err", err)
+		}
+	}
 	if r.isLeaderCraft {
 		var materialErr error
 		r.touched, r.leaderMaterials, materialErr = srv.consumeLeaderCraftMaterialsTx(

@@ -286,6 +286,12 @@ func (s *Server) castPayloadWeights(ctx context.Context, rodGUID string) (rigWei
 			instanceLengthM = float64(s.itemLength(ctx, row))
 		}
 		weight := rigComponentCastWeight(comp.Category, def, instanceLengthM)
+		if comp.Category == catPVAStringer {
+			// 水溶网定义只有长度，整串重量随实际选择的饵料变化。
+			if fields, err := FieldsFromJSON(row.FieldsJSON); err == nil {
+				weight = s.projectPVAStringer(ctx, row.ItemID, fields)
+			}
+		}
 		if weight <= 0 {
 			continue
 		}
@@ -303,7 +309,7 @@ func (s *Server) castPayloadWeights(ctx context.Context, rodGUID string) (rigWei
 func rigPartLabel(category int64, itemID string) string {
 	names := map[int64]string{
 		12: "hook", 13: "leader", 15: "wire", 17: "lure", 27: "bait",
-		28: "float", 29: "sinker", 47: "feeder", 0: "other",
+		28: "float", 29: "sinker", 47: "feeder", catPVAStringer: "pva_stringer", 0: "other",
 	}
 	name, ok := names[category]
 	if !ok {

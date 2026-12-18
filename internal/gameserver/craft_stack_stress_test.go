@@ -99,7 +99,7 @@ func TestCraftStackExtreme(t *testing.T) {
 		if _, err := db.EnsureProfile(ctx, uid); err != nil {
 			t.Fatal(err)
 		}
-		seedStack := func(itemID string, count int64) {
+		seedStack := func(itemID string, count int64) string {
 			t.Helper()
 			it, err := srv.prepareNewItemWithCount(ctx, uid, itemID, "backpack", count, "")
 			if err != nil {
@@ -108,10 +108,13 @@ func TestCraftStackExtreme(t *testing.T) {
 			if err := srv.DB.InsertItem(ctx, it); err != nil {
 				t.Fatalf("uid %d 写入材料 %s 失败: %v", uid, itemID, err)
 			}
+			return it.GUID
 		}
 		seedStack("food_egg", int64(2*rounds))
 		seedStack("mix_combi", int64(rounds))
 		seedStack("hvz_pva_string", int64(rounds))
+		boil := seedStack("boils_cb_bg10", int64(10*rounds))
+		pvaSlot := []craftSlot{{ItemID: "craft_mat_boil", GUID: boil}}
 
 		sess := &Session{ID: uint64(i + 1), Userid: uid, Srv: srv, log: logging.Discard()}
 		sess.closed.Store(true)
@@ -123,7 +126,7 @@ func TestCraftStackExtreme(t *testing.T) {
 			{name: "cook-a", tree: proto.Args524(craftObj8("craft_cook_boiled_egg", nil, 1)), rounds: rounds},
 			{name: "cook-b", tree: proto.Args524(craftObj8("craft_cook_boiled_egg", nil, 1)), rounds: rounds},
 			{name: "feed", tree: proto.Args524(craftObj8("craft_feed_universal", feedSlot, 1)), rounds: rounds},
-			{name: "pva", tree: proto.Args524(craftObj8("craft_pva_stinger_boil_10", nil, 1)), rounds: rounds},
+			{name: "pva", tree: proto.Args524(craftObj8("craft_pva_stinger_boil_10", pvaSlot, 1)), rounds: rounds},
 		}})
 	}
 
@@ -239,7 +242,7 @@ func TestCraftStackExtreme(t *testing.T) {
 					acc.uid, e.item, e.rows, e.qty, got[0], got[1])
 			}
 		}
-		for _, m := range []string{"food_egg", "mix_combi", "hvz_pva_string"} {
+		for _, m := range []string{"food_egg", "mix_combi", "hvz_pva_string", "boils_cb_bg10"} {
 			if got := rows[m]; got[0] != 0 || got[1] != 0 {
 				t.Errorf("uid=%d 材料 %s 未耗尽，rows=%d qty=%d", acc.uid, m, got[0], got[1])
 			}

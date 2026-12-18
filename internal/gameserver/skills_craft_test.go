@@ -1676,14 +1676,15 @@ func TestCraftCountableProductsStack(t *testing.T) {
 		t.Fatalf("两次饲料制作应各占一格、共 120 个，实得 rows=%d qty=%d", rows, qty)
 	}
 
-	// PVA 饵料板：hvz_pva_string → pvas_b10（类别 61，非计件），两次应保持 2 个独立实例。
+	// PVA 水溶网每串 10 颗，两次应保持 2 个独立实例。
+	boil := feedTestSeed(t, srv, uid, "boils_cb_bg10", 20, nil)
 	for i := 0; i < 2; i++ {
 		line, err := srv.CreateItem(ctx, uid, "hvz_pva_string", "backpack", 1)
 		if err != nil {
 			t.Fatalf("第 %d 次创建 hvz_pva_string 失败: %v", i+1, err)
 		}
 		srv.alignItemRowQty(ctx, line)
-		craftOnce("craft_pva_stinger_boil_10", nil)
+		craftOnce("craft_pva_stinger_boil_10", []craftSlot{{ItemID: "craft_mat_boil", GUID: boil.GUID}})
 	}
 	if rows, qty := stackRows("pvas_b10"); rows != 2 || qty != 2 {
 		t.Fatalf("两次 PVA 制作应保持 2 个独立实例，实得 rows=%d qty=%d", rows, qty)

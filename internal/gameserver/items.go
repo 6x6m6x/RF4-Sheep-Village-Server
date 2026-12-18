@@ -116,7 +116,7 @@ var categoryWireClass = map[int64]wireClassEntry{
 	33: {"oplokpidmdi", 129},   // 水晶珠（case 31 aiecmhcnioo）
 	38: {"nikamphcfoe", 127},   // spod 炸弹（case 36 chffnbpekig）
 	55: {"coacllgmnml", 3100},  // 礼包（case 53 niodmhfbkag）
-	61: {"cddbbllbjim", 3103},  // case 59 mdagojpmfba
+	61: {"cddbbllbjim", 3103},  // PVA 水溶网（串饵），case 59 mdagojpmfba
 	62: {"omkmkofjhcf", 12600}, // case 60 kmlgiiefbmh
 	63: {"dbjjakbbbfc", 12601}, // case 61 bepeekbhdck
 	69: {"hmojlejoofg", 12702}, // case 67 hfjfcadnmjh
@@ -486,6 +486,9 @@ func (s *Server) ItemToTree(ctx context.Context, it *store.Item) (*proto.Value, 
 		// 这里是纯投影路径，不再改写 wire，也不落库。
 	}
 	ensureFeedMixQty(it, obj.Fields)
+	if it.WireClass == "cddbbllbjim" {
+		s.projectPVAStringer(ctx, it.ItemID, obj.Fields)
+	}
 	if it.ItemID == "crushed_boils" {
 		s.projectCrushedBoilColor(ctx, obj)
 	}

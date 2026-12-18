@@ -377,7 +377,8 @@ func TestCraftBatchCapsAndSlotScaling(t *testing.T) {
 		uid := int64(2200040)
 		box := setup(uid)
 		seed(uid, "hvz_pva_string", 5)
-		if !craft(box, "craft_pva_stinger_boil_10", nil, 5) {
+		boil := seed(uid, "boils_cb_bg10", 50)
+		if !craft(box, "craft_pva_stinger_boil_10", []craftSlot{{ItemID: "craft_mat_boil", GUID: boil.GUID}}, 5) {
 			t.Fatal("PVA 网制作应成功")
 		}
 		var rows, qty int64
@@ -391,6 +392,9 @@ func TestCraftBatchCapsAndSlotScaling(t *testing.T) {
 		}
 		if got := countOf(uid, "hvz_pva_string"); got != 4 {
 			t.Fatalf("PVA 线应只扣 1 份，实得剩余 %d", got)
+		}
+		if got := countOf(uid, boil.ItemID); got != 40 {
+			t.Fatalf("一串应只扣 10 颗香煮成饵，实得剩余 %d", got)
 		}
 	})
 
