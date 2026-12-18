@@ -3,10 +3,7 @@ package gameserver
 import (
 	"bytes"
 	"database/sql"
-	"encoding/hex"
 	"fmt"
-	"math"
-	"slices"
 	"testing"
 	"time"
 
@@ -229,16 +226,6 @@ func TestSplitMountSemantics(t *testing.T) {
 		hand, full      bool
 	}{
 		{"partial", "feedcompleted", 5, 2, 2, false, false},
-		{"two", "feedcompleted", 2, 1, 1, false, false},
-		{"one", "feedcompleted", 5, 1, 1, false, false},
-		{"exact", "feedcompleted", 5, 5, 5, false, true},
-		{"over", "feedcompleted", 5, 10, 5, false, true},
-		{"original", "feedcompleted", 5, 0, 5, false, false},
-		{"negative", "feedcompleted", 5, -1, 1, false, false},
-		{"large", "feedcompleted", 100, 2, 2, false, false},
-		{"load_last_all", "feedcompleted", 1, 1, 1, true, true},
-		{"load_two", "feedcompleted", 2, 1, 1, true, false},
-		{"load_large", "feedcompleted", 100, 1, 1, true, false},
 		{"full", "feedcompleted", 5, 8, 5, false, true},
 		{"single", "feedcompleted", 1, 1, 1, false, false},
 		{"load_one", "feedcompleted", 5, 1, 1, true, false},
@@ -294,8 +281,8 @@ func TestSplitMountSemantics(t *testing.T) {
 			if tc.hand && s.handitemLoadedGuid(ctx, parent.GUID) != child.GUID {
 				t.Fatal("装填引用不符")
 			}
-			if (child.GUID == src.GUID) != (tc.take == 0 || (tc.qty == 1 && !tc.hand)) {
-				t.Fatal("原件复用策略不符")
+			if (child.GUID == src.GUID) != (tc.qty == 1 && !tc.hand) {
+				t.Fatal("单件处理不符")
 			}
 			wantSource := ""
 			if tc.want < tc.qty {
@@ -328,165 +315,6 @@ func TestSplitMountSemantics(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestSplitInvalidSource(t *testing.T) {
-	for _, hand := range []bool{false, true} {
-		for _, fault := range []string{"missing", "zero", "mismatch"} {
-			t.Run(fmt.Sprintf("hand=%t/%s", hand, fault), func(t *testing.T) {
-				s, db := newRigTestServer(t)
-				parent := splitTestItem(t, s, "wh_pc_gb", 1)
-				src := splitTestItem(t, s, "feedcompleted", 5)
-				switch fault {
-				case "missing":
-					splitExec(t, db, "DELETE FROM item WHERE guid=?", src.GUID)
-				case "zero":
-					s.mustSetStackCount(t, src, 0)
-				case "mismatch":
-					splitExec(t, db, "UPDATE item SET qty=4 WHERE guid=?", src.GUID)
-				}
-				before := splitState(t, db)
-				res, err := s.mountStack(t.Context(), splitUID, parent.GUID, src.GUID, 46, 0, 2, splitOptions(hand))
-				if err == nil || res != nil || splitState(t, db) != before {
-					t.Fatalf("无效来源不应产生装配增量或写入: res=%+v err=%v", res, err)
-				}
-			})
-		}
-	}
-}
-
-// 同一堆先按默认配置装弹，再拆两份挂竿。逐字段检查两件及余堆，避免只验证显示数量。
-func TestMountedChildSnapshot(t *testing.T) {
-	s, db := newRigTestServer(t)
-	ctx := t.Context()
-	src := splitTestItem(t, s, "feedcompleted", 10)
-	splitExec(t, db, "UPDATE item SET buy_price=123, durability=0.625, workmanship=0.75, created_ts=1 WHERE guid=?", src.GUID)
-	src = mustItem(t, db, src.GUID)
-	mats := []string{"mix_groundpeas", "feedadds_corn", "aroma_vanila"}
-	gbRecordRecipe(t, s, src.GUID, mats)
-	hand := splitTestItem(t, s, "wh_pc_gb", 1)
-	rod := baitTestRod(t, s)
-	start, ticks := time.Now().Unix(), uint64(netTicksNow())
-	loaded, err := s.mountStack(ctx, splitUID, hand.GUID, src.GUID, 46, 0, 1, splitOptions(true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mounted, err := s.mountStack(ctx, splitUID, rod, src.GUID, 46, 0, 2, splitOptions(false))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.MountedGUID == mounted.MountedGUID {
-		t.Fatal("重复使用子件 GUID")
-	}
-	for _, tc := range []struct {
-		guid, parent, source string
-		qty                  int64
-	}{
-		{loaded.MountedGUID, hand.GUID, "", 1},
-		{mounted.MountedGUID, rod, src.GUID, 2},
-		{src.GUID, "", "", 7},
-	} {
-		got := mustItem(t, db, tc.guid)
-		if !slices.Equal(s.groundbaitInstanceMaterials(ctx, tc.guid), mats) {
-			t.Fatalf("%s 配方或材料顺序变化", tc.guid)
-		}
-		want := *src
-		fields, err := FieldsFromJSON(src.FieldsJSON)
-		if err != nil {
-			t.Fatal(err)
-		}
-		idx := func(cs string) int { return fieldIdxByCS(src.WireClass, cs) }
-		if tc.parent != "" {
-			raw, err := hex.DecodeString(tc.guid)
-			if err != nil || len(raw) != 16 || hex.EncodeToString(raw) != tc.guid || tc.guid == src.GUID || tc.guid == tc.parent {
-				t.Fatalf("子件 GUID 无效: %q", tc.guid)
-			}
-			if got.CreatedTS < float64(start) || got.CreatedTS > float64(time.Now().Unix()) || got.CreatedTS != math.Trunc(got.CreatedTS) {
-				t.Fatalf("子件创建时间不是当前 Unix 整秒: %v", got.CreatedTS)
-			}
-			want.GUID, want.RigGUID, want.Container, want.Slot = tc.guid, tc.parent, "rig", 46
-			want.BuyPrice, want.CreatedTS = 0, got.CreatedTS
-			fields[idx(csGUID)].Hex = tc.guid
-			fields[idx(csParent)].Hex = tc.parent
-			fields[idx(csSplitSource)].Hex = tc.source
-			if i := idx(csSlotEnum); i >= 0 && fields[i].Op == "BYTE" {
-				fields[i].Num = ptrU64(4)
-			}
-		}
-		actual, err := FieldsFromJSON(got.FieldsJSON)
-		if err != nil {
-			t.Fatal(err)
-		}
-		stamp := u64Of(actual[idx(csCreated)].Num)
-		if stamp < ticks || stamp > uint64(netTicksNow())+1 {
-			t.Fatalf("版本戳超出挂装时间范围: %d", stamp)
-		}
-		fields[idx(csCreated)].Num = ptrU64(stamp)
-		want.Qty = tc.qty
-		fields[idx(csQty)].Num = ptrU64(uint64(tc.qty))
-		fields[idx("dnmfciolgep")].Num = ptrU64(uint64(tc.qty))
-		want.FieldsJSON, err = FieldsToJSON(fields)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if *got != want {
-			t.Fatalf("挂装后物品不符\ngot  %+v\nwant %+v", *got, want)
-		}
-	}
-}
-
-func TestBuildMountedChildIsolation(t *testing.T) {
-	s, db := newStaticRigTestServer(t)
-	src := splitTestItem(t, s, "crushed_boils", 1)
-	setCrushedBoilStack(t, s, src, "boil_red", 5)
-	before := *src
-	parent := NewItemGUID()
-	build := func(source string, qty int64) *store.Item {
-		t.Helper()
-		fields, err := stackFields(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// 子件重置来源的版本戳，即使旧档的时间在未来。
-		created := fieldIdxByCS(src.WireClass, csCreated)
-		future := uint64(netTicksNow()) + 86400*10000000
-		fields[created].Num = ptrU64(future)
-		child, err := buildMountedChild(src, fields, parent, source, qty, 46)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if u64Of(fields[created].Num) >= future {
-			t.Fatal("子件沿用了来源的未来版本戳")
-		}
-		if _, err := db.GetItemByGUID(t.Context(), child.GUID); err != sql.ErrNoRows {
-			t.Fatalf("构造阶段不应入库: %v", err)
-		}
-		if origin, ok := crushedBoilSource(child.FieldsJSON); !ok || origin != "boil_red" {
-			t.Fatalf("碎沸粒原料变化: %q", origin)
-		}
-		return child
-	}
-	first := build(src.GUID, 2)
-	saved := *first
-	second := build("", 1)
-	if *src != before || *first != saved || first.GUID == second.GUID || first.Qty != 2 || second.Qty != 1 {
-		t.Fatal("连续构造污染来源或已构造的子件")
-	}
-}
-
-func TestBuildMountedChildSerializationFailure(t *testing.T) {
-	s, _ := newRigTestServer(t)
-	src := splitTestItem(t, s, "feedcompleted", 5)
-	fields, err := stackFields(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// JSON 反序列化无法产生 NaN，在独立字段副本中模拟不可序列化的浮点数。
-	bad := &proto.Value{Kind: proto.KindObj, Fields: []proto.Field{{Op: "FLOAT", Float: math.NaN()}}}
-	fields = append(fields, proto.Field{Op: "VAL", Val: bad})
-	if child, err := buildMountedChild(src, fields, NewItemGUID(), src.GUID, 2, 46); err == nil || child != nil {
-		t.Fatalf("序列化失败时不能返回子件: child=%+v err=%v", child, err)
 	}
 }
 

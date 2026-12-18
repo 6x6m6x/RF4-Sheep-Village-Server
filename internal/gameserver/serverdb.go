@@ -115,7 +115,7 @@ func (s *Server) loadFightCurves() {
 // buildFightCurves 构造 27.f21，搏鱼动作按鱼种配置，张力按 pull/池基准统一缩放。
 func (s *Server) buildFightCurves(species string, pull float64) *proto.Value {
 	return s.buildFightCurvesWithProfile(species, pull,
-		s.fishFightProfileFor(&RolledFish{Species: species}))
+		s.fishFightProfileFor(&RolledFish{Species: species}), surfaceStrike{})
 }
 
 // buildFightCurvesForFish 用实际鱼的档位/体重生成 profile，legacy 模式下
@@ -124,7 +124,7 @@ func (s *Server) buildFightCurvesForFish(f *RolledFish, pull float64) *proto.Val
 	if f == nil {
 		return s.buildFightCurves("", pull)
 	}
-	return s.buildFightCurvesWithProfile(f.Species, pull, s.fishFightProfileFor(f))
+	return s.buildFightCurvesWithProfile(f.Species, pull, s.fishFightProfileFor(f), f.topwaterStrike())
 }
 
 // fightCurvePoolFor 同时供中鱼推送和诊断日志使用。变种共享拉力标定，
@@ -174,7 +174,7 @@ func (s *Server) fightCurveDebugFor(species string, pull float64) (pool string, 
 	return pool, baseTension, scale, maxTension
 }
 
-func (s *Server) buildFightCurvesWithProfile(species string, pull float64, profile fishFightProfile) *proto.Value {
+func (s *Server) buildFightCurvesWithProfile(species string, pull float64, profile fishFightProfile, strike surfaceStrike) *proto.Value {
 	_, rows := s.fightCurvePoolFor(species)
 
 	out := proto.Args(proto.S("27"))
@@ -184,6 +184,8 @@ func (s *Server) buildFightCurvesWithProfile(species string, pull float64, profi
 	selected := rows
 	if s.tunableF("fight_curves_fixture", 0) != 0 {
 		selected = knownRealFightCurveRows()
+	} else if strike.biteMax > 0 {
+		selected = strike.addTo(rows, species)
 	}
 	// 依据 14/14 抓包，各段张力统一按 pull/基准缩放，保留原池的强度比例。
 	// 鱼种动作的时长与权重不随体重变化。仅显式启用旧模式或阶段倍率时

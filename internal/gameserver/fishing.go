@@ -62,6 +62,7 @@ type FishState struct {
 	LureMotionMask uint32  // 14/7 f5 原始拟饵运动位，保留给完整状态映射
 	LureAction     string  // 已识别的运动状态；未知时为空
 	LureLayer      float64 // 0=水面，1=水底；路亚实时水层
+	LureAtSurface  bool    // 最近一帧 14/7 有实测坐标且在水面容差内（表水扑饵判定）
 	LureDive       float64 // 仅进程内：当前拟饵名义泳层（loadLureAttributes 的 DiveDepth），0=未知；钳制运动推导值并作抛竿种子
 	LureDepthCM    int64   // 14/7 f1 实测绝对饵深（cm），0=未知；每帧覆盖，新一杆清零
 	LureType       string  // 仅进程内：当前拟饵类型名（loadLureAttributes 的 Type，如 jerkbait/pilker），pace 复合分用；随 14/1 播种，换饵不刷新（与 PaceScore 同口径）
@@ -422,8 +423,9 @@ type RolledFish struct {
 	ModelVariant string
 	// NoEntity 表示客户端明确拒收过这尾鱼的实体（14/12 f0=3/5）。鱼确实咬了钩，
 	// 只是客户端画不出来：不再重派，但 14/4 照常结算，不能把渔获一起丢掉。
-	NoEntity bool
+	NoEntity      bool
 	SmallTopwater bool // 表水小饵（资格任务 3102/3301/3402 判定用，PR875）
+	SurfaceBite   bool // 咬口时的实测表层状态（表水扑饵动作判定）
 }
 
 // stateFor 按 uid 取/建状态。
@@ -3633,6 +3635,7 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 			f.BaitGUIDs, f.BaitsKnown = s.biteBaitSnapshot(s.dbCtx(), st.GearGuid)
 		}
 		f.QualBait = s.qualificationMountedBait(s.dbCtx(), f.BaitGUIDs)
+		f.SurfaceBite = st.surfaceBiteLocked(now)
 		st.Pending = f
 		st.PendingRepush = 0
 		gear, generation := st.GearGuid, st.castGeneration
@@ -3774,6 +3777,7 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 	f.IsNight = worldIsNight(now.Unix())
 	f.BiteUnix = now.Unix()
 	f.QualBait = s.qualificationMountedBait(s.dbCtx(), f.BaitGUIDs)
+	f.SurfaceBite = st.surfaceBiteLocked(now)
 	// 多钩钓组：主鱼定下来后，其余已挂饵的钩位各自掷骰。
 	// 闸门在 rollExtraFishForRig 内部完成，返回的鱼已经绑定各自钩位。
 	cfg := s.multiHookConfig()

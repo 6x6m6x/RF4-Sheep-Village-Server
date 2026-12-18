@@ -784,6 +784,17 @@ func lureDepthCMFromY(y, waterDepthM float64) int64 {
 	return int64(cm)
 }
 
+// surfaceBiteLocked 判断当前咬口是否为表水扑咬。需要本帧实测的表层坐标、
+// 路亚钓组且非海钓、且 14/7 帧未过期。调用方需持有 st.mu。
+func (st *FishState) surfaceBiteLocked(now time.Time) bool {
+	if st == nil {
+		return false
+	}
+	age := now.Sub(st.LureTickAt)
+	return st.LureAtSurface && rigTypeLureFamily[st.RigType] && !marineRigType(st.RigType) &&
+		!st.LureTickAt.IsZero() && age >= 0 && age <= lureTickStale
+}
+
 // resetLureRuntimeLocked 清空一杆的拟饵运行态，调用方需持有 st.mu。
 // 14/1 新抛竿、14/4 收竿、装备移除/回收都必须走这里，避免上一杆的
 // LureDepthCM/LureLayer 等残留被 effectiveBaitDepthCMLocked 或声呐上下文读到。
@@ -798,6 +809,7 @@ func resetLureRuntimeLocked(st *FishState) {
 	st.LureLayer = 0 // 0=未知：无运动证据时判鱼走 runtime DiveDepth 兜底
 	st.LureDive = 0
 	st.LureDepthCM = 0
+	st.LureAtSurface = false
 	st.LureType = ""
 	st.LurePulseCount = 0
 	st.LurePulseAt = time.Time{}

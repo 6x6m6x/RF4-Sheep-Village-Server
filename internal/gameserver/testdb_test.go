@@ -106,7 +106,7 @@ func buildTestDBTemplate(path string, staticTables []string) error {
 	return nil
 }
 
-func seedTestDBFile(t testing.TB, path string, kind testDBTemplateKind) {
+func seedTestDBFile(t *testing.T, path string, kind testDBTemplateKind) {
 	t.Helper()
 	template, err := testDBTemplatePath(kind)
 	if err != nil {
@@ -150,7 +150,7 @@ func sampleForShort[T any](t *testing.T, values []T, n int) []T {
 }
 
 // openStaticDBAtPath 打开已有主库并只读挂载静态资料库。
-func openStaticDBAtPath(t testing.TB, path string) *store.DB {
+func openStaticDBAtPath(t *testing.T, path string) *store.DB {
 	t.Helper()
 	db, err := store.OpenWithStatic(path, staticTestDBPath())
 	if err != nil {

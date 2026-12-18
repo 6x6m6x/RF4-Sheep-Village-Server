@@ -1,6 +1,9 @@
 package gameserver
 
-import "math"
+import (
+	"math"
+	"strings"
+)
 
 // 客户端 4.0.25034 仅将 300/301/302/304/305/306/309 收进搏鱼池。
 // 307、308 和跳跃动作由客户端自行处理。开场同样使用已支持的动作号。
@@ -16,6 +19,105 @@ type fightPlan struct {
 	dash, roll, hold, swim float64 // 水下权重（总计 100，剩余分给原池的下潜段）
 	surface                float64 // 仅近水面生效，客户端会再乘动态权重
 	seconds, speed         float64
+}
+
+// 表水咬口和中钩后第一次翻水的时长（秒）。取值是模拟调校，
+// 鱼种依据及限制见 specs/changes/topwater-strikes/spec.md。
+type surfaceStrike struct {
+	biteMin, biteMax float64
+	rollMin, rollMax float64
+}
+
+func (f *RolledFish) topwaterStrike() surfaceStrike {
+	b := f.QualBait
+	if !f.SurfaceBite || b.Cat != catLure || b.ID == "" || (f.BaitItem != "" && f.BaitItem != b.ID) {
+		return surfaceStrike{}
+	}
+	// 已知的非表水类型（如彩珠）不能按前缀误认。缺类型时鼠饵也不按波扒处理。
+	if b.LureType == 0 {
+		if strings.HasPrefix(b.ID, "popper_") || lureFamily(b.ID) != "topwater" {
+			return surfaceStrike{}
+		}
+	} else if lureTypeFamilies[b.LureType] != "topwater" {
+		return surfaceStrike{}
+	}
+	// 老鼠、松鼠等大型仿生饵和普通波扒同属表水系，但不把小饵的
+	// 扑食资料外推到每一种大饵。这里仅选择动作，不参与食性判定。
+	if b.LureType == 10 {
+		switch f.Species {
+		case "n.pike", "taimen", "kijuch", "mikija", "lenok_o", "lenok_t", "a_char", "malma", "kunja", "keta", "gorbusha":
+		default:
+			return surfaceStrike{}
+		}
+	}
+	// 这些鱼的表层截食资料集中在昆虫和小波扒，不能外推到大号犬步饵。
+	if b.SmallTopwater {
+		switch f.Species {
+		case "a_grayling", "os_grayling", "zs_grayling", "onkor_mg":
+			return surfaceStrike{.15, .30, .08, .14}
+		case "b_gill", "s.orfe":
+			return surfaceStrike{.12, .24, 0, 0} // 轻啄小饵，随即恢复本种动作
+		}
+	}
+	switch f.Species {
+	case "n.pike":
+		// 4.0.25034 的 105 只有采样时长严格大于 0.5 秒才会调度子动作。
+		return surfaceStrike{.60, .75, .30, .50}
+	case "taimen", "kijuch", "asp": // 强烈破水扑咬
+		return surfaceStrike{.30, .50, .30, .50}
+	case "lm_b_bass", "sm_bass", "sp_bass", "bp_bass", "s_bass", "hs_bass",
+		"e.chub", "riv_brown_trout", "riv_rb_trout", "mikija": // 快速截击、短翻水
+		return surfaceStrike{.20, .40, .14, .25}
+	case "wh_bass", "chan_m", "gorbusha", "keta":
+		return surfaceStrike{.15, .30, .08, .14} // 贴面抢食，翻水更短
+	case "perch", "a_char", "malma", "kunja", "lenok_o", "lenok_t", "sgar", "a_salmon":
+		return surfaceStrike{.35, .65, 0, 0} // 追咬，保留原有水面动作调度
+	}
+	return surfaceStrike{}
+}
+
+// 有的池含多条 105。只取各阶段权重最高的一行做一次性副本，
+// 保留原来的拉力和后续动作。306 仍须客户端判定近水面，不能指令腾跃。
+func (p surfaceStrike) addTo(rows [][19]float64, species string) [][19]float64 {
+	var bite, roll, kick [19]float64
+	for _, r := range rows {
+		switch r[0] {
+		case 104:
+			if r[1] > kick[1] {
+				kick = r
+			}
+		case 105:
+			if r[1] > bite[1] {
+				bite = r
+			}
+		case 306:
+			if r[1] > roll[1] {
+				roll = r
+			}
+		}
+	}
+	if bite[1] == 0 {
+		return rows
+	}
+	bite[2], bite[3], bite[4] = p.biteMin, p.biteMax, .9*bite[5]
+	bite[1], bite[15], bite[16], bite[17], bite[18] = 1, 100, 1, 1, 1
+	if species == "n.pike" {
+		// 客户端把 f10、f11 采样值乘 90° 作局部俯仰。只改开场副本。
+		bite[10], bite[11] = .65, .90
+	}
+	rows = append(rows[:len(rows):len(rows)], bite)
+	if p.rollMax > 0 && roll[1] > 0 {
+		roll[2], roll[3] = 100*p.rollMin, 100*p.rollMax // 客户端按 1% 折算
+		roll[1], roll[15], roll[16], roll[17], roll[18] = 1, 101, 1, 1, 1
+		rows = append(rows, roll)
+	}
+	if species == "n.pike" && kick[1] > 0 {
+		// 105 开始后从同一咬饵池再选一次。104 紧随其后，沿用本鱼原有力度。
+		kick[10], kick[11] = bite[10], bite[11]
+		kick[1], kick[15], kick[16], kick[17], kick[18] = 1, 99, 1, 1, 1
+		rows = append(rows, kick)
+	}
+	return rows
 }
 
 // maneuvers 保留刺鱼阶段和原池的张力标定。只操作行副本，避免一个鱼种
