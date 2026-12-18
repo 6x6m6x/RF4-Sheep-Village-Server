@@ -46,9 +46,14 @@ func (s *Server) handitemThrowDistance(ctx context.Context, hand *store.Item, di
 	if dist != 10 || hand == nil {
 		return dist
 	}
+	return s.handitemMaxDistance(ctx, hand, dist)
+}
+
+// 13/4、13/7 的 158.f1 和 13/5 的占位投距共用同一张型号、技能表。
+func (s *Server) handitemMaxDistance(ctx context.Context, hand *store.Item, fallback float64) float64 {
 	ranges, ok := handitemRangeM[hand.ItemID]
 	if !ok {
-		return dist
+		return fallback
 	}
 	// 客户端 ability_330/530 是底钓、浮钓的弹弓技能，331/531 是眼镜蛇。
 	// 13/5 不区分钓法，同一工具取两条技能树的较高等级，最多 3 点。
@@ -64,7 +69,7 @@ func (s *Server) handitemThrowDistance(ctx context.Context, hand *store.Item, di
 	case categoryWireClass[60].Class:
 		level = max(nodes[330], nodes[530])
 	default:
-		return dist
+		return fallback
 	}
 	return ranges[min(3, max(0, level))]
 }

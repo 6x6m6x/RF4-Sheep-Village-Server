@@ -590,9 +590,13 @@ func (s *Server) castDistanceForRig(ctx context.Context, uid int64, rodGUID stri
 		return p
 	}
 
-	ids := s.rigGearIDs(ctx, uid, rodGUID)
 	rodType := int64(0)
 	if rod, rerr := s.DB.GetItemByGUID(ctx, rodGUID); rerr == nil && rod != nil {
+		if rod.UID == uid && handitemWireClasses[rod.WireClass] {
+			p.DistanceM = s.handitemMaxDistance(ctx, rod, legacy)
+			p.BaseM = p.DistanceM
+			return p
+		}
 		if def, derr := s.itemDefForRow(ctx, rod); derr == nil {
 			// 竿型（fopbhlmkcpe）是投距技能的竿侧 gate 输入；无轮手竿也要用。
 			// 解析结果顺带记进 p.RodType，供 14/4 上鱼事件判竿型成就，
@@ -606,6 +610,7 @@ func (s *Server) castDistanceForRig(ctx context.Context, uid int64, rodGUID stri
 			p.RodTestMinG, p.RodTestMaxG = rodTestG(def)
 		}
 	}
+	ids := s.rigGearIDs(ctx, uid, rodGUID)
 	if ids.ReelGUID == "" {
 		// 无轮手竿没有 reel 性能/线杯/主线修正，但仍吃竿侧投距技能
 		// （501 手竿、503 博洛尼亚、507 比赛竿等 gate 按竿型匹配）。
