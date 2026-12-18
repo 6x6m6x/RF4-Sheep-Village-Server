@@ -2,6 +2,7 @@ package gameserver
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strconv"
 	"testing"
@@ -240,17 +241,18 @@ func TestQualificationBranch1Filters(t *testing.T) {
 	}
 
 	// 1302「每种勺子/旋转亮片/鱼形硬饵/表水路亚钓获稀有鱼」：普通鱼不计。
-	rare := func(bait string) qualificationEvent {
-		return qualificationEvent{Species: "perch", Bait: bait, BaitCat: 17, Grade: 3}
+	rare := func(bait string, lureType int64) qualificationEvent {
+		return qualificationEvent{Species: "perch", Bait: bait, BaitCat: 17, LureType: lureType, Grade: 3}
 	}
-	catch(rare("spoon_a"))
-	catch(rare("spinner_a"))
-	catch(rare("crank_a"))
-	catch(qualificationEvent{Species: "perch", Bait: "topwater_a", BaitCat: 17, Grade: 2}) // 非奖杯
+	catch(rare("spoon_a", 2))
+	catch(rare("spinner_a", 1))
+	catch(rare("spinner_b", 20)) // 旋转亮片的两种类型只计一族
+	catch(rare("crank_a", 4))
+	catch(qualificationEvent{Species: "perch", Bait: "topwater_a", BaitCat: 17, LureType: 5, Grade: 2}) // 非奖杯
 	if n, ts := state(1302); n != 3 || ts != 0 {
 		t.Fatalf("3 个拟饵族后应为 3/未完成（普通鱼不计），实得 %d/%g", n, ts)
 	}
-	catch(rare("topwater_a"))
+	catch(rare("topwater_a", 5))
 	if n, ts := state(1302); n != 4 || ts == 0 {
 		t.Fatalf("4 个拟饵族应达标，实得 %d/%g", n, ts)
 	}
@@ -501,7 +503,7 @@ func TestQualificationBranch3Filters(t *testing.T) {
 	}
 
 	// 3301「岸边 超轻 ≤4cm 鱼形硬饵 稀有鱼」：船长、超尺寸、非超轻都不计。
-	base := qualificationEvent{Species: "perch", Grade: 3, IsShore: true, RodPower: "UL", Bait: "crank_a", BaitCat: 17, LureLenCM: 4}
+	base := qualificationEvent{Species: "perch", Grade: 3, IsShore: true, RodPower: "UL", Bait: "crank_a", BaitCat: 17, LureSizeClass: 1, LureLenCM: 4}
 	ev := base
 	ev.IsShore = false
 	catch(ev)
@@ -538,13 +540,80 @@ func TestQualificationBranch3Filters(t *testing.T) {
 	}
 
 	// 3102「轻型/超轻 小拟饵 拟鲤/梅花鲈/银鲷/白眼欧鳊」：鱼种不符不计。
-	catch(qualificationEvent{Species: "bream", RodPower: "L", Bait: "spoon_a", BaitCat: 17, LureLenCM: 3})
+	catch(qualificationEvent{Species: "bream", RodPower: "L", Bait: "spoon_a", BaitCat: 17, LureSizeClass: 1, LureLenCM: 3})
 	if n, ts := state(3102); n != 0 || ts != 0 {
 		t.Fatalf("鱼种不符不应计入 3102，实得 %d/%g", n, ts)
 	}
-	catch(qualificationEvent{Species: "ruffe", RodPower: "UL", Bait: "spoon_a", BaitCat: 17, LureLenCM: 3})
+	catch(qualificationEvent{Species: "ruffe", RodPower: "UL", Bait: "spoon_a", BaitCat: 17, LureSizeClass: 1, LureLenCM: 3})
 	if n, ts := state(3102); n != 1 || ts == 0 {
 		t.Fatalf("超轻小拟饵梅花鲈应达标 3102，实得 %d/%g", n, ts)
+	}
+}
+
+// 5007.Idx24=1 限定微型规格。仅 3301、3402 还要求 Idx26 的 4cm 上限。
+func TestQualificationMicroLures(t *testing.T) {
+	srv, _ := newStaticRigTestServer(t)
+	sess := newProbeSess(srv)
+	for _, tc := range []struct {
+		item string
+		want []int64
+	}{
+		{"spinnerbaits_1570", []int64{3102}}, // 微型，资格长度 5
+		{"crank_2603", nil},                  // 普通，资格长度 4
+		{"plug_w_2368", nil},                 // 普通，资格长度 3
+		{"crankbaits_2013", []int64{3102, 3301}},
+		{"topwater_1923", []int64{3102, 3402}},
+		{"topwater_p_1470", []int64{3102}}, // 微型，超过 3402 的长度上限
+	} {
+		t.Run(tc.item, func(t *testing.T) {
+			it := economyTestItem(t, srv, sess.Userid, tc.item, "rig", 1)
+			f := &RolledFish{BaitGUIDs: it.GUID, Species: "c.roach", Grade: 3}
+			f.QualBait = srv.qualificationMountedBait(t.Context(), f.BaitGUIDs)
+			if f.QualBait.LureSizeClass == 0 {
+				t.Fatal("咬钩时未记录拟饵规格")
+			}
+			ev := srv.qualificationEventForCatch(t.Context(), f, 5)
+			ev.RodType, ev.RodPower = 1, "UL"
+			changed := landOnce(t, ev)
+			for _, id := range []int64{3102, 3301, 3402} {
+				if _, got := changed[id]; got != slices.Contains(tc.want, id) {
+					t.Errorf("任务 %d 计入=%v，拟饵快照 %+v", id, got, f.QualBait)
+				}
+			}
+		})
+	}
+}
+
+func TestQualificationLureSizeSnapshot(t *testing.T) {
+	srv, _ := newStaticRigTestServer(t)
+	f := &RolledFish{QualBait: qualificationBait{ID: "topwater_1923", Cat: 17, LureType: 5}}
+	// 上一版快照已有类型，缺规格时仍需回填。
+	if ev := srv.qualificationEventForCatch(t.Context(), f, 5); ev.LureSizeClass != 1 {
+		t.Fatalf("旧快照应回填微型规格，实得 %d", ev.LureSizeClass)
+	}
+	// 已保存的规格优先于当前物品定义，即使还需补查类型。
+	f.QualBait.LureType, f.QualBait.LureSizeClass = 0, 2
+	raw, err := json.Marshal(rolledFishToStore(f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved store.FishingFish
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	restored := rolledFishFromStore(&saved)
+	if ev := srv.qualificationEventForCatch(t.Context(), restored, 5); ev.LureType != 5 || ev.LureSizeClass != 2 {
+		t.Fatalf("应只补查拟饵类型，实得类型 %d 规格 %d", ev.LureType, ev.LureSizeClass)
+	}
+	// 旧快照查不到规格时，长度达标也不能推进微型拟饵任务。
+	f.QualBait = qualificationBait{ID: "unknown", Cat: 17, LureType: 5, LenCM: 3}
+	ev := srv.qualificationEventForCatch(t.Context(), f, 5)
+	ev.Species, ev.Grade, ev.RodPower = "c.roach", 3, "UL"
+	changed := landOnce(t, ev)
+	for _, id := range []int64{3102, 3402} {
+		if _, ok := changed[id]; ok {
+			t.Errorf("未知规格不应计入 %d", id)
+		}
 	}
 }
 
@@ -668,6 +737,39 @@ func TestQualificationBranch4Filters(t *testing.T) {
 	}
 }
 
+// 面板 5007.Idx19 指定具体饵料。每次独立判定，避免 5101 达标封顶或 6201 鱼种去重掩盖误计。
+func TestQualificationBaitIDsFollowWire(t *testing.T) {
+	for _, tc := range []struct {
+		id       uint64
+		ev       qualificationEvent
+		rejected []string
+	}{
+		{5101, qualificationEvent{RodType: 4, RigType: 2, Drift: true, WeightG: 3000, BaitClass: 6},
+			[]string{"worm_sur", "worm_volh", "worm_01_extra", ""}},
+		{6201, qualificationEvent{RodType: 9, RigType: 12, BaitClass: 13},
+			[]string{"porridge_corn", "porridge_oatmeal", "porridge_pea", "porridge_pearl_barley", "porridge_semolina", "dough_unknown", ""}},
+	} {
+		allowed := qualificationRuleWireByID[tc.id].F19
+		if len(allowed) == 0 {
+			t.Fatalf("任务 %d 缺少饵料名单", tc.id)
+		}
+		check := func(bait string, want bool) {
+			t.Helper()
+			ev := tc.ev
+			ev.Species, ev.BaitCat, ev.Bait = "perch", 27, bait
+			if _, counted := landOnce(t, ev)[int64(tc.id)]; counted != want {
+				t.Errorf("任务 %d 饵料 %q 计入=%v，期望 %v", tc.id, bait, counted, want)
+			}
+		}
+		for _, bait := range allowed {
+			check(bait, true)
+		}
+		for _, bait := range tc.rejected {
+			check(bait, false)
+		}
+	}
+}
+
 // 分支 5/6：博洛尼亚/竞赛竿与飞德/Picker 的竿型、钓组、饵类过滤。
 func TestQualificationBranches56Filters(t *testing.T) {
 	srv, db := newDetachTestServer(t)
@@ -721,12 +823,12 @@ func TestQualificationBranches56Filters(t *testing.T) {
 		t.Fatalf("5202 应达标，实得 %d/%g", n, ts)
 	}
 
-	// 5402 竞赛竿(5) + ≥30m + ≥10000 XP。
-	catch(qualificationEvent{Species: "bream", RodType: 5, CastM: 29.9, XP: 12000})
+	// 5402 竞赛竿(5) + ≥30m + 基础经验 ≥10000。
+	catch(qualificationEvent{Species: "bream", RodType: 5, CastM: 29.9, BaseXP: 12000, XP: 12000})
 	if n, ts := state(5402); n != 0 || ts != 0 {
 		t.Fatalf("29.9m 不应计入 5402，实得 %d/%g", n, ts)
 	}
-	catch(qualificationEvent{Species: "bream", RodType: 5, CastM: 30, XP: 10000})
+	catch(qualificationEvent{Species: "bream", RodType: 5, CastM: 30, BaseXP: 10000, XP: 10000})
 	if n, ts := state(5402); n != 1 || ts == 0 {
 		t.Fatalf("5402 应达标，实得 %d/%g", n, ts)
 	}
@@ -744,7 +846,7 @@ func TestQualificationBranches56Filters(t *testing.T) {
 		t.Fatalf("6001 应为 1/未完成，实得 %d/%g", n, ts)
 	}
 
-	// 6201 飞德/Picker + 面团(13) 10 种鱼。
+	// 6201 飞德/Picker + 指定面团 10 种鱼。
 	catch(qualificationEvent{Species: "roach", RodType: 10, Bait: "dough_cottage", BaitCat: 27, BaitClass: 13})
 	if n, ts := state(6201); n != 1 || ts != 0 {
 		t.Fatalf("6201 面团应计入，实得 %d/%g", n, ts)
@@ -1336,6 +1438,37 @@ func TestLureFamilyPrefixes(t *testing.T) {
 	for bait, want := range cases {
 		if got := lureFamily(bait); got != want {
 			t.Fatalf("%s 应归为 %q，实得 %q", bait, want, got)
+		}
+	}
+}
+
+// 三个任务的其他条件同时满足，每次单独上鱼，避免去重或封顶掩盖类型误判。
+func TestQualificationLureTypesFollowWire(t *testing.T) {
+	for _, tc := range []struct {
+		bait          string
+		cat, lureType int64
+	}{
+		{"spinnerbaits_1558", 17, 1},
+		{"spinner_2700", 17, 20},
+		{"spoon_lures_1797", 17, 2},
+		{"crank_2603", 17, 4},
+		{"topwater_1923", 17, 5},
+		{"popper_2582", 17, 10}, // 鼠饵也归入水表族，但不在这三条任务的 F11 中
+		{"popper_2582", 17, 0},  // 类型缺失时不能按前缀放行
+		{"topwater_a", 17, 3},   // 类型与前缀冲突
+		{"topwater_a", 27, 5},   // 非拟饵
+	} {
+		ev := qualificationEvent{
+			Species: "lenok_o", Grade: 3, RodType: 1, RigType: 5, RodPower: "UL", IsShore: true,
+			Bait: tc.bait, BaitCat: tc.cat, LureType: tc.lureType, LureSizeClass: 1, LureLenCM: 4,
+		}
+		changed := landOnce(t, ev)
+		for _, id := range []uint64{1302, 1501, 3402} {
+			allowed := qualificationRuleWireByID[id].F11
+			want := tc.cat == 17 && slices.Contains(allowed, uint32(tc.lureType))
+			if _, counted := changed[int64(id)]; counted != want {
+				t.Errorf("任务 %d 饵 %s 类别 %d 类型 %d 计入=%v，期望 %v (F11=%v)", id, tc.bait, tc.cat, tc.lureType, counted, want, allowed)
+			}
 		}
 	}
 }
