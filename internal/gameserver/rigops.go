@@ -299,10 +299,6 @@ func fixedMarineBranchOrdinal(rigType, category, extra int64) (int64, bool) {
 	return 0, false
 }
 
-func marineHookSlotLure(rigType, extra int64) bool {
-	return rigType == rigTypeMarinePaternoster && extra >= 250 && extra <= 252
-}
-
 // slotIndicesFor 返回指定钓组类型和品类对应的规范索引列表。
 // 模板声明的槽位优先；模板没声明饵位的钓组沿用 350/351 双饵约定。
 func slotIndicesFor(rigType, category int64) []int64 {
