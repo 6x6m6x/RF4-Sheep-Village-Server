@@ -547,26 +547,7 @@ func sonarGradeFromWeights(rng *rand.Rand, weights [4]float64, forceTrophy bool)
 }
 
 func sonarTriangularLogRand(rng *rand.Rand, low, high, mode float64) float64 {
-	if low <= 0 {
-		low = 1
-	}
-	if high <= low {
-		return low
-	}
-	if mode <= low || mode >= high {
-		mode = math.Sqrt(low * high)
-	}
-	lowLog, highLog, modeLog := math.Log(low), math.Log(high), math.Log(mode)
-	u := rng.Float64()
-	split := (modeLog - lowLog) / (highLog - lowLog)
-	switch {
-	case u < split && modeLog > lowLog:
-		return math.Exp(lowLog + math.Sqrt(u*(highLog-lowLog)*(modeLog-lowLog)))
-	case highLog > modeLog:
-		return math.Exp(highLog - math.Sqrt((1-u)*(highLog-lowLog)*(highLog-modeLog)))
-	default:
-		return mode
-	}
+	return sampleLogTriangular(low, high, mode, rng.Float64)
 }
 
 func sonarSampleGradeGrams(rng *rand.Rand, lines cachedGradeLines, grade int64) float64 {

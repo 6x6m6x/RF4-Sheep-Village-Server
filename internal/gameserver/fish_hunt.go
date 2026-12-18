@@ -851,26 +851,7 @@ func chooseHuntGrade(w1, w2, w3, w4 float64, forceTrophy bool) int64 {
 }
 
 func triangularLog(lo, hi, mode float64) float64 {
-	if lo <= 0 {
-		lo = 1
-	}
-	if hi <= lo {
-		return lo
-	}
-	if mode <= lo || mode >= hi {
-		mode = math.Sqrt(lo * hi)
-	}
-	llo, lhi, lm := math.Log(lo), math.Log(hi), math.Log(mode)
-	u := rand.Float64()
-	f := (lm - llo) / (lhi - llo)
-	switch {
-	case u < f && lm > llo:
-		return math.Exp(llo + math.Sqrt(u*(lhi-llo)*(lm-llo)))
-	case lhi > lm:
-		return math.Exp(lhi - math.Sqrt((1-u)*(lhi-llo)*(lhi-lm)))
-	default:
-		return mode
-	}
+	return sampleLogTriangular(lo, hi, mode, rand.Float64)
 }
 
 func huntBandBounds(q, t, b float64, grade int64) (lo, hi, mode float64, ok bool) {
