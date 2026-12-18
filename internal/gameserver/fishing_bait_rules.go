@@ -32,6 +32,8 @@ type fishBaitRule struct {
 	// jigOrMotion 用于“出现 jig 阶梯，或采用路亚钓法且已上船、饵在水中运动”
 	// 这类二选一前置条件，不能拆成同时要求。船是二选一里的一条路，不单独封鱼。
 	jigOrMotion bool
+	// jigOrTopwater 用于"jig阶梯或使用表水硬饵收线"二选一前置条件。
+	jigOrTopwater bool
 }
 
 var fishBaitRules = parseFishBaitRules(fishBaitRuleText)
@@ -266,6 +268,7 @@ func (r *fishBaitRule) deriveConditionFlags() {
 	needJig := strings.Contains(r.condition, "jig阶梯")
 	needMotion := strings.Contains(r.condition, "饵在水中运动")
 	r.needJig, r.needMotion, r.needBoat, r.jigOrMotion = false, false, false, false
+	r.jigOrTopwater = needJig && strings.Contains(r.condition, "或使用表水硬饵收线")
 	if needJig && needMotion && strings.Contains(r.condition, "或") {
 		r.jigOrMotion = true
 		return
@@ -545,6 +548,7 @@ func (s *Server) filterFishBaitSet(loc string, ids []string, keys []string, weig
 		return nil, nil
 	}
 	c.lureBait = false
+	c.topwaterLure = len(baits) == 1 && baits[0].category == catLure && baits[0].lureType == 5
 	for _, b := range baits {
 		if b.category == 17 {
 			c.lureBait = true
@@ -824,7 +828,8 @@ func ruleConditionAllows(r fishBaitRule, c fishRollContext) bool {
 	if r.needDrift && c.lureMask&lureMotionDriftBit == 0 {
 		return false
 	}
-	if r.needJig && c.lureMask&lureMotionJigBit == 0 {
+	if r.needJig && c.lureMask&lureMotionJigBit == 0 &&
+		!(r.jigOrTopwater && c.topwaterLure && c.lureAtSurface && c.lureMask&lureMotionInWaterMask != 0) {
 		return false
 	}
 	if r.needMotion && c.lureMask&lureMotionInWaterMask == 0 {
