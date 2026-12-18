@@ -53,8 +53,7 @@ type Store interface {
 	AccountLookup(ctx context.Context, username string) (userid int64, passSHA1 string, ok bool, err error)
 	// EnsureProfileName 仅在档案首次创建时把昵称初始化为账号名，已存在不覆盖。
 	EnsureProfileName(ctx context.Context, userid int64, name string) error
-	// TunableGet 读取后台热更的运行开关。登录只用它判断「是否禁止无密码 IP 免密」，
-	// 读不到（ok=false）按未设置处理；读库出错由调用方决定安全策略。
+	// TunableGet 读取后台热更的运行开关；读不到（ok=false）按未设置处理。
 	TunableGet(ctx context.Context, key string) (value string, ok bool, err error)
 }
 

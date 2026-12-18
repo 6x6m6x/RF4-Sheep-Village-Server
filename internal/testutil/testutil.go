@@ -3,8 +3,10 @@ package testutil
 
 import (
 	"context"
+	"crypto/sha1"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -19,10 +21,36 @@ import (
 	"rf4server/internal/gateway"
 	"rf4server/internal/logging"
 	"rf4server/internal/proto"
+	"rf4server/internal/store"
 )
 
 // TestPSK 测试隧道 PSK。
 const TestPSK = "test-psk"
+
+// TestAccountName/TestAccountPassword 测试网关统一登录账号（昵称即登录名）。
+const (
+	TestAccountName     = "lan-test"
+	TestAccountPassword = "testpw"
+)
+
+// testLoginSHA1 返回测试账号的 SHA1(明文)。
+func TestLoginSHA1() string {
+	sum := sha1.Sum([]byte(TestAccountPassword))
+	return hex.EncodeToString(sum[:])
+}
+
+// ensureTestAccount 给测试网关预置账号，IP 免密移除后所有测试都走账号密码登录。
+func ensureTestAccount(s gateway.Store) {
+	ctx := context.Background()
+	switch st := s.(type) {
+	case *gateway.MemStore:
+		_ = st.AccountCreate(ctx, TestAccountName, TestAccountPassword, 1000001)
+	case *gateway.SQLiteStore:
+		_, _ = st.DB.CreateAccount(ctx, store.AccountInput{
+			Username: TestAccountName, PasswordSHA1: TestLoginSHA1(), CreatedBy: "testutil",
+		}, 1000001)
+	}
+}
 
 // GatewayHandle 进程内网关句柄。
 type GatewayHandle struct {
@@ -63,7 +91,6 @@ func StartGatewayWithStore(t *testing.T, tunnelAddr, psk string, store gateway.S
 		Region:                "CN",
 		ServerName:            "RF4_566",
 		LoginDomain:           "api.rf4game.ru",
-		AccountsFallbackIP:    true, // 测试网关走 LAN 免密，便于专注验证握手/handoff 等非账号逻辑
 		MaxConns:              32,
 		AckClientFrames:       true,
 		TransportKeepaliveSec: 3600,
@@ -79,6 +106,7 @@ func StartGatewayWithStore(t *testing.T, tunnelAddr, psk string, store gateway.S
 		t.Fatal(err)
 	}
 	tm.SetGateway(rt)
+	ensureTestAccount(store)
 	go func() { _ = rt.Serve() }()
 	login, err := gateway.NewLoginServer(cfg, store, log, nil)
 	if err != nil {
@@ -107,7 +135,7 @@ func (g *GatewayHandle) Login(t *testing.T) (token string, userid int64) {
 	t.Helper()
 	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	httpc := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-	resp, err := httpc.Get(g.LoginURL)
+	resp, err := httpc.Get(g.LoginURL + "?login=" + TestAccountName + "&password=" + TestLoginSHA1())
 	if err != nil {
 		t.Fatalf("登录请求: %v", err)
 	}

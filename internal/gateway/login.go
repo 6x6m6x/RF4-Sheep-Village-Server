@@ -7,20 +7,14 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -78,13 +72,11 @@ type LoginServer struct {
 	ln        net.Listener
 	compatSrv *http.Server
 	compatLn  net.Listener
-	userid    int64 // 本进程内递增序号，共享序号不可用时使用
-	ipUID     *ipUIDTable
 }
 
 // NewLoginServer 构建登录服务（含观测指标注册）。
 func NewLoginServer(cfg config.Gateway, store Store, log *slog.Logger, obs *metrics.Server) (*LoginServer, error) {
-	s := &LoginServer{cfg: cfg, store: store, log: log, ipUID: newIPUIDTable(cfg)}
+	s := &LoginServer{cfg: cfg, store: store, log: log}
 	cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("加载 TLS 证书: %w", err)
@@ -277,28 +269,9 @@ func (s *LoginServer) writeBannedLogin(w http.ResponseWriter, r *http.Request, u
 	_, _ = w.Write(body)
 }
 
-// tunableRequireAccountLogin 后台「用户管理」热切换开关：
-//
-//	1 = 禁止无账号/无密码按 IP 免密；0/未设置 = 按 accounts_fallback_ip 测试行为。
-//
-// 账号密码登录路径始终可用，不受此开关影响。
-const tunableRequireAccountLogin = "require_account_login"
-
-// accountLoginRequired 读开关；读库失败按「需要账号」处理（fail-closed，防绕过）。
-func (s *LoginServer) accountLoginRequired(ctx context.Context) (bool, error) {
-	v, ok, err := s.store.TunableGet(ctx, tunableRequireAccountLogin)
-	if err != nil {
-		return true, err
-	}
-	if !ok {
-		return false, nil
-	}
-	return strings.TrimSpace(v) != "0", nil
-}
-
 // resolveUserid 决定本次登录的 userid：
 //   - 带账号密码：查 gw_account，SHA-1 匹配才放行（与开关无关）；
-//   - 无凭据：require_account_login=1 直接拒绝；否则按 accounts_fallback_ip 回退 IP。
+//   - 无凭据：一律拒绝（IP 免密已彻底移除）。
 func (s *LoginServer) resolveUserid(ctx context.Context, r *http.Request, username, passSHA1 string) (int64, bool, error) {
 	if username != "" && passSHA1 != "" {
 		if len(passSHA1) != 40 || !isLowerHex(passSHA1) {
@@ -315,20 +288,6 @@ func (s *LoginServer) resolveUserid(ctx context.Context, r *http.Request, userna
 			return 0, false, errors.New("密码不匹配")
 		}
 		return userid, true, nil
-	}
-	required, err := s.accountLoginRequired(ctx)
-	if err != nil {
-		return 0, false, fmt.Errorf("读取账号登录开关: %w", err)
-	}
-	if required {
-		return 0, false, errors.New("当前要求正式账号登录")
-	}
-	if s.cfg.AccountsFallbackIP {
-		userid := s.useridForRemote(r.RemoteAddr)
-		if userid <= 0 {
-			userid, _ = s.nextUserid(ctx)
-		}
-		return userid, false, nil
 	}
 	return 0, false, errors.New("缺少登录凭据")
 }
@@ -457,16 +416,6 @@ func (s *LoginServer) replyXML(w http.ResponseWriter, r *http.Request, httpsXML,
 	_, _ = w.Write([]byte(body))
 }
 
-func (s *LoginServer) nextUserid(ctx context.Context) (int64, error) {
-	// 从共享存储获取下一个 userid；共享存储不可用时退化为进程内序号。
-	if v, err := s.store.NextUserid(ctx); err == nil {
-		return v, nil
-	} else {
-		s.log.Warn("共享 userid 序号不可用，退化进程内序号", "err", err)
-	}
-	return atomic.AddInt64(&s.userid, 1), nil
-}
-
 // NewToken 生成 4 段 token：hex(32B)|unix|userid|base64(168B)。
 // 整串是 RC4 密钥，客户端会在 realtime 握手时回传。
 func NewToken(userid int64) string {
@@ -509,187 +458,4 @@ func NewLogintoken(userid int64) string {
 		strconv.FormatInt(userid, 10),
 		hex.EncodeToString(t[:]),
 	}, "|")
-}
-
-// ---- 局域网/Radmin 多账号：按来源 IP 分配 userid ----
-
-func (s *LoginServer) useridForRemote(remote string) int64 {
-	host, _, err := net.SplitHostPort(remote)
-	if err != nil {
-		host = remote
-	}
-	base := s.cfg.UseridStart
-	if base <= 0 {
-		base = 1000001
-	}
-	// 本机保持原固定 UID，避免现有存档换号。
-	if host == "" || host == "127.0.0.1" || host == "::1" || host == "localhost" {
-		return base
-	}
-	return s.ipUID.uid(host, base, s.log)
-}
-
-// defaultIPUIDFile 是 IP→userid 映射表的默认文件名，相对进程工作目录解析。
-// 表记录的是玩家身份，换工作目录等于换一张表，部署时可用 gateway.userid_map_file 固定。
-const defaultIPUIDFile = "gateway_ip_uids.json"
-
-// ipUIDTable 按来源 IP 分配 userid：首次分配时读盘，之后常驻内存，
-// 每次新增条目都原子写回磁盘——分配结果落不了盘，重启后同一 IP 就会换号。
-// 读不明白时禁止写盘：磁盘上的旧表可能完好，写回等于把它覆盖成单行。
-type ipUIDTable struct {
-	mu     sync.Mutex
-	path   string
-	byHost map[string]int64
-	loaded bool
-	// persistable 表示允许写盘：只有「文件不存在（首次运行）」或「读表成功」才置真。
-	persistable bool
-	// saveBlockedLogged 保证「本次运行不落盘」只记一条 Error，不随每个新 IP 刷屏。
-	saveBlockedLogged bool
-	// readFile/renameFile 默认用 os.ReadFile/os.Rename，测试注入以模拟读失败与备份失败。
-	readFile   func(name string) ([]byte, error)
-	renameFile func(oldpath, newpath string) error
-}
-
-// newIPUIDTable 按配置解析映射表路径；未配置时用工作目录下的默认文件名。
-func newIPUIDTable(cfg config.Gateway) *ipUIDTable {
-	path := cfg.UseridMapFile
-	if path == "" {
-		path = defaultIPUIDFile
-	}
-	return &ipUIDTable{path: path, byHost: map[string]int64{}, readFile: os.ReadFile, renameFile: os.Rename}
-}
-
-// uid 返回 host 的 userid；没有条目时取表中最大值 +1（不低于 base），并写回磁盘。
-func (t *ipUIDTable) uid(host string, base int64, log *slog.Logger) int64 {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.loadLocked(log)
-	if uid, ok := t.byHost[host]; ok && uid > 0 {
-		return uid
-	}
-	max := base
-	for _, v := range t.byHost {
-		if v > max {
-			max = v
-		}
-	}
-	uid := max + 1
-	t.byHost[host] = uid
-	// 写盘失败不回滚内存：本次登录已按这个 userid 发 token，回滚会让同一进程内前后换号。
-	t.saveLocked(log)
-	log.Info("LAN 账号分配", "ip", host, "userid", uid)
-	return uid
-}
-
-// loadLocked 只在首次分配时读一次盘，并决定本次运行能否写盘。
-// 只有「文件不存在（首次运行）」和「读表成功」允许写；读不出时磁盘上的表可能完好，
-// 若按空表发号后无条件写回，整张旧表会被覆盖成单行，其它 IP 的历史 userid 全部丢失。
-func (t *ipUIDTable) loadLocked(log *slog.Logger) {
-	if t.loaded {
-		return
-	}
-	t.loaded = true
-	readFile := t.readFile
-	if readFile == nil {
-		readFile = os.ReadFile
-	}
-	b, err := readFile(t.path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			// 首次运行：没有旧表可丢，正常建表。
-			t.persistable = true
-			return
-		}
-		log.Error("读取 LAN userid 映射表失败，按空表发号且本次运行不写盘",
-			"path", t.path, "err", err)
-		return
-	}
-	var m map[string]int64
-	if err := json.Unmarshal(b, &m); err != nil {
-		log.Error("LAN userid 映射表损坏，按空表发号", "path", t.path, "err", err)
-		t.persistable = t.backupCorruptLocked(log)
-		return
-	}
-	if m != nil {
-		t.byHost = m
-	}
-	t.persistable = true
-}
-
-// backupCorruptLocked 把损坏的表改名留证，只有改名成功才允许以空表重建；
-// 改名失败说明坏文件还占着位，此时写盘等于覆盖唯一的历史线索，必须继续禁止写。
-func (t *ipUIDTable) backupCorruptLocked(log *slog.Logger) bool {
-	renameFile := t.renameFile
-	if renameFile == nil {
-		renameFile = os.Rename
-	}
-	backup := t.path + ".corrupt-" + strconv.FormatInt(time.Now().Unix(), 10)
-	// 同一秒内重复备份（崩溃循环重启）时补纳秒后缀：os.Rename 会覆盖已存在的目标，
-	// 覆盖上一份备份等于销毁唯一的历史线索。
-	if _, err := os.Stat(backup); err == nil {
-		backup += "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	}
-	if err := renameFile(t.path, backup); err != nil {
-		log.Error("备份损坏的 LAN userid 映射表失败，本次运行不写盘",
-			"path", t.path, "backup", backup, "err", err)
-		return false
-	}
-	log.Error("损坏的 LAN userid 映射表已改名备份，将以空表重建",
-		"path", t.path, "backup", backup)
-	return true
-}
-
-// saveLocked 把整张表原子写回；失败只记录，不影响已经分配的 userid。
-// 读表没成功时跳过写盘：此时内存表不代表磁盘旧表，写回就是把它覆盖成单行。
-func (t *ipUIDTable) saveLocked(log *slog.Logger) {
-	if !t.persistable {
-		if !t.saveBlockedLogged {
-			t.saveBlockedLogged = true
-			log.Error("LAN userid 映射表本次运行不会落盘，重启后这些 IP 可能换号",
-				"path", t.path)
-		}
-		return
-	}
-	b, err := json.MarshalIndent(t.byHost, "", "  ")
-	if err != nil {
-		log.Error("序列化 LAN userid 映射表失败", "path", t.path, "err", err)
-		return
-	}
-	if err := writeFileAtomic(t.path, b, 0o644); err != nil {
-		log.Error("写入 LAN userid 映射表失败，重启后该 IP 可能换号", "path", t.path, "err", err)
-	}
-}
-
-// writeFileAtomic 先在同目录写临时文件并 Sync，再 rename 覆盖目标文件。
-// 直接覆盖时进程若在写入中途退出会留下截断 JSON，下次启动整张表被判坏清零。
-// Windows 上 os.Rename 走 MoveFileEx(MOVEFILE_REPLACE_EXISTING)，可覆盖已存在文件；
-// 目标被其他进程独占打开时 rename 会失败，此时保留旧文件并返回错误，由调用方记录。
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir, base := filepath.Split(path)
-	if dir == "" {
-		dir = "."
-	}
-	f, err := os.CreateTemp(dir, base+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	// rename 成功后 tmp 已不存在；保留兜底清理，避免失败路径留下临时文件。
-	defer func() { _ = os.Remove(tmp) }()
-	if err := f.Chmod(perm); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

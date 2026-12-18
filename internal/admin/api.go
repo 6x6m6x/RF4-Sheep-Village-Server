@@ -98,9 +98,7 @@ func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server 
 	mux.HandleFunc("GET /api/players/records", auth(s.handlePlayerRecords))
 	mux.HandleFunc("POST /api/players/records", auth(s.handlePlayerRecordsSave))
 	mux.HandleFunc("POST /api/players/avatar", auth(s.handlePlayerAvatarUpload))
-	// IP 绑定 / 彻底删除（实现见 features_extra.go）。
-	mux.HandleFunc("GET /api/players/ip-bindings", auth(s.handleIPBindingsList))
-	mux.HandleFunc("POST /api/players/ip-binding", auth(s.handleIPBindingSet))
+	// 彻底删除玩家（实现见 features_extra.go）。
 	mux.HandleFunc("POST /api/players/delete", auth(s.handlePlayerDeleteV2))
 	mux.HandleFunc("GET /avatars/", s.handleAvatarFile)
 	mux.HandleFunc("POST /api/players/membership", auth(s.handlePlayerMembership))
@@ -528,8 +526,6 @@ var boolTunableKeys = map[string]bool{
 	"gear_assistant_enabled": true, "loot_box_trophy_guarantee": true,
 	// PR648 探鱼器回声
 	"sonar_echo": true,
-	// 账号体系：登录模式总闸（0=允许IP免密测试 / 1=必须账号密码）
-	"require_account_login": true,
 }
 
 // tunableRange 是数值型 tunable 的合法区间 [min, max]。

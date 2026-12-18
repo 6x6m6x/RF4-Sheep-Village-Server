@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -41,43 +40,6 @@ func callExtra(t *testing.T, srv *Server, token, method, path, body string) (int
 	w := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, r)
 	return w.Code, w.Body.String()
-}
-func TestIPBindingsAPI(t *testing.T) {
-	t.Chdir(t.TempDir()) // 与 gateway 一样使用工作目录下的 JSON 文件
-	srv, token, _ := newExtraTestServer(t)
-
-	code, body := callExtra(t, srv, token, "GET", "/api/players/ip-bindings", "")
-	if code != 200 || !strings.Contains(body, `"bindings":[]`) {
-		t.Fatalf("空绑定列表异常: %d %s", code, body)
-	}
-
-	code, body = callExtra(t, srv, token, "POST", "/api/players/ip-binding", `{"ip":"192.168.1.9","uid":555}`)
-	if code != 200 {
-		t.Fatalf("设置绑定失败: %d %s", code, body)
-	}
-	raw, err := os.ReadFile(ipBindingsFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]int64
-	if err := json.Unmarshal(raw, &m); err != nil || m["192.168.1.9"] != 555 {
-		t.Fatalf("绑定文件内容异常: %s, err=%v", raw, err)
-	}
-	code, body = callExtra(t, srv, token, "GET", "/api/players/ip-bindings", "")
-	if code != 200 || !strings.Contains(body, `"ip":"192.168.1.9"`) || !strings.Contains(body, `"uid":555`) {
-		t.Fatalf("绑定列表异常: %d %s", code, body)
-	}
-
-	code, _ = callExtra(t, srv, token, "POST", "/api/players/ip-binding", `{"ip":"192.168.1.9","uid":0}`)
-	if code != 200 {
-		t.Fatalf("删除绑定失败: %d", code)
-	}
-	raw, _ = os.ReadFile(ipBindingsFile)
-	m = nil
-	_ = json.Unmarshal(raw, &m)
-	if _, ok := m["192.168.1.9"]; ok {
-		t.Fatalf("绑定未删除: %s", raw)
-	}
 }
 
 func TestMailTemplateAndBroadcastAPI(t *testing.T) {

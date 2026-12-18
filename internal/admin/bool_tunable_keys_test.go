@@ -40,8 +40,8 @@ var expectedBoolTunableKeys = []string{
 	"fish_catch_channel", "fish_escape_channel", "gear_assistant_enabled", "loot_box_trophy_guarantee",
 	// PR648
 	"sonar_echo",
-	// 账号体系登录模式开关
-	"require_account_login", "workshop_instant_repair",
+	// 我方工坊开关
+	"workshop_instant_repair",
 }
 
 func TestBoolTunableKeysCoverExpectedSwitches(t *testing.T) {

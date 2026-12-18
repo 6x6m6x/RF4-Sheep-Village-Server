@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -87,25 +86,10 @@ func TestAccountLoginBadHash(t *testing.T) {
 	}
 }
 
-func TestAccountLoginNoCredentialsFallbackOff(t *testing.T) {
+func TestAccountLoginNoCredentialsRejected(t *testing.T) {
 	ls := newAccountTestServer(t)
 	code, body := doLogin(ls, "")
 	if code != 200 || strings.Contains(body, `success="true"`) {
-		t.Fatalf("fallback 关闭时无凭据请求必须拒绝: code=%d body=%s", code, body)
-	}
-}
-
-func TestAccountLoginNoCredentialsFallbackOn(t *testing.T) {
-	st := NewMemStore(1000001)
-	ls := &LoginServer{
-		cfg:   config.Gateway{TokenTTL: 1, AccountsFallbackIP: true},
-		store: st,
-		log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		ipUID: newIPUIDTable(config.Gateway{UseridMapFile: filepath.Join(t.TempDir(), "gateway_ip_uids.json")}),
-	}
-	registerTestLoginMetrics()
-	code, body := doLogin(ls, "")
-	if code != 200 || !strings.Contains(body, `success="true"`) {
-		t.Fatalf("fallback 开启时无凭据回退 IP 分配: code=%d body=%s", code, body)
+		t.Fatalf("无凭据请求必须拒绝: code=%d body=%s", code, body)
 	}
 }

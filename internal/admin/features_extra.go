@@ -6,113 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"rf4server/internal/store"
 )
 
 // ---- 玩家密码（简化版：只存 SHA1，不建账号体系） ----
-
-// ---- 玩家绑定 IP（与 gateway 共用 gateway_ip_uids.json） ----
-
-// ipBindingsFile 必须与 internal/gateway/login.go 使用的文件名一致。
-const ipBindingsFile = "gateway_ip_uids.json"
-
-// ipBindingsMu 仅保护 admin 端对该文件的读写；gateway 端有自己的进程内锁。
-var ipBindingsMu sync.Mutex
-
-type ipBinding struct {
-	IP  string `json:"ip"`
-	UID int64  `json:"uid"`
-}
-
-// loadIPBindings 读取 IP→uid 映射；文件不存在视作空映射。
-func loadIPBindings() (map[string]int64, error) {
-	b, err := os.ReadFile(ipBindingsFile)
-	if os.IsNotExist(err) {
-		return map[string]int64{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	m := map[string]int64{}
-	if strings.TrimSpace(string(b)) == "" {
-		return m, nil
-	}
-	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, fmt.Errorf("IP 绑定文件格式错误: %w", err)
-	}
-	if m == nil {
-		m = map[string]int64{}
-	}
-	return m, nil
-}
-
-// saveIPBindings 以 gateway 兼容的 JSON 对象格式写回文件。
-func saveIPBindings(m map[string]int64) error {
-	b, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(ipBindingsFile, b, 0o644)
-}
-
-// handleIPBindingsList 返回全部 IP 绑定，按 IP 排序保证结果稳定。
-func (s *Server) handleIPBindingsList(w http.ResponseWriter, r *http.Request) {
-	ipBindingsMu.Lock()
-	defer ipBindingsMu.Unlock()
-	m, err := loadIPBindings()
-	if err != nil {
-		httpError(w, 500, err.Error())
-		return
-	}
-	bindings := make([]ipBinding, 0, len(m))
-	for ip, uid := range m {
-		bindings = append(bindings, ipBinding{IP: ip, UID: uid})
-	}
-	sort.Slice(bindings, func(i, j int) bool { return bindings[i].IP < bindings[j].IP })
-	writeJSON(w, map[string]any{"bindings": bindings})
-}
-
-// handleIPBindingSet 新增/修改/删除一条 IP 绑定。uid<=0 表示删除该 IP 的映射。
-func (s *Server) handleIPBindingSet(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		IP  string `json:"ip"`
-		UID int64  `json:"uid"`
-	}
-	if err := readJSON(r, &req); err != nil {
-		httpError(w, 400, "参数错误")
-		return
-	}
-	req.IP = strings.TrimSpace(req.IP)
-	if req.IP == "" || strings.ContainsAny(req.IP, "/\\") {
-		httpError(w, 400, "IP 不能为空且不能包含路径分隔符")
-		return
-	}
-	ipBindingsMu.Lock()
-	defer ipBindingsMu.Unlock()
-	m, err := loadIPBindings()
-	if err != nil {
-		httpError(w, 500, err.Error())
-		return
-	}
-	if req.UID <= 0 {
-		delete(m, req.IP)
-	} else {
-		m[req.IP] = req.UID
-	}
-	if err := saveIPBindings(m); err != nil {
-		httpError(w, 500, err.Error())
-		return
-	}
-	_ = s.db.AuditLogWrite(r.Context(), adminOf(r), "ip_binding", req.IP, strconv.FormatInt(req.UID, 10))
-	writeJSON(w, map[string]any{"ok": true})
-}
 
 // ---- 彻底删除玩家 ----
 

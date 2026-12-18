@@ -71,40 +71,13 @@ async function openLogs(a) {
   dialog({ title: `操作记录 · ${a.username}`, body, actions: [{ label: '关闭' }] });
 }
 
-// ---------- 登录模式开关 ----------
-async function modeSection(reload) {
-  const state = await api('/api/tunables');
-  const required = String(state.require_account_login || '0') !== '0';
-  const box = h('div');
-  const render = (on) => {
-    box.replaceChildren(
-      callout(on ? 'warn' : 'info', h('div', {},
-        h('b', { text: on ? '当前：必须账号密码登录' : '当前：允许 IP 免密测试' }),
-        h('div', { class: 'small muted', text: on
-          ? '无凭据客户端一律拒绝；账号密码登录始终可用。'
-          : '无账号客户端按来源 IP 进测试存档（仍受网关 accounts_fallback_ip 约束）。' }))),
-      h('div', { class: 'row', style: { marginTop: '10px' } },
-        btn(on ? '切换为允许 IP 免密' : '切换为必须账号登录', async () => {
-          const next = !on;
-          if (next && !(await confirmDialog({ title: '开启账号登录限制？', desc: '无凭据客户端将无法进游戏，请确认玩家都有正式账号。', confirm: '开启' }))) return;
-          await post('/api/tunables', { key: 'require_account_login', value: next ? '1' : '0' });
-          toast(next ? '已开启账号登录限制' : '已恢复 IP 免密测试');
-          render(next);
-          reload?.();
-        }, on ? '' : 'danger')));
-  };
-  render(required);
-  return section({ title: '登录模式', desc: '热生效，不用重启网关。', body: box });
-}
-
 // ---------- 主页面 ----------
 export default async function accounts() {
   const head = pageHead('用户管理', '玩家登录账号：个人中心注册与后台建号共用。', [
     btn('新建账号', () => openCreateDialog(load), 'primary', { icon: 'plus' }),
   ]);
   const box = h('div', { class: 'stack' }, loading(4));
-  const modeBox = h('div');
-  const root = h('div', { class: 'stack' }, head, modeBox, box);
+  const root = h('div', { class: 'stack' }, head, box);
 
   let list = [];
   let query = '';
@@ -154,7 +127,6 @@ export default async function accounts() {
     }));
   }
 
-  modeBox.append(await modeSection(load));
   await load();
   return root;
 }

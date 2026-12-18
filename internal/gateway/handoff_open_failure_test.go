@@ -97,7 +97,9 @@ func TestReconnectOpenFailureKeepsHandoff(t *testing.T) {
 // 判别依据是桩主服收到的 OPEN 数量：中止重连就不会开新会话。
 func TestLoadHandoffErrorAbortsReconnect(t *testing.T) {
 	stub, addr := testutil.StartStubGameServer(t, testutil.TestPSK)
-	store := &failingLoadStore{Store: gateway.NewMemStore(1000001)}
+	mem := gateway.NewMemStore(1000001)
+	_ = mem.AccountCreate(context.Background(), testutil.TestAccountName, testutil.TestAccountPassword, 1000001)
+	store := &failingLoadStore{Store: mem}
 	gw := testutil.StartGatewayWithStore(t, addr, testutil.TestPSK, store)
 
 	token, _ := gw.Login(t)

@@ -46,6 +46,10 @@ func startKickTestEnv(t *testing.T) (*LoginServer, *RealtimeServer, *SQLiteStore
 	if err := db.Migrate(); err != nil {
 		t.Fatal(err)
 	}
+	// 昵称登录：封禁测试账号（uid 1000001）必须存在。
+	if err := db.AccountCreate(context.Background(), "lan-test", store.PasswordSHA1("testpw"), 1000001); err != nil {
+		t.Fatal(err)
+	}
 
 	const psk = "kick-ban-test-psk"
 	tunLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -94,7 +98,6 @@ func startKickTestEnv(t *testing.T) (*LoginServer, *RealtimeServer, *SQLiteStore
 		Region:                "CN",
 		ServerName:            "RF4_566",
 		LoginDomain:           "api.rf4game.ru",
-		AccountsFallbackIP:    true,
 		MaxConns:              32,
 		AckClientFrames:       true,
 		TransportKeepaliveSec: 3600,
@@ -253,7 +256,7 @@ func TestGatewayBannedLoginAndRealtimeRejection(t *testing.T) {
 	}
 
 	// 1. HTTPS 登录返回 error=7 封禁 XML（含 <region>）。
-	httpsResp, err := (&http.Client{Timeout: 5 * time.Second, Transport: insecureTLS()}).Get("https://" + loginSrv.Addr() + "/login.php")
+	httpsResp, err := (&http.Client{Timeout: 5 * time.Second, Transport: insecureTLS()}).Get("https://" + loginSrv.Addr() + "/login.php?login=lan-test&password=" + store.PasswordSHA1("testpw"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +270,7 @@ func TestGatewayBannedLoginAndRealtimeRejection(t *testing.T) {
 	}
 
 	// 2. 明文兼容口返回 <response> 封禁 XML。
-	plainResp, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://" + loginSrv.CompatAddr() + "/lv54/https://api.rf4game.ru/login.php?login=return2")
+	plainResp, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://" + loginSrv.CompatAddr() + "/lv54/https://api.rf4game.ru/login.php?login=lan-test&password=" + store.PasswordSHA1("testpw"))
 	if err != nil {
 		t.Fatal(err)
 	}
