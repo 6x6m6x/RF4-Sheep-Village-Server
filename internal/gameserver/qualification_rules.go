@@ -262,14 +262,14 @@ var qualificationRules = []qualificationRuleDef{
 	{ID: 1203, Event: qevFishLanded, Counted: qCountSingle(qRigIn(rigTypeLure), qSpeciesIn("gc_smelt"), qGradeAtLeast(3))},
 	// 阶段 4
 	{ID: 1301, Event: qevFishLanded, Counted: qCountSingle(qLureFamilyIn("wobbler"), qDepthAtLeast(400), qGradeAtLeast(3))},
-	{ID: 1302, Event: qevFishLanded, Counted: qCountLureFamily(qLureFamilyIn("spoon", "spinner", "wobbler", "topwater"), qGradeAtLeast(3))},
+	{ID: 1302, Event: qevFishLanded, Counted: qCountLureFamily(qLureTypeIn(2, 1, 20, 4, 5), qGradeAtLeast(3))},
 	{ID: 1303, Event: qevFishLanded, Counted: qCountSingle(qSpeciesIn("a_char"), qGradeAtLeast(3))},
 	// 阶段 5
 	{ID: 1401, Event: qevFishLanded, Counted: qCountSpecies(qRigIn(rigTypeLure))},
 	{ID: 1402, Event: qevFishLanded, Counted: qCountSingle(qRigIn(22), qLureFamilyIn("jerkbait"), qSpeciesIn("n.pike"), qGradeAtLeast(3))},
 	{ID: 1403, Event: qevFishLanded, Counted: qCountSingle(qFromShore(), qLureFamilyIn("spoon"), qSpeciesIn("asp"), qGradeAtLeast(3))},
 	// 阶段 6
-	{ID: 1501, Event: qevFishLanded, Counted: qCountSingle(qLureFamilyIn("topwater"), qSpeciesIn("lenok_o"), qGradeAtLeast(3))},
+	{ID: 1501, Event: qevFishLanded, Counted: qCountSingle(qLureTypeIn(5), qSpeciesIn("lenok_o"), qGradeAtLeast(3))},
 	{ID: 1502, Event: qevFishLanded, Counted: qCountSingle(qSpeciesIn("chartus_kuoriius"), qGradeAtLeast(3))},
 	{ID: 1503, Event: qevFishLanded, Counted: qCountSingle(qRigIn(rigTypeLure), qSpeciesIn("a_salmon"), qGradeAtLeast(3))},
 	// 阶段 7
@@ -335,7 +335,7 @@ var qualificationRules = []qualificationRuleDef{
 	{ID: 3303, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qSpeciesIn("a_grayling"), qGradeAtLeast(3))},
 	// 阶段 5
 	{ID: 3401, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qWeightAtLeast(2500), qGradeAtLeast(3))},
-	{ID: 3402, Event: qevFishLanded, Counted: qCountSingle(qFromShore(), qUltralight(), qLureFamilyIn("topwater"), qLureLenAtMost(4), qGradeAtLeast(3))},
+	{ID: 3402, Event: qevFishLanded, Counted: qCountSingle(qFromShore(), qUltralight(), qLureTypeIn(5), qLureLenAtMost(4), qGradeAtLeast(3))},
 	{ID: 3403, Event: qevFishLanded, Counted: qCountSingle(qUltralight(), qSpeciesIn("b_herring"), qGradeAtLeast(3))},
 	// 阶段 6
 	{ID: 3501, Event: qevFishLanded, Counted: qCountSpecies(qULSpinning(), qGradeAtLeast(3))},

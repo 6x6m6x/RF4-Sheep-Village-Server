@@ -1,6 +1,7 @@
 package gameserver
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -120,6 +121,13 @@ func qLocLevelIn(levels ...string) qFilter {
 			}
 		}
 		return false
+	}
+}
+
+// qLureTypeIn 按 5007.Idx11 精确匹配拟饵类型。水表饵 5 和鼠饵 10 同族，不能按族或前缀放行。
+func qLureTypeIn(types ...int64) qFilter {
+	return func(ev qualificationEvent) bool {
+		return ev.BaitCat == 17 && slices.Contains(types, ev.LureType)
 	}
 }
 

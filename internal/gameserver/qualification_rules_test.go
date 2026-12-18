@@ -240,17 +240,18 @@ func TestQualificationBranch1Filters(t *testing.T) {
 	}
 
 	// 1302「每种勺子/旋转亮片/鱼形硬饵/表水路亚钓获稀有鱼」：普通鱼不计。
-	rare := func(bait string) qualificationEvent {
-		return qualificationEvent{Species: "perch", Bait: bait, BaitCat: 17, Grade: 3}
+	rare := func(bait string, lureType int64) qualificationEvent {
+		return qualificationEvent{Species: "perch", Bait: bait, BaitCat: 17, LureType: lureType, Grade: 3}
 	}
-	catch(rare("spoon_a"))
-	catch(rare("spinner_a"))
-	catch(rare("crank_a"))
-	catch(qualificationEvent{Species: "perch", Bait: "topwater_a", BaitCat: 17, Grade: 2}) // 非奖杯
+	catch(rare("spoon_a", 2))
+	catch(rare("spinner_a", 1))
+	catch(rare("spinner_b", 20)) // 旋转亮片的两种类型只计一族
+	catch(rare("crank_a", 4))
+	catch(qualificationEvent{Species: "perch", Bait: "topwater_a", BaitCat: 17, LureType: 5, Grade: 2}) // 非奖杯
 	if n, ts := state(1302); n != 3 || ts != 0 {
 		t.Fatalf("3 个拟饵族后应为 3/未完成（普通鱼不计），实得 %d/%g", n, ts)
 	}
-	catch(rare("topwater_a"))
+	catch(rare("topwater_a", 5))
 	if n, ts := state(1302); n != 4 || ts == 0 {
 		t.Fatalf("4 个拟饵族应达标，实得 %d/%g", n, ts)
 	}
@@ -1336,6 +1337,37 @@ func TestLureFamilyPrefixes(t *testing.T) {
 	for bait, want := range cases {
 		if got := lureFamily(bait); got != want {
 			t.Fatalf("%s 应归为 %q，实得 %q", bait, want, got)
+		}
+	}
+}
+
+// 三个任务的其他条件同时满足，每次单独上鱼，避免去重或封顶掩盖类型误判。
+func TestQualificationLureTypesFollowWire(t *testing.T) {
+	for _, tc := range []struct {
+		bait          string
+		cat, lureType int64
+	}{
+		{"spinnerbaits_1558", 17, 1},
+		{"spinner_2700", 17, 20},
+		{"spoon_lures_1797", 17, 2},
+		{"crank_2603", 17, 4},
+		{"topwater_1923", 17, 5},
+		{"popper_2582", 17, 10}, // 鼠饵也归入水表族，但不在这三条任务的 F11 中
+		{"popper_2582", 17, 0},  // 类型缺失时不能按前缀放行
+		{"topwater_a", 17, 3},   // 类型与前缀冲突
+		{"topwater_a", 27, 5},   // 非拟饵
+	} {
+		ev := qualificationEvent{
+			Species: "lenok_o", Grade: 3, RodType: 1, RigType: 5, RodPower: "UL", IsShore: true,
+			Bait: tc.bait, BaitCat: tc.cat, LureType: tc.lureType, LureLenCM: 4,
+		}
+		changed := landOnce(t, ev)
+		for _, id := range []uint64{1302, 1501, 3402} {
+			allowed := qualificationRuleWireByID[id].F11
+			want := tc.cat == 17 && slices.Contains(allowed, uint32(tc.lureType))
+			if _, counted := changed[int64(id)]; counted != want {
+				t.Errorf("任务 %d 饵 %s 类别 %d 类型 %d 计入=%v，期望 %v (F11=%v)", id, tc.bait, tc.cat, tc.lureType, counted, want, allowed)
+			}
 		}
 	}
 }
