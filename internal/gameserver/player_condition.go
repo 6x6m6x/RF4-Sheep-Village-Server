@@ -18,7 +18,6 @@ import (
 
 	"rf4server/internal/proto"
 	"rf4server/internal/store"
-	"rf4server/internal/wiregen"
 )
 
 // tunables 键名。改值走 tunables 表，30 秒缓存生效，无需重启。
@@ -564,13 +563,7 @@ func jsonFloatAttr(attrs map[string]any, key string) float64 {
 func (s *Server) buildPose308Env(ctx context.Context, uid int64, env conditionEnv) *proto.Value {
 	p := s.conditionParamsForUID(ctx, uid)
 	c := s.currentPlayerConditionP(ctx, uid, p, env)
-	return wiregen.MustMakeObj("pnbphpdmppe", map[int]*proto.Value{
-		0: proto.F32(float32(c.Primary)), 1: proto.F32(float32(c.Secondary)), 2: proto.F32(0.0),
-		3: proto.F32(float32(c.Comfort)), 4: proto.F32(float32(c.LuckPenalty)),
-		5: proto.F32(11.375), 6: proto.F32(0.0),
-		7: proto.U64(uint64(proto.WindowsFiletimeNow())),
-		8: proto.U32(0),
-	})
+	return buildPlayerCondition308(c)
 }
 
 func (s *Server) heldRodGUID(uid int64) string {

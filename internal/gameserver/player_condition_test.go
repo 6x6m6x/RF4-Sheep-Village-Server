@@ -391,6 +391,91 @@ func TestRigEnergyBonusesFromAttrs(t *testing.T) {
 	}
 }
 
+// 308 的前七格是 U32 承载的 float32 位型。f7 按构造时段校验，不能比较两次取时。
+func assertPose308Wire(t *testing.T, pose *proto.Value, start time.Time, want [7]float32) {
+	t.Helper()
+	if !pose.IsKind(proto.KindObj) || pose.TypeID != 308 || pose.Class != "pnbphpdmppe" || len(pose.Fields) != 9 {
+		t.Fatalf("308 对象形状不符: %+v", pose)
+	}
+	for i, v := range want {
+		f := pose.Field(i)
+		if f.Op != "U32" || f.Num == nil || f.U32() != math.Float32bits(v) {
+			t.Fatalf("308.f%d = %s %#x，期望 U32 %#x (%v)", i, f.Op, f.U32(), math.Float32bits(v), v)
+		}
+	}
+	lo, hi := proto.UnixToFiletime(start.Unix()), proto.UnixToFiletime(time.Now().Unix())
+	if f := pose.Field(7); f.Op != "U64" || f.U64() < uint64(lo) || f.U64() > uint64(hi) {
+		t.Fatalf("308.f7 = %s %d，期望 U64 FILETIME [%d, %d]", f.Op, f.U64(), lo, hi)
+	}
+	if f := pose.Field(8); f.Op != "U32" || f.Num == nil || f.U32() != 0 {
+		t.Fatalf("308.f8 = %s %d，期望 U32 0", f.Op, f.U32())
+	}
+}
+
+func TestPose308Wire(t *testing.T) {
+	t.Parallel()
+	srv, _ := newRigTestServer(t)
+	const uid = 1000001
+	setConditionForUse(t, srv, store.PlayerCondition{Primary: 0, Secondary: 0.123456789, Comfort: 1, LuckPenalty: 0.75})
+
+	// 状态钟冻结时，档案与保活应下发同一组位型。
+	start := time.Now()
+	profile, err := srv.BuildProfile307(t.Context(), uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [7]float32{0, 0.123456789, 0, 1, 0.75, 11.375, 0}
+	assertPose308Wire(t, rigRequestTree(t, profile).ArgItem(0).Field(12).Val, start, want)
+	sess, received := progressNotificationSession(t, srv, 77)
+	pushKeepalive(sess)
+	env := nextPush(t, received)
+	args := decodeTreeValue(t, srv, env.Body)
+	if env.Main != 2 || env.Sub != 2 || !args.IsKind(proto.KindArgs) || args.ArgCodeStr() != "524" || args.ArgCount() != 1 {
+		t.Fatalf("期望 2/2 args(524)[308]，实际 %d/%d %+v", env.Main, env.Sub, args)
+	}
+	assertPose308Wire(t, args.ArgItem(0), start, want)
+
+	// 已有非默认行，读库失败仍回退到协议默认值。
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	defaults := [7]float32{0.85, 0.9946, 0, 1, 0, 11.375, 0}
+	assertPose308Wire(t, rigRequestTree(t, BuildPose308()).ArgItem(0), start, defaults)
+	assertPose308Wire(t, rigRequestTree(t, srv.buildPose308(ctx, uid)).ArgItem(0), start, defaults)
+
+	land := throwLanding{X: 123.5, Y: -0.25, Z: 40, YawDeg: -90, PitchDeg: 12.5}
+	assertPose308Wire(t, rigRequestTree(t, throwLandingPose308(land)).ArgItem(0), start,
+		[7]float32{123.5, -0.25, 40, -90, 12.5, 11.375, 0})
+}
+
+func TestPose308KeepaliveAdvancesOnce(t *testing.T) {
+	t.Parallel()
+	srv, db := newRigTestServer(t)
+	const uid = 1000001
+	setWeatherTestTunable(t, srv, tunableMaxBackfillHours, "0.5")
+	if err := db.UpsertPlayerCondition(t.Context(), store.PlayerCondition{
+		UID: uid, Primary: 0.25, Secondary: 1, Comfort: 0.95, LuckPenalty: 0.2,
+		UpdatedTS: float64(time.Now().Add(-time.Hour).Unix()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 限定一次推进为半小时。精力回到 0.85，饱食扣 0.12 + 0.6×0.5，
+	// 雨天舒适度下降 0.25，无饥寒压力，健康损耗减少 0.025。
+	before := sqliteTotalChanges(t, srv)
+	start := time.Now()
+	pose := srv.buildPose308Env(t.Context(), uid, conditionEnv{Rain: true})
+	if n := sqliteTotalChanges(t, srv) - before; n != 1 {
+		t.Fatalf("保活构造应只写回一次，实际变更 %d 行", n)
+	}
+	want := [7]float32{0.85, 0.58, 0, 0.70, 0.175, 11.375, 0}
+	assertPose308Wire(t, rigRequestTree(t, pose).ArgItem(0), start, want)
+	assertPose308Wire(t, srv.buildPose308(t.Context(), uid), start, want)
+	row, err := db.EnsurePlayerCondition(t.Context(), uid)
+	if err != nil || row.UpdatedTS < float64(start.Unix()) || row.UpdatedTS > float64(time.Now().Unix()) {
+		t.Fatalf("状态钟未推进到本次保活: %+v, %v", row, err)
+	}
+}
+
 // 307/档案响应里的 308 只读，不推进在线钟。
 func TestBuildPose308DoesNotAdvanceCondition(t *testing.T) {
 	t.Parallel()
@@ -404,12 +489,16 @@ func TestBuildPose308DoesNotAdvanceCondition(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	before := sqliteTotalChanges(t, srv)
 	srv.buildPose308(ctx, uid)
+	if sqliteTotalChanges(t, srv) != before {
+		t.Fatal("读取已有状态不应写库")
+	}
 	row, err := db.EnsurePlayerCondition(ctx, uid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.Primary != 0.40 || row.Secondary != 0.50 || row.Comfort != 0.60 || row.UpdatedTS != oldTS {
+	if row.Primary != 0.40 || row.Secondary != 0.50 || row.Comfort != 0.60 || row.LuckPenalty != 0.1 || row.UpdatedTS != oldTS {
 		t.Fatalf("非 2/2 的 308 构建不应推进状态: %+v", row)
 	}
 }

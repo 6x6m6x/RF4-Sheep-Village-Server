@@ -51,22 +51,23 @@ func seasonBounds() (uint64, uint64) {
 	return uint64(proto.UnixToFiletime(start.Unix())), uint64(proto.UnixToFiletime(end.Unix()))
 }
 
-// BuildPose308 玩家姿态块（2/2 与 307.f12 共用；f7=世界时钟 FILETIME）。
+// BuildPose308 使用协议默认状态构造 308。
 func BuildPose308() *proto.Value {
-	return wiregen.MustMakeObj("pnbphpdmppe", map[int]*proto.Value{
-		0: proto.F32(0.85), 1: proto.F32(0.9946), 2: proto.F32(0.0),
-		3: proto.F32(1.0), 4: proto.F32(0.0), 5: proto.F32(11.375), 6: proto.F32(0.0),
-		7: proto.U64(uint64(proto.WindowsFiletimeNow())),
-		8: proto.U32(0),
+	return buildPlayerCondition308(store.PlayerCondition{
+		Primary:     store.DefaultPlayerConditionPrimary,
+		Secondary:   store.DefaultPlayerConditionSecondary,
+		Comfort:     store.DefaultPlayerConditionComfort,
+		LuckPenalty: store.DefaultPlayerConditionLuckPenalty,
 	})
 }
 
-// buildPose308 使用 SQLite 中的玩家状态构造姿态块；读库失败才回退到协议默认值。
-// 非 2/2 档案响应只读取当前持久化值，不做在线钟推进；环境感知与推进统一由
-// 2/2 保活负责，避免任意 307 以空环境抢走舒适度漂移区间。
-// f3=舒适度、f4=幸运惩罚由 player_condition 透传。
+// buildPose308 只读档案状态，避免以空环境抢走 2/2 保活的舒适度漂移区间。
 func (s *Server) buildPose308(ctx context.Context, uid int64) *proto.Value {
-	c := s.peekPlayerCondition(ctx, uid)
+	return buildPlayerCondition308(s.peekPlayerCondition(ctx, uid))
+}
+
+// buildPlayerCondition308 将玩家状态映射到 308，f7 使用与 1/2 同源的真实 UTC FILETIME。
+func buildPlayerCondition308(c store.PlayerCondition) *proto.Value {
 	// f8(gnijkfnhcbl) 是天气/世界时钟的分钟偏移量：客户端在它非 0 时会跳过风况
 	// 更新（dbcoebadfkn.cbhjcnkojgc），所以必须保持 0，不能塞欢乐时光数据。
 	return wiregen.MustMakeObj("pnbphpdmppe", map[int]*proto.Value{
