@@ -463,6 +463,10 @@ func (s *Server) ItemToTree(ctx context.Context, it *store.Item) (*proto.Value, 
 		// 强度、曳力、成色、容器枚举都由权威数据推导，保证发给客户端的树一致。
 		s.materializeInto(ctx, class, def, obj, it.GUID, it.Workmanship, it.Durability)
 		s.canonicalizeItemPhysicalFields(ctx, it, obj.Fields)
+		// 旧 PVA 棒和从旧堆拆出的挂载实例可能仍为零克。只补下发值，不改写原堆。
+		if def.Category == catPVAStick {
+			fillFeedUnitWeight(class, obj.Fields, def)
+		}
 		if err := s.initializeTradingItem(ctx, def, obj); err != nil {
 			return nil, err
 		}
