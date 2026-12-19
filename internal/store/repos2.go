@@ -443,6 +443,17 @@ func containerSnapshotSQL(columns string, uid int64, containers []string) (strin
 // ItemGUIDsByContainers 指定容器集合的 guid 列表（按 slot/created/guid 排序）。
 func (d *DB) ItemGUIDsByContainers(ctx context.Context, uid int64, containers []string) ([]string, error) {
 	q, args := containerSnapshotSQL("guid", uid, containers)
+	return d.itemGUIDs(ctx, q, args...)
+}
+
+// ItemGUIDsByContainerType 只取指定容器和类型的候选，顺序与完整背包一致。
+// 调用方可能在逐项处理期间写库，取完 GUID 后释放游标，再按需读取当前实例（PR893）。
+func (d *DB) ItemGUIDsByContainerType(ctx context.Context, uid int64, container string, typeID int64) ([]string, error) {
+	return d.itemGUIDs(ctx, `SELECT guid FROM item WHERE uid=? AND container=? AND type_id=?
+		ORDER BY slot, created_ts, guid`, uid, container, typeID)
+}
+
+func (d *DB) itemGUIDs(ctx context.Context, q string, args ...any) ([]string, error) {
 	rows, err := d.SQL.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -455,6 +466,22 @@ func (d *DB) ItemGUIDsByContainers(ctx context.Context, uid int64, containers []
 			return nil, err
 		}
 		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// scanItemsTolerant 逐行读取，单件损坏（如 numeric_id 非法）只跳过该实例，
+// 不影响同容器其它可读物品（与旧「GUID 列表 + 逐件读取」路径语义一致）。
+func scanItemsTolerant(rows *sql.Rows) ([]*Item, error) {
+	var out []*Item
+	for rows.Next() {
+		it := &Item{}
+		var guid sql.NullString
+		if err := it.scan(rows, &guid); err != nil || !guid.Valid {
+			continue
+		}
+		it.GUID = guid.String
+		out = append(out, it)
 	}
 	return out, rows.Err()
 }

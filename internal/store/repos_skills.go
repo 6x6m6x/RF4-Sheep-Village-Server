@@ -218,6 +218,18 @@ func (d *DB) ListItemsByContainers(ctx context.Context, uid int64, containers []
 	return scanItems(rows)
 }
 
+// ListItemsByContainersOrdered 与 ItemGUIDsByContainers 使用相同的槽位顺序，
+// 用于需要在一次查询中读取候选完整实例的路径（PR894 批量读优化）。
+func (d *DB) ListItemsByContainersOrdered(ctx context.Context, uid int64, containers []string) ([]*Item, error) {
+	q, args := containerSnapshotSQL(ItemCols, uid, containers)
+	rows, err := d.SQL.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanItemsTolerant(rows)
+}
+
 // UpdateItemQty 只更新 qty 列。没有字段快照的实例适用此函数，
 // 避免把 fields_json 写成空而抹掉协议内容。
 func (d *DB) UpdateItemQty(ctx context.Context, guid string, qty int64) error {

@@ -873,15 +873,11 @@ func (s *Server) itemByGUIDOrOwnedCategory(ctx context.Context, uid int64, guid 
 			return row
 		}
 	}
-	guids, err := s.DB.ItemGUIDsByContainers(ctx, uid, []string{"backpack", "rig"})
+	rows, err := s.DB.ListItemsByContainersOrdered(ctx, uid, []string{"backpack", "rig"})
 	if err != nil {
 		return nil
 	}
-	for _, g := range guids {
-		row, err := s.DB.GetItemByGUID(ctx, g)
-		if err != nil || row == nil {
-			continue
-		}
+	for _, row := range rows {
 		def, err := s.itemDefForRow(ctx, row)
 		if err == nil && def != nil && def.Category == category {
 			return row
@@ -926,15 +922,11 @@ func (s *Server) itemSystemIDDurabilityByGUID(ctx context.Context, guid string) 
 }
 
 func (s *Server) firstOwnedItemSystemID(ctx context.Context, uid, category int64) string {
-	guids, err := s.DB.ItemGUIDsByContainers(ctx, uid, []string{"backpack", "rig"})
+	rows, err := s.DB.ListItemsByContainersOrdered(ctx, uid, []string{"backpack", "rig"})
 	if err != nil {
 		return ""
 	}
-	for _, g := range guids {
-		row, err := s.DB.GetItemByGUID(ctx, g)
-		if err != nil || row == nil {
-			continue
-		}
+	for _, row := range rows {
 		def, err := s.itemDefForRow(ctx, row)
 		if err == nil && def != nil && def.Category == category {
 			return s.itemSystemID(ctx, row)
@@ -944,15 +936,11 @@ func (s *Server) firstOwnedItemSystemID(ctx context.Context, uid, category int64
 }
 
 func (s *Server) firstOwnedItemSystemIDDurability(ctx context.Context, uid, category int64) (string, float64) {
-	guids, err := s.DB.ItemGUIDsByContainers(ctx, uid, []string{"backpack", "rig"})
+	rows, err := s.DB.ListItemsByContainersOrdered(ctx, uid, []string{"backpack", "rig"})
 	if err != nil {
 		return "", 1
 	}
-	for _, g := range guids {
-		row, err := s.DB.GetItemByGUID(ctx, g)
-		if err != nil || row == nil {
-			continue
-		}
+	for _, row := range rows {
 		def, err := s.itemDefForRow(ctx, row)
 		if err == nil && def != nil && def.Category == category {
 			return s.itemSystemID(ctx, row), row.Durability

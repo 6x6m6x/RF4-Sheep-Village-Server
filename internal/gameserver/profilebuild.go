@@ -912,13 +912,28 @@ func (s *Session) Push4_22ItemGUIDs(guids []string) {
 	pctx := s.pushCtx()
 	var trees []*proto.Value
 	seen := map[string]bool{}
+	candidates := make([]string, 0, len(guids))
 	for _, g := range guids {
 		if g == "" || seen[g] {
 			continue
 		}
 		seen[g] = true
-		row, err := s.Srv.DB.GetItemByGUID(pctx, g)
-		if err != nil || row == nil || row.UID != s.Userid {
+		candidates = append(candidates, g)
+	}
+	byGUID, batchErr := s.Srv.DB.ItemsByGUIDs(pctx, s.Userid, candidates)
+	if batchErr != nil {
+		// 批量读失败时回退逐件读取：单个坏物品不应压制其它更新。
+		byGUID = make(map[string]*store.Item, len(candidates))
+		for _, g := range candidates {
+			row, err := s.Srv.DB.GetItemByGUID(pctx, g)
+			if err == nil && row != nil && row.UID == s.Userid {
+				byGUID[g] = row
+			}
+		}
+	}
+	for _, g := range candidates {
+		row := byGUID[g]
+		if row == nil || row.UID != s.Userid {
 			continue
 		}
 		tree, err := s.Srv.ItemToTree(pctx, row)

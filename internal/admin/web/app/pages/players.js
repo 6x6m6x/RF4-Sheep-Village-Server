@@ -58,6 +58,57 @@ function openBanDialog(p, reload) {
   });
 }
 
+// ---------- 账号管理（原「用户管理」页并入玩家页，2026-12-19）----------
+// 登录名即游戏昵称（大小写不敏感），建号后自动建档案，会立即出现在左侧玩家列表。
+function openCreateAccountDialog(onCreated) {
+  const uname = h('input', { class: 'input', placeholder: '登录用户名（即游戏昵称，中文可用）' });
+  const pw = h('input', { class: 'input', type: 'password', placeholder: '密码（任意非空）' });
+  const nick = h('input', { class: 'input', placeholder: '留空同用户名' });
+  const note = h('input', { class: 'input', placeholder: '可选' });
+  const body = h('div', { class: 'stack' },
+    h('label', { class: 'field' }, h('span', { text: '用户名 / 登录昵称' }), uname),
+    h('label', { class: 'field' }, h('span', { text: '密码' }), pw),
+    h('label', { class: 'field' }, h('span', { text: '游戏内昵称' }), nick),
+    h('label', { class: 'field' }, h('span', { text: '备注' }), note));
+  dialog({
+    title: '新建玩家账号',
+    desc: '账号即登录用的游戏昵称；创建后自动建角色档案，会立即出现在左侧玩家列表。密码只要求非空，玩家也可在个人中心自行改密。',
+    body,
+    actions: [
+      { label: '取消', kind: 'ghost' },
+      { label: '创建', kind: 'primary', onClick: async () => {
+        const name = uname.value.trim();
+        if (!name || !pw.value) throw new Error('用户名与密码不能为空');
+        const created = await post('/api/accounts', {
+          username: name, password: pw.value,
+          nickname: nick.value.trim(), note: note.value.trim(),
+        });
+        toast(`账号「${created.username}」已创建（UID ${created.userid}）`);
+        onCreated?.();
+      } },
+    ],
+  });
+}
+
+function openResetPasswordDialog(p, onDone) {
+  const pw = h('input', { class: 'input', type: 'password', placeholder: '任意非空密码' });
+  dialog({
+    title: `重置登录密码 · ${p.name}`,
+    desc: '新密码立即生效，旧密码随即失效；玩家也可在个人中心自行改密。',
+    body: h('label', { class: 'field' }, h('span', { text: '新密码' }), pw),
+    actions: [
+      { label: '取消', kind: 'ghost' },
+      { label: '确认改密', kind: 'danger', onClick: async () => {
+        if (!pw.value) throw new Error('新密码不能为空');
+        const uid = p.account?.userid || p.uid;
+        await post('/api/accounts/update', { userid: uid, password: pw.value });
+        toast('密码已更新');
+        onDone?.();
+      } },
+    ],
+  });
+}
+
 const TABS = [['profile', '概况'], ['items', '背包'], ['keepnet', '护鱼网'], ['records', '图鉴补录'], ['skills', '技能'], ['mail', '邮箱']];
 const GRADE = ['未钓到', '钓到过', '达标', '星级', '蓝冠'];
 const cents = (v) => (Number(v || 0) / 100).toFixed(2).replace(/\.00$/, '');
@@ -75,7 +126,10 @@ export default async function players(params) {
   const listBox = h('div', { class: 'list' }, loading(4));
   const detail = h('div', {});
   const root = h('div', { class: 'page' },
-    pageHead('玩家', '查看和修改角色的等级、货币、背包、护鱼网、图鉴和技能。', btn('刷新', () => loadList(), 'sm', { icon: 'refresh' })),
+    pageHead('玩家', '查看和修改角色的等级、货币、背包、护鱼网、图鉴和技能；新建账号、改密也在这里。',
+      h('div', { class: 'row', style: { gap: '8px' } },
+        btn('新建账号', () => openCreateAccountDialog(() => loadList()), 'primary sm', { icon: 'plus' }),
+        btn('刷新', () => loadList(), 'sm', { icon: 'refresh' }))),
     h('div', { class: 'master-detail' },
       h('div', { class: 'card master' },
         h('div', { style: { padding: '12px' } }, searchBox('搜索昵称或 UID', debounce((v) => { QUERY = v; loadList(); }, 250), QUERY)),
@@ -364,6 +418,16 @@ function profile(p, reload, setDirty) {
     h('h3', { class: 'small', style: { color: 'var(--bad)', margin: '0 0 6px' }, text: '危险操作' }),
     h('p', { class: 'muted small', style: { margin: '0 0 8px' }, text: '彻底删除这个玩家，包括背包、护鱼网、图鉴、邮件、技能、会员等全部数据和档案，且不可恢复。' }),
     delBtn);
+  // 登录账号：登录名即昵称（改昵称会同步账号名）；改密按 uid 生效。
+  const acc = p.account || null;
+  const accountBlock = h('div', { style: { borderTop: '1px solid var(--line)', marginTop: '14px', paddingTop: '14px' } },
+    h('h3', { class: 'small', style: { color: 'var(--muted)', margin: '0 0 8px' }, text: '登录账号' }),
+    h('div', { class: 'row', style: { gap: '10px', flexWrap: 'wrap' } },
+      h('span', { class: 'muted small', text: '登录名：' }),
+      h('span', { text: (acc && acc.username) || p.name || '-' }),
+      acc ? badge(acc.status === 'active' ? '账号正常' : '账号已停用', acc.status === 'active' ? 'ok' : 'bad') : null,
+      btn('重置密码', () => openResetPasswordDialog(p, reload), 'sm', { icon: 'lock' })),
+    h('p', { class: 'muted small', style: { margin: '6px 0 0' }, text: '玩家用昵称 + 密码登录游戏与个人中心；改昵称后登录名同步更新。新密码立即生效。' }));
   return h('div', { class: 'stack', style: { paddingTop: '4px' } },
     h('div', {},
       h('h3', { class: 'small', style: { color: 'var(--muted)', margin: '4px 0 4px' }, text: '角色' }),
@@ -380,7 +444,7 @@ function profile(p, reload, setDirty) {
       form.row({ key: 'bank', label: '银行存款', kind: 'float', min: 0 }, cents(p.bank))),
     h('div', {},
       h('h3', { class: 'small', style: { color: 'var(--muted)', margin: '8px 0 10px' }, text: '会员' }),
-      h('div', { class: 'stack' }, h('div', { class: 'row' }, seg, expWrap), h('div', { class: 'row', style: { gap: '8px' } }, h('span', { class: 'muted small', text: hhText }), hhReset))), saySection, progressSection, trophySection, cardSection, dangerBlock);
+      h('div', { class: 'stack' }, h('div', { class: 'row' }, seg, expWrap), h('div', { class: 'row', style: { gap: '8px' } }, h('span', { class: 'muted small', text: hhText }), hhReset))), saySection, progressSection, trophySection, cardSection, accountBlock, dangerBlock);
 }
 
 // ---------- 背包 ----------

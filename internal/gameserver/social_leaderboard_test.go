@@ -45,9 +45,9 @@ func TestSocialAbsoluteRecordsFromCatchLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 24/21 本轮按用户裁决采用官服 PR#697 的「按 fish_key 分组取前 3 + 绝对
-	// URL 头像」实现；该实现只下发 ID（Region=GL、Modified=0），不再查中文名
-	// 字典，故断言按上游口径。名字字典填充仅保留在 buildAbsoluteRecordsPayload
+	// 24/21 按 fish_key 分组取前 3；只下发 ID（Region=GL、Modified=0），
+	// 不再查中文名字典。头像读 profile.avatar（自定义头像下发真实 URL），
+	// 未设置时回退官服默认图。名字字典填充仅保留在 buildAbsoluteRecordsPayload
 	// 里（我方旧实现，不再由 handler 调用）。
 	var payload struct {
 		Success  bool   `json:"success"`
@@ -87,8 +87,9 @@ func TestSocialAbsoluteRecordsFromCatchLog(t *testing.T) {
 		t.Fatalf("饵 id 不符: %+v", bait)
 	}
 	user, _ := r0["user"].(map[string]any)
-	// 上游实现用绝对 URL 头像（不读 profile.avatar），id 来自渔获行。
-	if user["avatar"] != "https://rf4game.com/img/avatar.png" || user["id"] != float64(201) {
+	// 排行榜头像读 profile.avatar（玩家自定义头像必须显示）；
+	// 未设置时才回退官服默认头像，id 来自渔获行。
+	if user["avatar"] != "https://a.test/1.jpg" || user["id"] != float64(201) {
 		t.Fatalf("玩家信息不符: %+v", user)
 	}
 }

@@ -423,6 +423,9 @@ func socialRegionCode(region string) int64 {
 //	    date             = unix 秒（**数字**，不是字符串）
 //	    exp              = 数字
 //	    weight           = 克（**裸数字**，字符串会触发 JObject 解析分支报错）
+//
+// recordsBoardAvatarURL 是玩家未设置头像时的官服形状兜底图。
+// 有自定义头像时由 avatarURLFor 读 profile.avatar 下发真实 URL。
 const recordsBoardAvatarURL = "https://rf4game.com/img/avatar.png"
 
 type recordsBoardRef struct {
@@ -480,7 +483,18 @@ func recordsBoardFilter(id, kind string, now float64) store.LeaderboardFilter {
 }
 
 // buildRecordsBoardGroups 把扁平渔获按鱼种聚成协议要求的嵌套结构。
-func buildRecordsBoardGroups(rows []store.LeaderboardCatch, maxFish int64) []recordsBoardGroup {
+// avatar 解析函数由调用方传入（s.avatarURLFor），把 profile.avatar 补成完整 URL；
+// nil 时回退官服默认头像，保证纯函数测试无需 Server 也能构造。
+func buildRecordsBoardGroups(rows []store.LeaderboardCatch, maxFish int64, avatar func(string) string) []recordsBoardGroup {
+	resolveAvatar := func(raw string) string {
+		if strings.TrimSpace(raw) == "" {
+			return recordsBoardAvatarURL // 未设置头像：保持官服形状兜底
+		}
+		if avatar != nil {
+			return avatar(raw) // 自定义头像：补成完整 URL
+		}
+		return recordsBoardAvatarURL
+	}
 	groups := make([]recordsBoardGroup, 0, 8)
 	index := make(map[string]int, 8)
 	for _, r := range rows {
@@ -501,7 +515,7 @@ func buildRecordsBoardGroups(rows []store.LeaderboardCatch, maxFish int64) []rec
 			BaitLure: recordsBoardRef{ID: r.Bait},
 			User: recordsBoardUser{
 				ID: r.UID, Name: r.UserName,
-				Avatar: recordsBoardAvatarURL, Skin: recordsBoardAvatarURL,
+				Avatar: resolveAvatar(r.Avatar), Skin: resolveAvatar(r.Avatar),
 			},
 			Date:   int64(r.TS),
 			Exp:    r.XP,
@@ -529,7 +543,7 @@ func hSocialAbsoluteRecords(ctx *Ctx) ([]byte, bool) {
 		if err != nil {
 			ctx.Log.Error("24/21 排行榜查询失败", "id", id, "type", kind, "err", err)
 		} else {
-			groups = buildRecordsBoardGroups(rows, 60)
+			groups = buildRecordsBoardGroups(rows, 60, s.avatarURLFor)
 		}
 	}
 	payload := struct {
@@ -591,9 +605,13 @@ func hSocialMostExp(ctx *Ctx) ([]byte, bool) {
 		} else {
 			for _, p := range rows {
 				days := recordsBoardGameDays(p.PlaySeconds)
+				userAvatar := recordsBoardAvatarURL
+				if strings.TrimSpace(p.Avatar) != "" {
+					userAvatar = s.avatarURLFor(p.Avatar)
+				}
 				users = append(users, recordsBoardUserEntry{
 					ID: p.UID, UID: p.UID, Name: p.Name,
-					Avatar: recordsBoardAvatarURL, Skin: recordsBoardAvatarURL,
+					Avatar: userAvatar, Skin: userAvatar,
 					Level: p.Level, Exp: p.XP, XP: p.XP, Points: p.XP,
 					GameTime: days,
 					Days:     days, GameDays: days, PlayedDay: days,

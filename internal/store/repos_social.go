@@ -226,6 +226,7 @@ type LeaderboardCatch struct {
 	TS       float64
 	UID      int64
 	UserName string
+	Avatar   string // profile.avatar，交给 gameserver 补成可加载的绝对 URL
 }
 
 // LeaderboardCatches 返回排行榜渔获：按鱼种分组、每组按重量降序取前 PerFishLimit 条。
@@ -236,7 +237,7 @@ func (d *DB) LeaderboardCatches(ctx context.Context, f LeaderboardFilter) ([]Lea
 		perFish = 3
 	}
 	rows, err := d.SQL.QueryContext(ctx, `
-		SELECT fish_key, loc_level, bait, weight_g, xp, ts, uid, user_name FROM (
+		SELECT fish_key, loc_level, bait, weight_g, xp, ts, uid, user_name, avatar FROM (
 			SELECT c.fish_key AS fish_key,
 			       COALESCE(c.loc_level,'') AS loc_level,
 			       COALESCE(c.bait,'') AS bait,
@@ -245,6 +246,7 @@ func (d *DB) LeaderboardCatches(ctx context.Context, f LeaderboardFilter) ([]Lea
 			       COALESCE(c.ts,0) AS ts,
 			       c.uid AS uid,
 			       COALESCE(p.name,'') AS user_name,
+			       COALESCE(p.avatar,'') AS avatar,
 			       ROW_NUMBER() OVER (
 			           PARTITION BY c.fish_key
 			           ORDER BY COALESCE(c.weight_g,0) DESC, COALESCE(c.ts,0) ASC, c.id ASC
@@ -266,7 +268,7 @@ func (d *DB) LeaderboardCatches(ctx context.Context, f LeaderboardFilter) ([]Lea
 	for rows.Next() {
 		var c LeaderboardCatch
 		if err := rows.Scan(&c.FishKey, &c.LocLevel, &c.Bait, &c.WeightG,
-			&c.XP, &c.TS, &c.UID, &c.UserName); err != nil {
+			&c.XP, &c.TS, &c.UID, &c.UserName, &c.Avatar); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -280,6 +282,7 @@ type TopPlayer struct {
 	Name      string
 	Level     int64
 	XP        int64
+	Avatar    string // profile.avatar，交给 gameserver 补成可加载的绝对 URL
 	CreatedTS float64
 	// PlaySeconds 累计在线秒数（kv 的 play_seconds:<uid>）；没有记录为 0。
 	// 「游戏中的天」列与「玩家信息 → 统计」面板同口径：1 游戏日 = 1 真实小时。
@@ -296,7 +299,7 @@ func (d *DB) TopPlayersByXP(ctx context.Context, limit int64) ([]TopPlayer, erro
 	}
 	rows, err := d.SQL.QueryContext(ctx, `
 		SELECT p.uid, COALESCE(p.name,''), COALESCE(p.level,1), COALESCE(p.xp,0),
-		       COALESCE(p.created_ts,0), COALESCE(CAST(k.v AS INTEGER),0)
+		       COALESCE(p.avatar,''), COALESCE(p.created_ts,0), COALESCE(CAST(k.v AS INTEGER),0)
 		FROM profile p
 		LEFT JOIN kv k ON k.k = ? || p.uid
 		WHERE COALESCE(p.name,'') <> '' AND COALESCE(p.banned,0) = 0
@@ -309,7 +312,7 @@ func (d *DB) TopPlayersByXP(ctx context.Context, limit int64) ([]TopPlayer, erro
 	out := make([]TopPlayer, 0, limit)
 	for rows.Next() {
 		var p TopPlayer
-		if err := rows.Scan(&p.UID, &p.Name, &p.Level, &p.XP, &p.CreatedTS,
+		if err := rows.Scan(&p.UID, &p.Name, &p.Level, &p.XP, &p.Avatar, &p.CreatedTS,
 			&p.PlaySeconds); err != nil {
 			return nil, err
 		}
