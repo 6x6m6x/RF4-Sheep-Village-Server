@@ -63,9 +63,12 @@ type RealtimeServer struct {
 	// 整个会话 goroutine：会话收尾还要走隧道 sendClose，而 getConn 持全局
 	// 锁串行退避与拨号，会话一多就会拖到分钟级。
 	// writerMu 与 closing 配合，保证 Wait 期间不会有新的 Add。
-	writerMu sync.Mutex
-	writers  sync.WaitGroup
-	closing  atomic.Bool
+	writerMu      sync.Mutex
+	writers       sync.WaitGroup
+	closing       atomic.Bool
+	stopCh        chan struct{}
+	stopOnce      sync.Once
+	stopCloseOnce sync.Once
 	// owners 记录每个 token 当前由哪个会话持有（token -> sid）。
 	//
 	// 承接状态按 token 存储，而同一 token 可能同时活着两个会话：主服已接管
@@ -105,7 +108,18 @@ func NewRealtimeServer(cfg config.Gateway, store Store, log *slog.Logger, tm *Tu
 		tm:     tm,
 		sem:    make(chan struct{}, cfg.MaxConns),
 		owners: make(map[string]uint64),
+		stopCh: make(chan struct{}),
 	}
+}
+
+// done 返回 realtime 生命周期信号。对直接用字面量构造的测试做惰性兜底。
+func (s *RealtimeServer) done() <-chan struct{} {
+	s.stopOnce.Do(func() {
+		if s.stopCh == nil {
+			s.stopCh = make(chan struct{})
+		}
+	})
+	return s.stopCh
 }
 
 // Listen 绑定端口。
@@ -134,7 +148,12 @@ func (s *RealtimeServer) Serve() error {
 		if err != nil {
 			return err
 		}
-		s.sem <- struct{}{}
+		select {
+		case s.sem <- struct{}{}:
+		case <-s.done():
+			_ = nc.Close()
+			return net.ErrClosed
+		}
 		go func() {
 			defer func() { <-s.sem }()
 			s.handleConn(nc)
@@ -154,6 +173,14 @@ func (s *RealtimeServer) Serve() error {
 // 一旦被 SIGKILL，db.Close() 反而抢在 handoff 落库之前，修复目标全丢。
 func (s *RealtimeServer) Close() error {
 	first := !s.closing.Swap(true)
+	s.stopCloseOnce.Do(func() {
+		s.stopOnce.Do(func() {
+			if s.stopCh == nil {
+				s.stopCh = make(chan struct{})
+			}
+		})
+		close(s.stopCh)
+	})
 	var err error
 	if s.ln != nil {
 		err = s.ln.Close()

@@ -239,6 +239,10 @@ func (s *Server) settleCatchOnceWithQualification(ctx context.Context, uid int64
 	r := catchReceipt{Bonuses: bonuses, PremiumXP: premiumXP, BaseXP: xp, TotalXP: totalXP, Silver: silver, Level: level,
 		AccumulatedXP: newXP, LevelsGained: max64(0, level-oldLevel), SkillID: 1}
 	r.SkillID = fishingSkillCatForRig(rigType)
+	// PR889：挪威海普通汲钩(simple jig)练海钓，钓具统计/资格/升级礼物按实际钓组。
+	if rigType == rigTypeSimpleJig && locLevel == evLocNorthSea {
+		r.SkillID = 11
+	}
 	var oldSkill float64
 	if err := tx.QueryRowContext(ctx, `SELECT MIN(points,100.0) FROM skill WHERE uid=? AND skill_id=?`, uid, r.SkillID).Scan(&oldSkill); err != nil && err != sql.ErrNoRows {
 		return nil, err
@@ -329,7 +333,8 @@ func (s *Server) settleCatchOnceWithQualification(ctx context.Context, uid int64
 	// 挂结算奖励列表（801 f8）并在响应后推 4/22；聊天播报在发放函数内完成。
 	res := r.result(false)
 	if r.LevelsGained > 0 {
-		for _, g := range s.grantLevelUpGifts(ctx, uid, oldLevel, level, r.SkillID) {
+		// PR889：升级礼物按实际钓组归属，不随挪威海汲钩的海钓技能11偏移。
+		for _, g := range s.grantLevelUpGifts(ctx, uid, oldLevel, level, fishingSkillCatForRig(rigType)) {
 			res.giftItems = append(res.giftItems, g.Items...)
 		}
 	}

@@ -141,6 +141,8 @@ func main() {
 	}
 
 	obs.SetReady(false)
+	// PR912：先关闭监听 socket，避免 Accept 循环和握手路径在停服后仍存活。
+	_ = ln.Close()
 	srv.CloseAll()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

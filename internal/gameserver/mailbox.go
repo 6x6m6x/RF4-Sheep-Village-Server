@@ -957,13 +957,22 @@ func (s *Server) StartAdminSubscriber(db *store.DB, stop <-chan struct{}) {
 			s.log.Info("咖啡厅悬赏候选池生成完成（含老库无效行修复）")
 		}
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	// PR913：停服信号立即打断正在进行的 QueuePop，而不是等下一个轮询周期。
 	go func() {
-		ctx := context.Background()
+		select {
+		case <-stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	go func() {
+		defer cancel()
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-stop:
+			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				for {

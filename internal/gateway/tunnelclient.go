@@ -77,12 +77,15 @@ type TunnelManager struct {
 	log  *slog.Logger
 	gw   *RealtimeServer
 
-	mu      sync.Mutex
-	dialMu  sync.Mutex // 串行化拨号；持它期间不睡、不持 mu
-	conn    *tunnel.Conn
-	retryN  int
-	closed  bool
-	onState func(up bool)
+	mu            sync.Mutex
+	dialMu        sync.Mutex // 串行化拨号；持它期间不睡、不持 mu
+	conn          *tunnel.Conn
+	retryN        int
+	closed        bool
+	stopCh        chan struct{}
+	stopOnce      sync.Once
+	stopCloseOnce sync.Once
+	onState       func(up bool)
 	// gen 是连接代际号：每成功拨号一次 +1，读循环带着自己的代际跑。
 	// 收尾时比较代际，就能区分「我退出了，通道也没了」与「我退出了，
 	// 但别人已经换上新连接」。只看 m.conn 指针不够：send() 写失败时会先把
@@ -103,7 +106,17 @@ var errTunnelClosed = errors.New("隧道已关闭")
 func NewTunnelManager(addr, psk string, log *slog.Logger, obs *metrics.Server, onState func(up bool)) *TunnelManager {
 	tl := tunnelMetricsFor(tunnelRegistryOf(obs))
 	tl.up.Set(0)
-	return &TunnelManager{addr: addr, psk: psk, log: log, onState: onState, tl: tl}
+	return &TunnelManager{addr: addr, psk: psk, log: log, onState: onState, tl: tl, stopCh: make(chan struct{})}
+}
+
+// done 返回管理器生命周期信号。对字面量构造的测试惰性兜底。
+func (m *TunnelManager) done() <-chan struct{} {
+	m.stopOnce.Do(func() {
+		if m.stopCh == nil {
+			m.stopCh = make(chan struct{})
+		}
+	})
+	return m.stopCh
 }
 
 // SetGateway 绑定 realtime 服务（收下行记录时派发）。
@@ -116,6 +129,11 @@ func (m *TunnelManager) SetGateway(gw *RealtimeServer) { m.gw = gw }
 // sendClose 和随后的 tm.Close() 会全部堵在这个锁上，gateway 关不掉只能
 // 被 SIGKILL，handoff 也就没机会落库。
 func (m *TunnelManager) getConn() (*tunnel.Conn, error) {
+	select {
+	case <-m.done():
+		return nil, errTunnelClosed
+	default:
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -159,7 +177,18 @@ func (m *TunnelManager) getConn() (*tunnel.Conn, error) {
 
 	if needBackoff {
 		m.log.Info("隧道重连退避", "wait", backoff)
-		time.Sleep(backoff)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-timer.C:
+		case <-m.done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return nil, errTunnelClosed
+		}
 		m.mu.Lock()
 		closed := m.closed
 		m.mu.Unlock()
@@ -308,6 +337,14 @@ func (m *TunnelManager) send(rt tunnel.RecordType, sid uint64, payload []byte) e
 
 // Close 关闭当前隧道并阻止后续拨号。
 func (m *TunnelManager) Close() {
+	m.stopCloseOnce.Do(func() {
+		m.stopOnce.Do(func() {
+			if m.stopCh == nil {
+				m.stopCh = make(chan struct{})
+			}
+		})
+		close(m.stopCh)
+	})
 	m.mu.Lock()
 	m.closed = true
 	c := m.conn
