@@ -227,12 +227,15 @@ func stackQtyFieldIdx(class string) int {
 // 一致性断言（item_stack_consolidation 要求 itemQtyValue == item.qty）就会把
 // 正常行判成「数量字段不一致」。写不进去返回 false。
 func setStackCountFields(class string, fields []proto.Field, count int64) bool {
-	if count < 0 {
-		count = 0
-	}
+	// PR848：先校验整个数量布局，避免只写入其中一个槽导致两槽脱节。
+	// 保留我方写入语义（以 stackQtyFieldIdx 权威槽为主），不改上游 setItemQty
+	// 主槽口径——cat58 等家族行的 attrs 常量必须继续当常量，不能当剩余量。
 	idx := stackQtyFieldIdx(class)
 	if idx < 0 || idx >= len(fields) {
 		return false
+	}
+	if count < 0 {
+		count = 0
 	}
 	fields[idx].Num = ptrU64(uint64(count))
 	if metaQtyFamily(class) {
@@ -241,6 +244,21 @@ func setStackCountFields(class string, fields []proto.Field, count int64) bool {
 		}
 	}
 	return true
+}
+
+// validateQtyFields 校验数量主槽与镜像槽都可写（PR848）。旧存档中值为空的
+// 显示槽允许补齐，但槽位越界或 op 不符必须拒绝，避免半写。
+func validateQtyFields(class string, fields []proto.Field) error {
+	primary := itemQtyFieldIdx(class)
+	if primary < 0 {
+		return fmt.Errorf("缺少数量字段")
+	}
+	for _, idx := range []int{primary, qtyMirrorIdx(class)} {
+		if idx >= 0 && (idx >= len(fields) || fields[idx].Op != fieldOpAt(class, idx)) {
+			return fmt.Errorf("数量字段 f%d 无效", idx)
+		}
+	}
+	return nil
 }
 
 // itemStackQtyValue 与 stackQtyFieldIdx 配套的「剩余件数」读取：券读 dnmfciolgep，

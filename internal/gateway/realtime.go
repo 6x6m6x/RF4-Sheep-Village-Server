@@ -69,6 +69,10 @@ type RealtimeServer struct {
 	stopCh        chan struct{}
 	stopOnce      sync.Once
 	stopCloseOnce sync.Once
+	// PR928：pending 跟踪认证/会话注册之前已 accept 的 socket。Close 必须
+	// 也能打断这些连接上的读与 admission 宽限期等待，否则停服时悬挂。
+	pendingMu sync.Mutex
+	pending   map[net.Conn]struct{}
 	// owners 记录每个 token 当前由哪个会话持有（token -> sid）。
 	//
 	// 承接状态按 token 存储，而同一 token 可能同时活着两个会话：主服已接管
@@ -122,6 +126,30 @@ func (s *RealtimeServer) done() <-chan struct{} {
 	return s.stopCh
 }
 
+// trackPending 登记已 accept 但尚未完成认证/会话注册的连接（PR928）。
+func (s *RealtimeServer) trackPending(nc net.Conn) {
+	s.pendingMu.Lock()
+	if s.pending == nil {
+		s.pending = make(map[net.Conn]struct{})
+	}
+	s.pending[nc] = struct{}{}
+	s.pendingMu.Unlock()
+}
+
+func (s *RealtimeServer) untrackPending(nc net.Conn) {
+	s.pendingMu.Lock()
+	delete(s.pending, nc)
+	s.pendingMu.Unlock()
+}
+
+func (s *RealtimeServer) closePending() {
+	s.pendingMu.Lock()
+	for nc := range s.pending {
+		_ = nc.Close()
+	}
+	s.pendingMu.Unlock()
+}
+
 // Listen 绑定端口。
 func (s *RealtimeServer) Listen() error {
 	ln, err := net.Listen("tcp", s.cfg.RealtimeAddr)
@@ -154,8 +182,16 @@ func (s *RealtimeServer) Serve() error {
 			_ = nc.Close()
 			return net.ErrClosed
 		}
+		s.trackPending(nc)
+		if s.closing.Load() {
+			_ = nc.Close()
+			s.untrackPending(nc)
+			<-s.sem
+			return net.ErrClosed
+		}
 		go func() {
 			defer func() { <-s.sem }()
+			defer s.untrackPending(nc)
 			s.handleConn(nc)
 		}()
 	}
@@ -186,6 +222,7 @@ func (s *RealtimeServer) Close() error {
 		err = s.ln.Close()
 	}
 	if first {
+		s.closePending()
 		s.dropAll("gateway_close")
 	}
 	// 持 writerMu 再 Wait：同时挡住新建会话的 writers.Add（WaitGroup 不允许

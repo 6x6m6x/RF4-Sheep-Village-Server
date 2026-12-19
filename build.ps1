@@ -2,7 +2,7 @@
 # 构建 Windows 服务端程序和 launcher，输出到 bin/。
 $ErrorActionPreference = "Stop"
 
-$version = "RF4YC-20261219-1"  # 我方版本号：RF4YC-日期-当天第几次构建（每次发版手工递增）
+$version = "RF4YC-20261219-2"  # 我方版本号：RF4YC-日期-当天第几次构建（每次发版手工递增）
 $buildTs = (Get-Date).ToUniversalTime().ToString("yyyyMMddHHmmss")
 # 检出目录也编进二进制：多个 worktree 共用同一个 bin/，只靠时间戳版本号
 # 无法回答"这份 exe 是哪个检出构建的、是不是我部署的那份"。

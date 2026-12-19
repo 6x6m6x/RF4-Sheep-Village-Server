@@ -284,6 +284,9 @@ func (s *Server) biteOffLeader(ctx *Ctx, st *FishState, fish *RolledFish, leader
 	st.mu.Unlock()
 
 	s.bumpFishingCounter(uid, "line_breaks")
+	// PR770：咬断由服务端判定，客户端仍在本地搏鱼。先让这根竿上的鱼离场，
+	// 再做播报和装备刷新，避免客户端在收到播报后仍继续本地搏鱼。
+	ctx.Sess.Push14_15(rodGUID, fish.FishGUID)
 	// 咬断有独立原因码（10=牙齿咬断钓组），不能复用张力断线的 30/6：
 	// 客户端按原因码换文案，混用会把「被鱼咬断」显示成「引线断了」。
 	s.notifyFishEscape(ctx.Sess, fish, "牙齿咬断钓组")

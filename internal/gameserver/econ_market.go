@@ -1243,6 +1243,39 @@ func hWorkshopPreview(ctx *Ctx) ([]byte, bool) {
 	return workshopOrder(ctx, true)
 }
 
+// rodDurabilityAfterGuideRepair 修复「搏鱼把整竿耐久压到导环耐久、修导环后
+// 整竿没恢复」的问题（PR830）。这是外力损失路径：不磨损补丁只归零钓获磨损，
+// 不覆盖按尾磨损/受力压低的整竿耐久，因此两者不冲突。
+// 少数鱼竿没有竿坯出厂件，只靠导环参与整竿聚合，此时以满耐久为上限。
+func (srv *Server) rodDurabilityAfterGuideRepair(ctx context.Context, row *store.Item, fields []proto.Field) (float64, error) {
+	guide, _, _, ok := srv.selectedReelPart(ctx, fields, reelPartCatGuides)
+	guideLife := reelChildDurability(guide)
+	if !ok || guideLife <= 0 || guideLife >= 1 || float32(row.Durability) > float32(guideLife) {
+		return row.Durability, nil
+	}
+	blankLife := 1.0
+	if blank, _, _, ok := srv.selectedReelPart(ctx, fields, reelPartCatRodBlank); ok {
+		blankLife = reelChildDurability(blank)
+		if blankLife <= guideLife {
+			return row.Durability, nil
+		}
+	}
+	// 按尾磨损可能已被后续受力磨损盖住，不能只看当前整竿与导环的差值。
+	var wear float64
+	err := srv.DB.SQL.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(before_durability - after_durability), 0)
+		FROM item_damage_log WHERE item_guid=? AND uid=? AND event=? AND before_durability > after_durability`,
+		row.GUID, row.UID, damageEventWear).Scan(&wear)
+	if err != nil {
+		return 0, err
+	}
+	// 旧档若有损伤记录解释不了的额外损耗，保留原值（按子件 F32 精度比较）。
+	if float32(row.Durability+wear) < float32(guideLife) {
+		return row.Durability, nil
+	}
+	return max(row.Durability, min(blankLife, guideLife, 1-wear)), nil
+}
+
 func workshopOrder(ctx *Ctx, preview bool) ([]byte, bool) {
 	srv := ctx.Sess.Srv
 	if !srv.requireDB(ctx) {
@@ -1501,6 +1534,16 @@ func workshopOrder(ctx *Ctx, preview bool) ([]byte, bool) {
 				ctx.Log.Info("工坊换件：银币不足", "balance", p.Silver, "cost", costSilver)
 				return nil, false
 			}
+		}
+	}
+	// PR830：修导环后，若整竿耐久仍被搏鱼压在导环耐久以下，按损伤日志恢复。
+	if row.WireClass == "cnolibojkao" {
+		if life, err := srv.rodDurabilityAfterGuideRepair(cctx, row, fields); err != nil {
+			ctx.Log.Warn("工坊读取竿本体磨损失败", "err", err)
+			return nil, false
+		} else if life > row.Durability {
+			row.Durability = life
+			setWireFloat(fields, row.WireClass, fieldIdxByCS(row.WireClass, csDurability), life)
 		}
 	}
 	// 版本戳必须严格递增，否则客户端会忽略更新后的物品树，工作坊停在转圈状态。

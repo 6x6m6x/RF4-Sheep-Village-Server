@@ -531,7 +531,7 @@ func (s *Server) releaseRigComponentItem(ctx context.Context, row *store.Item) *
 		if srcGUID != "" {
 			rel.SourceGUID = srcGUID
 			if src, err := s.DB.GetItemByGUID(ctx, srcGUID); err == nil && src != nil {
-				s.setStackCount(ctx, src, s.stackCountOf(ctx, src)+s.stackCountOf(ctx, row))
+				_ = s.setStackCount(ctx, src, s.stackCountOf(ctx, src)+s.stackCountOf(ctx, row))
 				fresh, err := s.DB.GetItemByGUID(ctx, srcGUID)
 				if err != nil || fresh == nil {
 					return rel
@@ -1071,21 +1071,23 @@ func (s *Server) stackCountOf(ctx context.Context, it *store.Item) int64 {
 }
 
 // setStackCount 同步修改计件物品的字段数量和 qty 列。
-func (s *Server) setStackCount(ctx context.Context, row *store.Item, count int64) {
+func (s *Server) setStackCount(ctx context.Context, row *store.Item, count int64) error {
 	if count < 0 {
 		count = 0
 	}
 	fields, err := FieldsFromJSON(row.FieldsJSON)
 	if err != nil {
-		return
+		return err
 	}
-	setStackCountFields(row.WireClass, fields, count)
+	if !setStackCountFields(row.WireClass, fields, count) {
+		return fmt.Errorf("数量字段布局无效: %s", row.WireClass)
+	}
 	bumpCreatedTicks(fields, row.WireClass)
 	fj, jerr := FieldsToJSON(fields)
 	if jerr != nil {
-		return
+		return jerr
 	}
-	_ = s.DB.UpdateItemFields(ctx, row.GUID, fj, count, row.Durability, row.Workmanship, row.RigGUID)
+	return s.DB.UpdateItemFields(ctx, row.GUID, fj, count, row.Durability, row.Workmanship, row.RigGUID)
 }
 
 // setStackCountTx 是 setStackCount 的事务内版本：断件/拆组时把子实例的

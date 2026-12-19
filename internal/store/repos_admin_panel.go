@@ -721,9 +721,9 @@ func (d *DB) GetAdminFishConfig(ctx context.Context, loc string) (*AdminFishConf
 	// 鱼饵规则覆盖：钓场页要展示每个鱼种的轮换配置与当前生效组。
 	// 读失败不阻断鱼口编辑（鱼饵规则是附加信息），降级为无轮换。
 	baitOvs := map[string]FishBaitOverride{}
-	if list, berr := d.ListFishBaitOverrides(ctx); berr == nil {
-		for _, o := range list {
-			baitOvs[o.FishZh] = o
+	if byName, berr := d.FishBaitOverridesByName(ctx); berr == nil {
+		for name, o := range byName {
+			baitOvs[name] = o
 		}
 	}
 	names := map[string]string{}

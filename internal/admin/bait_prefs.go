@@ -164,7 +164,7 @@ func applyBiteVerdict(row *baitPrefRow, meta map[string]baitMeta) {
 //	loc   只看某个水域出现过的鱼
 //	limit 默认 400，最多 2000
 func (s *Server) handleBaitPrefs(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	q := store.NormalizeBaitFishName(r.URL.Query().Get("q"))
 	loc := strings.TrimSpace(r.URL.Query().Get("loc"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 || limit > 2000 {
@@ -199,6 +199,11 @@ func (s *Server) handleBaitPrefs(w http.ResponseWriter, r *http.Request) {
 			rows.Close()
 			httpError(w, 500, err.Error())
 			return
+		}
+		// PR757：图鉴名可能带 BOM 或首尾空白，归一化后为空时退回 fish_key。
+		n = store.NormalizeBaitFishName(n)
+		if n == "" {
+			n = k
 		}
 		fish = append(fish, fishEntry{k, n})
 		nameByKey[k] = n
@@ -298,9 +303,9 @@ func (s *Server) handleBaitPrefs(w http.ResponseWriter, r *http.Request) {
 
 	// 4) 后台覆盖：有覆盖时以覆盖为准，并把轮换状态一起带出去。
 	overrides := map[string]store.FishBaitOverride{}
-	if list, oerr := s.db.ListFishBaitOverrides(r.Context()); oerr == nil {
-		for _, o := range list {
-			overrides[o.FishZh] = o
+	if byName, oerr := s.db.FishBaitOverridesByName(r.Context()); oerr == nil {
+		for name, o := range byName {
+			overrides[name] = o
 		}
 	}
 	// 3.5) 鱼口画像：fish_ecology（判鱼 G 层同源）+ fish_grade_lines（档位体重）

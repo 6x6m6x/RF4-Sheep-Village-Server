@@ -1111,7 +1111,12 @@ func (s *Server) execAdminCmd(cmd *AdminCommand) {
 				auditOutcome("item_quantity_failed", guid, fmt.Sprintf("invalid_target_or_qty:%d", cmd.Qty))
 				continue
 			}
-			s.setStackCount(ctx, row, cmd.Qty)
+			// PR848：写入失败不再静默跳过，错误原因进审计。
+			if werr := s.setStackCount(ctx, row, cmd.Qty); werr != nil {
+				s.log.Warn("管理指令：修改物品数量写库失败", "uid", cmd.UID, "guid", guid, "err", werr)
+				auditOutcome("item_quantity_failed", guid, "write_failed")
+				continue
+			}
 			updated, err := s.DB.GetItemByGUID(ctx, guid)
 			if err != nil || updated == nil || updated.Qty != cmd.Qty {
 				s.log.Warn("管理指令：读取已修改物品失败", "uid", cmd.UID, "guid", guid, "err", err)

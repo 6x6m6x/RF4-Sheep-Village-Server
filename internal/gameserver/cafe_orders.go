@@ -145,6 +145,15 @@ func hCafeLots(ctx *Ctx) ([]byte, bool) {
 	return body, err == nil
 }
 
+// pushCafeLots 重推 20/3 订单列表：面板上的「已完成/数量」读的是这份列表
+// 的 jbfajcjlfek.f3，交单后只推 2/1（银币）和 4/21（移除鱼）时客户端仍持
+// 交单前的旧快照，玩家看到的已完成数量不会变化（上游 PR703）。
+func pushCafeLots(ctx *Ctx) {
+	if body, ok := hCafeLots(ctx); ok {
+		ctx.Sess.PushRaw(20, 3, body)
+	}
+}
+
 func hCafeSubmit(ctx *Ctx) ([]byte, bool) {
 	srv := ctx.Sess.Srv
 	if !srv.requireDB(ctx) {
@@ -176,5 +185,7 @@ func hCafeSubmit(ctx *Ctx) ([]byte, bool) {
 		ctx.Sess.Push2_1()
 		ctx.Sess.Push4_21(res.RemovedGUIDs)
 	}
+	// 交单成功后（含回执重放）重推订单列表，刷新面板上的已完成数量。
+	pushCafeLots(ctx)
 	return encodeMarketSellOfferResult(ctx, res.RewardCents, 0)
 }

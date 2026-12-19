@@ -927,6 +927,16 @@ func (s *Session) pushBaitChange(change baitChange) {
 	s.Push4_22ItemGUIDs(change.Updated)
 }
 
+// pushHookBaitChange 先让客户端从竿的 f5 解除旧饵引用（4/22 更新），再删除
+// 饵实例（4/21）。咬钩/嘬饵扣饵走这条顺序，避免界面残留已消耗的钩饵（PR773）。
+// 补挂来源堆的删除再新增仍走 pushBaitChange，顺序与这里相反，不改动来源堆口径。
+func (s *Session) pushHookBaitChange(change baitChange) {
+	s.Push4_22ItemGUIDs(change.Updated)
+	if len(change.Removed) > 0 {
+		s.Push4_21(change.Removed)
+	}
+}
+
 func (s *Server) pushBaitedFish(sess *Session, f *RolledFish, rod string, rigType int64) bool {
 	hook := f.HookGUID
 	if hook == "" {
@@ -948,7 +958,7 @@ func (s *Server) consumeHookedBait(sess *Session, f *RolledFish, rod string) err
 	if err != nil {
 		return err
 	}
-	sess.pushBaitChange(change)
+	sess.pushHookBaitChange(change)
 	return nil
 }
 
@@ -963,7 +973,7 @@ func (s *Server) consumeNibbleBait(sess *Session, f *RolledFish, rod string) err
 	if err != nil {
 		return err
 	}
-	sess.pushBaitChange(change)
+	sess.pushHookBaitChange(change)
 	return nil
 }
 

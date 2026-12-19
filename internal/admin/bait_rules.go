@@ -40,7 +40,7 @@ func (s *Server) handleBaitRuleSave(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, "参数错误")
 		return
 	}
-	fishZh := strings.TrimSpace(req.FishZh)
+	fishZh := store.NormalizeBaitFishName(req.FishZh)
 	if fishZh == "" {
 		httpError(w, 400, "缺少鱼种中文名")
 		return
@@ -122,7 +122,7 @@ func (s *Server) handleBaitRuleReset(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var n int64
 	var err error
-	target := strings.TrimSpace(req.FishZh)
+	target := store.NormalizeBaitFishName(req.FishZh)
 	if req.All {
 		n, err = s.db.DeleteAllFishBaitOverrides(ctx)
 		target = "*"

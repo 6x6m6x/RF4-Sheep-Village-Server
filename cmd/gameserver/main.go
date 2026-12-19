@@ -107,7 +107,10 @@ func main() {
 		os.Exit(1)
 	}
 	srvErrCh := make(chan error, 1)
-	go func() { srvErrCh <- srv.Serve(ln) }()
+	go func() {
+		defer close(srvErrCh)
+		srvErrCh <- srv.Serve(ln)
+	}()
 
 	// 管理指令订阅（共享 SQLite 队列）+ 在线会话统计键（共享 KV）
 	srvStop := make(chan struct{})
@@ -143,6 +146,10 @@ func main() {
 	obs.SetReady(false)
 	// PR912：先关闭监听 socket，避免 Accept 循环和握手路径在停服后仍存活。
 	_ = ln.Close()
+	// PR915：等 Serve 的 Accept 循环与 cleanup defer 收尾后再关闭全部会话，
+	// 避免 CloseAll 抢在握手/隧道读写清理之前。异常退出分支已读过错误，
+	// 这里通道已关闭，读取立即返回零值，不会重复等待。
+	<-srvErrCh
 	srv.CloseAll()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
