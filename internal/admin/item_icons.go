@@ -194,35 +194,7 @@ func iconExtAllowed(name string, exts []string) bool {
 	return false
 }
 
-// findRefAsset 按 findLocalFile 同源序（工作目录→上级→可执行文件→上级）
-// 解析 ref/<sub>/<name> 素材路径；sub 为空时直接解析 ref/<name>。
+// findRefAsset 与 findLocalFile 同源序解析 ref/<sub>/<name> 素材路径。
 func findRefAsset(sub, name string) (string, bool) {
-	seen := map[string]struct{}{}
-	var candidates []string
-	add := func(dir string) {
-		if dir == "" {
-			return
-		}
-		p := filepath.Clean(filepath.Join(dir, "ref", sub, name))
-		if _, ok := seen[p]; ok {
-			return
-		}
-		seen[p] = struct{}{}
-		candidates = append(candidates, p)
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		add(cwd)
-		add(filepath.Dir(cwd))
-	}
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		add(dir)
-		add(filepath.Dir(dir))
-	}
-	for _, p := range candidates {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p, true
-		}
-	}
-	return "", false
+	return findResourceFile(filepath.Join("ref", sub, name))
 }

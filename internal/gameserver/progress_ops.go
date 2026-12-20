@@ -279,6 +279,20 @@ func (s *Server) settleStatics(ctx context.Context, species string) [6]int64 {
 	return [6]int64{f0, f1, f2, f3, f4, f5}
 }
 
+// freshSkillGain 汇总本竿（主鱼 + 副鱼）真实新增的熟练度，回执重放不计。
+func (r *settleXpResult) freshSkillGain(extras ...*settleXpResult) float64 {
+	var gain float64
+	if !r.replayed {
+		gain = r.skillGain
+	}
+	for _, extra := range extras {
+		if extra != nil && !extra.replayed && extra.skillID == r.skillID {
+			gain += extra.skillGain
+		}
+	}
+	return gain
+}
+
 // buildSettle813 构造 813 搏斗统计块：f8 是 310 经验块，f9 是 25 鱼条目。
 // 310.f1 保存本次升级数，310.f6 保存加成分解，813.f4 由第五项静态值随机缩放。
 func (s *Server) buildSettle813(ctx context.Context, uid int64, f *RolledFish, r *settleXpResult) *proto.Value {
@@ -687,6 +701,13 @@ func (s *Server) pushReelInProgress(ctx *Ctx, r *reelInSettlement) {
 		if leveledUp {
 			ctx.Sess.Push2_6(max64(1, level-1))
 			ctx.Sess.pushLevelUpChat(level)
+		} else if res != nil {
+			// 弹弓/眼镜蛇跨钓法共享等级：另一页工具刚解锁时补推整棵树。
+			cat := res.skillID
+			effects, _ := s.effectiveFishingSkills(ctx.Sess.pushCtx(), r.uid)
+			if s.handitemUnlockedByGain(cat, effects, res.freshSkillGain(extraResults...)) {
+				ctx.AfterResponse(func() { ctx.Sess.Push2_4SkillTree("打窝工具解锁") })
+			}
 		}
 		if fresh {
 			ctx.Sess.Push2_1()

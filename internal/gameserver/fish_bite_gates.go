@@ -203,23 +203,17 @@ func (s *Server) applyBiteGates(ctx context.Context, keys []string, wts []float6
 }
 
 // biteGateDietScore 天然饵双票：返回 0（剔除）/ dietFloor（单票）/ 1（双票）。
-// 多饵/多钩取最好的一票；任一饵命中明确禁饵直接剔除（与 strict 通道同语义）。
+// 多饵/多钩取最好的一票；明确禁饵（不吃）整组剔除，不符合「底钓只吃」的饵
+// 只跳过该饵，不连坐同杆其它合法饵（混挂归属）。
 func (s *Server) biteGateDietScore(ctx context.Context, key string, diet map[string]float64,
 	baits []ruleBait, names map[string]string, companion []map[string]int64, local []map[string]bool, c fishRollContext, cfg biteGateConfig) float64 {
 	r, _ := s.resolveBaitRule(ctx, names[key])
 	best := 0.0
 	for j, b := range baits {
 		if bottomRigTypes[c.rigType] && len(r.bottomOnly) > 0 && !b.matchesAny(r.bottomOnly) {
-			return 0
+			continue
 		}
-		denied := false
-		for _, term := range r.deny {
-			if b.matches(term) {
-				denied = true
-				break
-			}
-		}
-		if denied {
+		if baitDeniedByRule(r, b) {
 			return 0
 		}
 		allowed := false

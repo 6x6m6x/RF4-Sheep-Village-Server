@@ -11,6 +11,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -641,6 +642,60 @@ func gameDayNumberAt(now time.Time) int64 {
 	return int64(float64(now.Unix()-worldDayEpochUnix) * gameMinutesPerRealSecond / gameMinutesPerDay)
 }
 
+// claimFreeMeal 在一个事务内判定游戏日冷却、推进饱食度并写入冷却戳。
+// 返回 0 表示已提交；非零为拒绝领取的官服操作结果码。
+// 写锁保证并发的两次进食只有一次能成功，避免重复领取。
+func (s *Server) claimFreeMeal(ctx context.Context, uid int64, p conditionParams, clock func() time.Time) (int, error) {
+	env := s.conditionEnvForUID(uid)
+	key := fmt.Sprintf(conditionFreeMealKV, uid)
+	tx, err := beginEconomyTx(ctx, s.DB)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	// 先取写锁（UPDATE 不存在的键不下锁，但随后的 INSERT/UPDATE 串行化），
+	// 再用同一时刻判定游戏日并推进状态。
+	if _, err := tx.ExecContext(ctx, `UPDATE kv SET v=v WHERE k=?`, key); err != nil {
+		return 0, err
+	}
+	now := clock()
+	day := gameDayNumberAt(now)
+	var last string
+	err = tx.QueryRowContext(ctx, `SELECT v FROM kv WHERE k=?`, key).Scan(&last)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	if err == nil {
+		lastDay, perr := strconv.ParseInt(last, 10, 64)
+		if perr != nil {
+			return 0, perr
+		}
+		if lastDay == day {
+			return operationResultFoodAidOnceADay, nil
+		}
+	}
+	cur, err := store.EnsurePlayerConditionTx(ctx, tx, uid)
+	if err != nil {
+		return 0, err
+	}
+	next := advancePlayerCondition(*cur, float64(now.Unix()), p, env)
+	if next.Secondary >= foodSatietyFullThreshold {
+		return operationResultPlayerFull, nil
+	}
+	next.Secondary = 1
+	next.UpdatedTS = float64(now.Unix())
+	if err := store.UpsertPlayerConditionTx(ctx, tx, next); err != nil {
+		return 0, err
+	}
+	stamp := strconv.FormatInt(day, 10)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
+		key, stamp); err != nil {
+		return 0, err
+	}
+	return 0, tx.Commit()
+}
+
 // hKitchenEat 处理 3/13 player/kitchen_eat：客户端在野外厨房/餐车物件上确认进食。
 //
 // 请求只携带厨房物件 ID，不携带食物实例；
@@ -649,39 +704,29 @@ func gameDayNumberAt(now time.Time) int64 {
 // 恢复对齐抓包：进食后下一条 2/2 饱食度回到 1.0。成功响应回 null（与官服
 // resp-3-13 模板一致）；幂等由通用请求回执表兜底。
 func hKitchenEat(ctx *Ctx) ([]byte, bool) {
+	return kitchenEat(ctx, time.Now)
+}
+
+func kitchenEat(ctx *Ctx, clock func() time.Time) ([]byte, bool) {
 	srv := ctx.Sess.Srv
 	if !srv.requireDB(ctx) {
 		return nil, false
 	}
-	p := srv.conditionParams()
+	cctx, uid := ctx.Sess.pushCtx(), ctx.Sess.Userid
+	// 参数和装备查询会占用玩家库的唯一连接，须在开事务前完成。
+	p := srv.conditionParamsForUID(cctx, uid)
 	if !p.Enabled {
 		return []byte{0x00}, true
 	}
-	cctx, uid := ctx.Sess.pushCtx(), ctx.Sess.Userid
-	// 官服口径：免费餐每游戏日一次（一天=游戏时间，见 Further Notes [决策]）；
-	// 冷却中回官服结果码 16，客户端弹 kOperationResult_FoodAidAvailableOnceADay 文案。
-	gameDay := gameDayNumberAt(time.Now())
-	key := fmt.Sprintf(conditionFreeMealKV, uid)
-	var last string
-	if err := srv.DB.SQL.QueryRowContext(cctx, `SELECT v FROM kv WHERE k=?`, key).Scan(&last); err == nil {
-		if lastDay, perr := strconv.ParseInt(last, 10, 64); perr == nil && lastDay == gameDay {
-			ctx.Log.Info("免费餐本游戏日已用，拒绝", "uid", uid, "game_day", gameDay)
-			ctx.ReplyOperationResult(operationResultFoodAidOnceADay)
-			return nil, true
-		}
-	}
-	next := srv.currentPlayerCondition(cctx, uid)
-	next.Secondary = 1.0
-	next.UpdatedTS = float64(time.Now().Unix())
-	if err := srv.DB.UpsertPlayerCondition(cctx, next); err != nil {
+	code, err := srv.claimFreeMeal(cctx, uid, p, clock)
+	if err != nil {
 		ctx.Log.Warn("进食恢复饱食度失败", "uid", uid, "err", err)
 		ctx.ReplyFailure("System.InvalidOperationException", "进食未完成，请重试")
 		return nil, true
 	}
-	if _, err := srv.DB.SQL.ExecContext(cctx, `
-		INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
-		key, strconv.FormatInt(gameDay, 10)); err != nil {
-		ctx.Log.Warn("免费餐冷却戳写入失败", "uid", uid, "err", err)
+	if code != 0 {
+		ctx.ReplyOperationResult(code)
+		return nil, true
 	}
 	if kitchen := argFirstStr(ctx.Tree); kitchen != "" {
 		ctx.Log.Info("玩家进食", "uid", uid, "kitchen", kitchen)

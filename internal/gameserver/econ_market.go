@@ -2024,9 +2024,12 @@ func hRodSetDrag(ctx *Ctx) ([]byte, bool) {
 		return nil, true
 	}
 	ctx.Log.Info("17/14 设置摩擦", "竿", shortGUID(rodGUID), "值", value)
-	if srv.DB != nil && !srv.setOwnedRodSetting(ctx.Sess.pushCtx(), ctx.Sess.Userid,
-		rodGUID, reelDragSettingKey, value, 6) {
-		ctx.Log.Warn("17/14 竿不属于当前玩家，已忽略", "竿", shortGUID(rodGUID))
+	if srv.DB != nil {
+		err := srv.setOwnedRodSetting(ctx.Sess.pushCtx(), ctx.Sess.Userid,
+			rodGUID, reelDragSettingKey, value, 6)
+		if err != nil {
+			ctx.Log.Warn("17/14 摩擦档位保存失败", "竿", shortGUID(rodGUID), "err", err)
+		}
 	}
 	// 摩擦档位变了：本竿缓存的泄力/锁轮承力必须重取，当前锁轮过载段也从头重新爬升。
 	if st := srv.fishingStateForRod(ctx.Sess.Userid, rodGUID); st != nil {
@@ -2048,17 +2051,35 @@ func hRodSetSpeed(ctx *Ctx) ([]byte, bool) {
 		return nil, true
 	}
 	ctx.Log.Info("17/15 设置收线速度", "竿", shortGUID(rodGUID), "值", value)
+	uid := ctx.Sess.Userid
+	pushCtx := ctx.Sess.pushCtx()
 	if srv.DB != nil {
-		if !srv.setOwnedRodSetting(ctx.Sess.pushCtx(), ctx.Sess.Userid,
-			rodGUID, reelSpeedSettingKey, value, 7) {
-			ctx.Log.Warn("17/15 竿不属于当前玩家，已忽略", "竿", shortGUID(rodGUID))
+		// 防止外玩家的 GUID 绑定初始空状态；实际写入仍在事务内重验归属。
+		var owner int64
+		err := srv.DB.SQL.QueryRowContext(pushCtx,
+			`SELECT uid FROM item WHERE guid=?`, rodGUID).Scan(&owner)
+		if err != nil && err != sql.ErrNoRows {
+			ctx.Log.Warn("17/15 读取竿归属失败", "竿", shortGUID(rodGUID), "err", err)
+			return nil, true
+		}
+		if err == sql.ErrNoRows || owner != uid {
+			ctx.Log.Warn("17/15 竿不存在或不属于当前玩家", "竿", shortGUID(rodGUID))
 			return nil, true
 		}
 	}
-	st := srv.fishingStateForRequest(ctx)
+	// 同竿的事务提交和在线更新必须同序，备抛恢复也持有这把锁。
+	st := srv.fishingStateForRod(uid, rodGUID)
 	st.mu.Lock()
+	if srv.DB != nil {
+		if err := srv.setOwnedRodSetting(pushCtx, uid, rodGUID, reelSpeedSettingKey, value, 7); err != nil {
+			st.mu.Unlock()
+			ctx.Log.Warn("17/15 收线速度保存失败", "竿", shortGUID(rodGUID), "err", err)
+			return nil, true
+		}
+	}
 	st.ReelSetting = value
 	st.mu.Unlock()
+	srv.resumeFishingState(st)
 	return nil, true
 }
 
@@ -2076,40 +2097,58 @@ func (s *Server) ownedRodRow(ctx context.Context, uid int64, rodGUID string) *st
 
 // setOwnedRodSetting 校验竿实例属于 uid 后，持久化竿设置并尽力回写 f5 的第 fieldIdx 个字段。
 // 返回 false 表示竿不存在或不属于该玩家，此时不产生任何写入。
-func (s *Server) setOwnedRodSetting(ctx context.Context, uid int64, rodGUID, key string, value int64, fieldIdx int) bool {
-	row := s.ownedRodRow(ctx, uid, rodGUID)
-	if row == nil {
-		return false
+// setOwnedRodSetting 取得写锁后重读本人的竿，设置表与已有钓组字段在同一事务提交。
+func (s *Server) setOwnedRodSetting(ctx context.Context, uid int64, rodGUID, key string, value int64, fieldIdx int) error {
+	tx, err := beginEconomyTx(ctx, s.DB)
+	if err != nil {
+		return err
 	}
-	_ = s.DB.UpsertRodSetting(ctx, rodGUID, key, strconv.FormatInt(value, 10))
-	s.rodRigSetField(ctx, row, fieldIdx, value)
-	return true
+	defer tx.Rollback()
+	row, err := getOwnedItemTx(ctx, tx, uid, rodGUID)
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("竿不存在或不属于当前玩家: %w", err)
+	}
+	if err != nil {
+		return fmt.Errorf("读取竿实例: %w", err)
+	}
+	if err := s.DB.UpsertRodSettingTx(ctx, tx, rodGUID, key, strconv.FormatInt(value, 10)); err != nil {
+		return fmt.Errorf("写入 rod_setting: %w", err)
+	}
+	if err := s.rodRigSetField(ctx, tx, row, fieldIdx, value); err != nil {
+		return fmt.Errorf("更新竿实例 f5.f%d: %w", fieldIdx, err)
+	}
+	return tx.Commit()
 }
 
 // rodRigSetField 把值写回竿实例钓组桩的第 fieldIdx 个字段，保留其他钓组状态。
-func (s *Server) rodRigSetField(ctx context.Context, row *store.Item, fieldIdx int, value int64) bool {
+// 存量竿可能没有 f5 或对应档位；保留设置表供 defaultRig153 恢复。
+func (s *Server) rodRigSetField(ctx context.Context, tx *sql.Tx, row *store.Item, fieldIdx int, value int64) error {
 	fields, err := FieldsFromJSON(row.FieldsJSON)
 	if err != nil {
-		return false
+		return err
 	}
-	idx := fieldIdxByCS(row.WireClass, csRigObject)
-	if idx < 0 || idx >= len(fields) {
-		return false
+	field := rigF5Field(fields, row.WireClass)
+	if field == nil {
+		return nil
 	}
-	stored := fields[idx].Val
-	if stored == nil || stored.Kind != proto.KindObj || len(stored.Fields) <= fieldIdx {
-		return false
+	if field.Op != "VAL" {
+		return fmt.Errorf("钓组字段类型异常: %q", field.Op)
 	}
-	clone := *stored
-	clone.Fields = append([]proto.Field(nil), stored.Fields...)
-	if clone.Fields[fieldIdx].Op != "VAL" {
-		clone.Fields[fieldIdx].Op = "U32"
+	stored := field.Val
+	if stored == nil || stored.Kind == proto.KindNull {
+		return nil
 	}
-	clone.Fields[fieldIdx].Num = ptrU64(uint64(value))
-	fields[idx].Op = "VAL"
-	fields[idx].Val = &clone
-	s.saveItemFields(ctx, row, fields)
-	return true
+	if stored.Kind != proto.KindObj {
+		return fmt.Errorf("钓组对象类型异常: %q", stored.Kind)
+	}
+	if len(stored.Fields) <= fieldIdx {
+		return nil
+	}
+	if op := stored.Fields[fieldIdx].Op; op != "U32" {
+		return fmt.Errorf("档位字段类型异常: %q", op)
+	}
+	stored.Fields[fieldIdx].Num = ptrU64(uint64(value))
+	return updateItemFieldsTx(ctx, s.DB, tx, row, fields)
 }
 
 // hRodSetClip 17/13（fire-and-forget）：记录轮管卡米数，0 表示关闭。

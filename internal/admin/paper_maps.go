@@ -7,7 +7,6 @@ package admin
 
 import (
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -32,34 +31,7 @@ func (s *Server) handleMapTextures(w http.ResponseWriter, r *http.Request) {
 
 // findPaperMap 与 findLocalFile 同源序（工作目录→上级→可执行文件→上级）解析贴图。
 func findPaperMap(name string) (string, bool) {
-	seen := map[string]struct{}{}
-	var candidates []string
-	add := func(dir string) {
-		if dir == "" {
-			return
-		}
-		path := filepath.Clean(filepath.Join(dir, "ref", "paper_maps", name))
-		if _, ok := seen[path]; ok {
-			return
-		}
-		seen[path] = struct{}{}
-		candidates = append(candidates, path)
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		add(cwd)
-		add(filepath.Dir(cwd))
-	}
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		add(dir)
-		add(filepath.Dir(dir))
-	}
-	for _, path := range candidates {
-		if info, err := os.Stat(path); err == nil && !info.IsDir() {
-			return path, true
-		}
-	}
-	return "", false
+	return findRefAsset("paper_maps", name)
 }
 
 // paperMapPlaceholder 合成占位：全部纸地图都是 2048×2048（fishmaps Scenes/SeaPaper），

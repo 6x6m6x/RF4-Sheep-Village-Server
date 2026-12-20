@@ -725,11 +725,20 @@ func listRigComponents(ctx context.Context, q dbtx, rigGUID string) ([]*RigCompo
 
 // UpsertRodSetting 竿设置持久记录（quivertip/baitmount；17/5 双写之一）。
 func (d *DB) UpsertRodSetting(ctx context.Context, rodGUID, key, value string) error {
-	_, err := d.SQL.ExecContext(ctx, `
+	_, err := upsertRodSetting(ctx, d.SQL, rodGUID, key, value)
+	return err
+}
+
+// UpsertRodSettingTx 与竿实例字段在同一事务提交；触发器跳过写入也视为失败。
+func (d *DB) UpsertRodSettingTx(ctx context.Context, tx *sql.Tx, rodGUID, key, value string) error {
+	return requireItemWrite(upsertRodSetting(ctx, tx, rodGUID, key, value))
+}
+
+func upsertRodSetting(ctx context.Context, q dbtx, rodGUID, key, value string) (sql.Result, error) {
+	return q.ExecContext(ctx, `
 		INSERT INTO rod_setting(guid, key, value, updated_ts) VALUES(?,?,?,?)
 		ON CONFLICT (guid, key) DO UPDATE SET value=?, updated_ts=?`,
 		rodGUID, key, value, float64(time.Now().Unix()), value, float64(time.Now().Unix()))
-	return err
 }
 
 // ---- 商店/价目 ----

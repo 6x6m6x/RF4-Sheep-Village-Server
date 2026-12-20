@@ -865,6 +865,11 @@ func baitBlockedByRule(r fishBaitRule, c fishRollContext, b ruleBait) bool {
 	if bottomRigTypes[c.rigType] && len(r.bottomOnly) > 0 && !b.matchesAny(r.bottomOnly) {
 		return true
 	}
+	return baitDeniedByRule(r, b)
+}
+
+// baitDeniedByRule 只检查规则明确写出的「不吃」项，不含 bottomOnly 归属条件。
+func baitDeniedByRule(r fishBaitRule, b ruleBait) bool {
 	for _, term := range r.deny {
 		if b.matches(term) {
 			return true

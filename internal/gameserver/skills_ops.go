@@ -485,6 +485,10 @@ func (s *Server) normalizeFishSkillEffectGroups(ctx context.Context) error {
 		if err := rows.Scan(&row.catID, &row.nodeID, &row.key, &row.perLevel, &row.cap); err != nil {
 			return err
 		}
+		// 打窝工具共享等级和解锁条件，保留各钓法已有的鱼口效果配置。
+		if isHanditemSkill(row.nodeID) {
+			continue
+		}
 		group := ident.Group(row.nodeID)
 		root := row.nodeID
 		if len(group) > 0 {
@@ -791,12 +795,16 @@ func (s *Server) skillLearn(ctx context.Context, uid, catID, nodeID int64) (bool
 			reason = "max-level"
 			return denied
 		}
-		var prof float64
-		if err := conn.QueryRowContext(ctx, `SELECT COALESCE((SELECT points FROM skill WHERE uid=? AND skill_id=?),0)`, uid, catID).Scan(&prof); err != nil {
-			return err
+		unlock := skillNodeDef{CatID: catID, NodeID: nodeID, UnlockPct: float32(def.UnlockPct), Enabled: def.Enabled != 0}
+		// 写锁内重查解锁所需的每类熟练度；装备加成仍按各自大类计算。
+		for _, c := range unlock.unlockCategories() {
+			var prof float64
+			if err := conn.QueryRowContext(ctx, `SELECT COALESCE((SELECT points FROM skill WHERE uid=? AND skill_id=?),0)`, uid, c).Scan(&prof); err != nil {
+				return err
+			}
+			effects.Mastery[c] = clampFloat(prof, 0, profCap)
 		}
-		unlock := skillNodeDef{UnlockPct: float32(def.UnlockPct), Enabled: def.Enabled != 0}
-		if !nodeUnlocked(unlock, prof, effects.GearMastery[catID]) {
+		if !effects.unlocked(unlock) {
 			reason = "locked"
 			return denied
 		}

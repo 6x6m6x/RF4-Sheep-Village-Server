@@ -962,6 +962,28 @@ func (s *Server) consumeHookedBait(sess *Session, f *RolledFish, rod string) err
 	return nil
 }
 
+// finishCatchBait 在收竿终局处理扣饵与补挂。入护或放生可能先于收竿，此时
+// 仍由 14/5/14/6 完成扣饵；若 14/4 已结束，扣饵可能直到这次才成功，补挂
+// 只重试竿上尚未完成的 rebait:/refill:，避免重复补挂。
+func (s *Server) finishCatchBait(ctx *Ctx, fish *RolledFish, rod string, reeledIn bool) error {
+	if err := s.consumeHookedBait(ctx.Sess, fish, rod); err != nil {
+		return err
+	}
+	if !reeledIn || fish == nil || !fish.BaitsKnown || rod == "" {
+		return nil
+	}
+	cctx := ctx.Sess.pushCtx()
+	var pending bool
+	if err := s.DB.SQL.QueryRowContext(cctx, `SELECT EXISTS(
+		SELECT 1 FROM rod_setting WHERE guid=? AND (key LIKE 'rebait:%' OR key LIKE 'refill:%'))`, rod).Scan(&pending); err != nil {
+		return err
+	}
+	if pending {
+		s.reloadReelInBait(ctx, cctx, ctx.Sess.Userid, rod)
+	}
+	return nil
+}
+
 // consumeNibbleBait 处理“鱼碰到/嘬到饵但没中钩”的轻量消耗。
 // 事件键加 :nibble，与同一条鱼的中钩扣饵分开，避免重放重复扣。
 func (s *Server) consumeNibbleBait(sess *Session, f *RolledFish, rod string) error {

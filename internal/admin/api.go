@@ -1584,7 +1584,9 @@ func (s *Server) findReleaseNotes() (string, error) {
 	return path, nil
 }
 
-func findLocalFile(name string) (string, error) {
+// findResourceFile 按工作目录→其上级→可执行文件目录→其上级的顺序解析资源路径。
+// 后台图标、地图贴片、通用本地文件共用此顺序，避免部署后资源找不到。
+func findResourceFile(name string) (string, bool) {
 	seen := map[string]struct{}{}
 	var candidates []string
 	add := func(dir string) {
@@ -1609,8 +1611,15 @@ func findLocalFile(name string) (string, error) {
 	}
 	for _, path := range candidates {
 		if info, err := os.Stat(path); err == nil && !info.IsDir() {
-			return path, nil
+			return path, true
 		}
+	}
+	return "", false
+}
+
+func findLocalFile(name string) (string, error) {
+	if path, ok := findResourceFile(name); ok {
+		return path, nil
 	}
 	return "", fmt.Errorf("未找到 %s", name)
 }

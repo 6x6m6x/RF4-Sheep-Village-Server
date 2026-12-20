@@ -300,6 +300,7 @@ func (s *Server) fishingKeep(ctx *Ctx) ([]byte, bool) {
 			}
 			return nil, true
 		}
+		reeledIn := completedCatchPending(st)
 		st.Pending = nil
 		st.CastActive = false
 		st.Hooked = false
@@ -318,11 +319,10 @@ func (s *Server) fishingKeep(ctx *Ctx) ([]byte, bool) {
 		rodGUID := st.GearGuid
 		keepLoc, keepSpot, keepBait := st.Loc, int64(st.Spot), st.Bait
 		st.mu.Unlock()
-		// 扣饵在搏鱼终局执行（specs/changes/bait-consume-fight-end）：客户端
-		// 发 14/5 时已离开搏鱼态。与 14/12/14/6/14/4 共享 FishGUID 幂等键。
+		// 入护/放生可能先于收竿，扣饵与尚未完成的补挂一并在这里收尾。
 		if pending != nil && hooked {
-			if err := s.consumeHookedBait(ctx.Sess, pending, rodGUID); err != nil {
-				ctx.Log.Warn("入护鱼饵扣减失败", "fish", pending.FishGUID, "err", err)
+			if err := s.finishCatchBait(ctx, pending, rodGUID, reeledIn); err != nil {
+				ctx.Log.Warn("入护鱼饵处理失败", "fish", pending.FishGUID, "err", err)
 			}
 		}
 		if extraKept := s.keepBatchCatches(cctx, uid, batch, keepLoc, keepSpot,
@@ -509,12 +509,12 @@ func (s *Server) fishingRelease(ctx *Ctx) ([]byte, bool) {
 	loc := st.Loc
 	rigType := st.RigType
 	rodGUID := st.GearGuid
+	reeledIn := completedCatchPending(st)
 	st.mu.Unlock()
-	// 扣饵在搏鱼终局执行（specs/changes/bait-consume-fight-end）：与
-	// 14/12/14/5/14/4 共享 FishGUID 幂等键，先到先扣。
+	// 放生先于收竿时也在这里收尾扣饵与补挂。
 	if pending != nil && hooked {
-		if err := s.consumeHookedBait(ctx.Sess, pending, rodGUID); err != nil {
-			ctx.Log.Warn("放生鱼饵扣减失败", "fish", pending.FishGUID, "err", err)
+		if err := s.finishCatchBait(ctx, pending, rodGUID, reeledIn); err != nil {
+			ctx.Log.Warn("放生鱼饵处理失败", "fish", pending.FishGUID, "err", err)
 		}
 	}
 
