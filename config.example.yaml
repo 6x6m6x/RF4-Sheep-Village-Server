@@ -36,7 +36,7 @@ gateway:
     psk: "replace-with-shared-random-secret"        # 必须与 game.tunnel.psk 一致。
 
   # 运行参数默认值，钓鱼限制可通过管理后台覆盖。
-  token_ttl_days: 365                 # 登录 token 有效期（天）。
+  token_ttl_days: 7                   # 登录 token 有效期（天，默认 1 周）。客户端记住密码在此周期内免密重登，不提示登录失效。
   userid_start: 1000001               # 登录服务分配的第一个 user ID。
                                       # 所有玩家必须用账号密码（昵称+密码）登录，无凭据一律拒绝。
   bite_probability: 1.0               # 每次抛竿出鱼的概率；1.0 表示每次都有鱼。

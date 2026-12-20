@@ -336,7 +336,13 @@ func (s *LoginServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		region = s.cfg.Region
 	}
 	info := TokenInfo{Userid: userid, IssuedAt: time.Now().Unix(), Region: region}
-	ttl := time.Duration(s.cfg.TokenTTL) * 24 * time.Hour
+	// 登录凭据有效期默认 1 周：客户端记住密码在该周期内免密重登，不提示登录失效。
+	// 配置漏配或填 0/负数时按 1 周处理，避免 token 立即过期导致每次登录都失效。
+	ttlDays := s.cfg.TokenTTL
+	if ttlDays <= 0 {
+		ttlDays = 7
+	}
+	ttl := time.Duration(ttlDays) * 24 * time.Hour
 	expires := time.Now().Add(ttl).Unix()
 	var token, logintoken, xml string
 	if r.TLS == nil {

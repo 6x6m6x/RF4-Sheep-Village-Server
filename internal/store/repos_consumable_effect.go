@@ -139,11 +139,12 @@ func (d *DB) ConsumableEffectBuffs(ctx context.Context, uid int64, now time.Time
 		return map[string]float64{}, nil
 	}
 	nowUnix := now.Unix()
-	if _, err := d.SQL.ExecContext(ctx, `DELETE FROM consumable_effect_buff WHERE uid=? AND expires_at<=?`,
-		uid, nowUnix); err != nil {
-		return nil, err
-	}
-	rows, err := d.SQL.QueryContext(ctx, `SELECT kind,value FROM consumable_effect_buff WHERE uid=?`, uid)
+	// 过期行由 SELECT 条件直接排除：清理失败（如判鱼时连接被占）不能让 buff 读成 0。
+	// DELETE 仅作尽力清理，失败不影响本次读取结果。
+	_, _ = d.SQL.ExecContext(ctx, `DELETE FROM consumable_effect_buff WHERE uid=? AND expires_at<=?`,
+		uid, nowUnix)
+	rows, err := d.SQL.QueryContext(ctx, `SELECT kind,value FROM consumable_effect_buff
+		WHERE uid=? AND expires_at>?`, uid, nowUnix)
 	if err != nil {
 		return nil, err
 	}

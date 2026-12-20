@@ -426,7 +426,7 @@ function profile(p, reload, setDirty) {
       h('span', { class: 'muted small', text: '登录名：' }),
       h('span', { text: (acc && acc.username) || p.name || '-' }),
       acc ? badge(acc.status === 'active' ? '账号正常' : '账号已停用', acc.status === 'active' ? 'ok' : 'bad') : null,
-      btn('重置密码', () => openResetPasswordDialog(p, reload), 'sm', { icon: 'lock' })),
+      btn('重置密码', () => openResetPasswordDialog(p, reload), 'sm', { icon: 'key' })),
     h('p', { class: 'muted small', style: { margin: '6px 0 0' }, text: '玩家用昵称 + 密码登录游戏与个人中心；改昵称后登录名同步更新。新密码立即生效。' }));
   return h('div', { class: 'stack', style: { paddingTop: '4px' } },
     h('div', {},

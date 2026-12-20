@@ -218,7 +218,7 @@ func defaults() *Config {
 			TransportKeepaliveSec: 5.0,
 			Tunnel:                Tunnel{Addr: "127.0.0.1:9401", PSK: "change-me"},
 			ObsAddr:               ":9501",
-			TokenTTL:              365,
+			TokenTTL:              7,
 			UseridStart:           1000001,
 			BiteProbability:       1.0,
 			BiteDelayScale:        1.0,

@@ -78,6 +78,10 @@ export const ICONS = {
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
   external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v6H4V6h6"/>',
   copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>',
+  // 挂锁：封禁/账号锁定。锁梁 + 锁体，钥匙孔。
+  lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M12 14v3"/>',
+  // 钥匙：重置密码。圆环 + 钥匙杆 + 齿。
+  key: '<circle cx="8" cy="8" r="4"/><path d="m11 11 9 9"/><path d="m17 17 2-2M19 19l2-2"/>',
   logo: '<path d="M5.5 12c1.3-3.2 4.2-5.2 7.3-5.2 3.4 0 5.9 2.3 6.9 5.2-1 2.9-3.5 5.2-6.9 5.2-3.1 0-6-2-7.3-5.2Z"/><path d="M5.5 12 2.5 9.2v5.6L5.5 12Z"/><path d="M16 11.2v.01"/>',
 };
 export const icon = (name, size) => svg(ICONS[name] || '', size);

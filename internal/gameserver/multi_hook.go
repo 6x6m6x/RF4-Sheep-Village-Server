@@ -283,6 +283,11 @@ func (s *Server) rollExtraFishForRig(ctx context.Context, uid int64, gearGUID, l
 		if f == nil {
 			continue
 		}
+		// 消耗品自定义效果（鱼口/奖杯/蓝冠）与主鱼同口径：多钩副鱼也按概率提档。
+		// 主鱼在 rollFishForRig 的 defer 里提档，副鱼走这里，否则多钩时大部分鱼
+		// 不吃 buff，表现为"加奖杯概率不生效/生效错误"。
+		cc.uid = uid
+		s.applyConsumableGradeBoost(ctx, uid, f, cc)
 		f.HookGUID = group.hookGUID
 		f.GearGUID = gearGUID
 		f.BaitGUIDs = strings.Join(group.baitGUIDs, " ")
