@@ -7,7 +7,9 @@ package gameserver
 // rigType，而是取「本杆入水确实消耗掉一份 PVA 棒」的扣料回执。
 
 import (
+	"math"
 	"testing"
+	"time"
 
 	"rf4server/internal/logging"
 	"rf4server/internal/proto"
@@ -120,8 +122,8 @@ func TestAchievement210PVAReadySurvivesServerRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved == nil || !saved.PVAReady {
-		t.Fatalf("入水后快照应保存 PVAReady=true，实得 %+v", saved)
+	if saved == nil || !saved.PVAReady || saved.CastID == "" {
+		t.Fatalf("入水后快照应保存 PVAReady 和抛投 ID，实得 %+v", saved)
 	}
 
 	restarted := newFishingRecoveryServer(t, db)
@@ -129,10 +131,22 @@ func TestAchievement210PVAReadySurvivesServerRestart(t *testing.T) {
 	restartedSess := newProbeSess(restarted)
 	rst := restarted.fishingStateForRod(restartedSess.Userid, rod)
 	rst.mu.Lock()
-	ready := rst.PVAReady
+	ready, id := rst.PVAReady, rst.CastID
 	rst.mu.Unlock()
-	if !ready {
-		t.Fatal("重启恢复后 PVAReady 应为 true")
+	if !ready || id != saved.CastID {
+		t.Fatal("重启恢复后丢失 PVA 标记或抛投 ID")
+	}
+	if !restarted.scheduleBiteState(restartedSess, rst, true, false) {
+		t.Fatal("重启后同杆补排失败")
+	}
+	if err := restarted.consumeCastBait(restartedSess, rst); err != nil {
+		t.Fatal(err)
+	}
+	rst.mu.Lock()
+	replayed := rst.PVAReady && rst.CastID == id && rst.CastTs.Equal(saved.CastTS)
+	rst.mu.Unlock()
+	if !replayed {
+		t.Fatal("同杆补排后重新入水没有复用原扣料回执")
 	}
 
 	got := landFishOnRig(t, restarted, restartedSess, rst, 1)
@@ -211,5 +225,110 @@ func TestAchievement210ConsumedPVANextCastNotCounted(t *testing.T) {
 	got := landFishOnRig(t, s, sess, st2, 1)
 	if got[210].unlocked {
 		t.Errorf("PVA 用完后上鱼不应解锁 210，实际 %+v", got[210])
+	}
+}
+
+// 旧版在途快照（已扣料但未写回 PVAReady）升级后，仍按原时间戳命中原流水，不重复扣料。
+func TestLegacyCastBaitReceiptSurvivesUpgrade(t *testing.T) {
+	s, db := newRigTestServer(t)
+	sess, rod := pvaAchievementRig(t, s)
+	_, child := baitTestMount(t, s, rod, "pva_stick_s", 1, 0)
+	st := s.fishingStateForRod(sess.Userid, rod)
+	st.mu.Lock()
+	st.CastActive, st.CastTs = true, time.Unix(1700000000, 0)
+	st.mu.Unlock()
+	// 旧版已经扣料，但还没来得及把 PVAReady 写回快照。
+	if _, err := s.consumeBaitEvent(t.Context(), sess.Userid, rod, rod+":1700000000000000000", []string{child}, true); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newFishingRecoveryServer(t, db)
+	rst := restarted.fishingStateForRod(sess.Userid, rod)
+	if err := restarted.consumeCastBait(newProbeSess(restarted), rst); err != nil {
+		t.Fatal(err)
+	}
+	if !rst.PVAReady || rst.CastID != "" {
+		t.Fatal("旧版在途快照应通过原时间戳回执恢复扣料结果")
+	}
+	var count int
+	if err := db.SQL.QueryRow("SELECT count(*) FROM txn WHERE uid=? AND kind='bait_cast'", sess.Userid).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("升级后同杆回执数=%d，err=%v", count, err)
+	}
+}
+
+// 连续多杆落在同一纳秒时刻时，每杆只用自己 CastID 的扣料回执，耗尽 PVA 的后续杆不再计。
+func TestNewCastsDoNotReuseBaitReceiptAtSameTime(t *testing.T) {
+	s, db := newRigTestServer(t)
+	t.Cleanup(func() { stopFishingRecoveryTimers(s) })
+	sess, rod := pvaAchievementRig(t, s)
+	setWeatherTestTunable(t, s, "groundbait_enabled", "1")
+	baitTestMount(t, s, rod, "pva_stick_s", 1, 0)
+	st := s.fishingStateForRod(sess.Userid, rod)
+	// 在排期的持锁回调中固定实际时间，确保各杆时间完全相同，且不能再加 1ns。
+	sameTime := time.Unix(0, math.MaxInt64)
+	for i := 1; i <= 3; i++ {
+		if !s.scheduleBiteWithHook(sess, st, func() { st.CastTs = sameTime }) {
+			t.Fatal("新抛竿未排期")
+		}
+		for range 2 {
+			if err := s.consumeCastBait(sess, st); err != nil {
+				t.Fatal(err)
+			}
+			st.mu.Lock()
+			ready := st.PVAReady
+			st.mu.Unlock()
+			if ready != (i == 1) {
+				t.Fatalf("仅第一杆有 PVA，第 %d 杆 PVAReady=%v", i, ready)
+			}
+		}
+		var count int
+		if err := db.SQL.QueryRow(`SELECT count(*) FROM txn WHERE uid=? AND kind='bait_cast'`, sess.Userid).Scan(&count); err != nil || count != i {
+			t.Fatalf("第 %d 杆后扣料回执数=%d，err=%v", i, count, err)
+		}
+	}
+	var deposits int
+	if err := db.SQL.QueryRow(`SELECT count(*) FROM groundbait_deposit d JOIN txn t
+		ON d.uid=t.uid AND d.txn_guid=t.guid||'#0' WHERE t.uid=? AND t.kind='bait_cast' AND d.channel='pva'`,
+		sess.Userid).Scan(&deposits); err != nil || deposits != 1 {
+		t.Fatalf("同一份 PVA 应仅按扣料键投放一次，实得 %d，err=%v", deposits, err)
+	}
+}
+
+// 恢复一条时间在未来的旧快照后，重新抛竿用当前时间，不继承未来时刻，落水保护按本杆重排。
+func TestNewCastAfterClockRollbackAndRestart(t *testing.T) {
+	s, db := newRigTestServer(t)
+	rod := baitTestRod(t, s)
+	const uid = 1000001
+	old := s.fishingStateForRod(uid, rod)
+	future := time.Now().Add(24 * time.Hour)
+	old.mu.Lock()
+	old.CastActive, old.CastTs, old.BiteAt = true, future, future.Add(time.Minute)
+	old.mu.Unlock()
+
+	restarted := newFishingRecoveryServer(t, db)
+	sess := registerBiteTestSession(t, restarted, 970, nil)
+	setWeatherTestTunable(t, restarted, "bait_first_roll_enabled", "0")
+	setWeatherTestTunable(t, restarted, "bite_delay_fixed", "10")
+	st := restarted.fishingStateForRod(uid, rod)
+	if !st.CastTs.Equal(future) {
+		t.Fatalf("没有恢复回拨前的快照: %v", st.CastTs)
+	}
+	before := time.Now()
+	if !restarted.scheduleBite(sess, st) {
+		t.Fatal("重启后未能重新抛竿")
+	}
+	st.mu.Lock()
+	cast, due := st.CastTs, st.BiteAt
+	st.InWater = true
+	ticket := fishingTimerTicket{st.castGeneration, st.biteTicket}
+	st.mu.Unlock()
+	if cast.Before(before) || cast.After(time.Now()) || due.Sub(cast) != 10*time.Second {
+		t.Fatalf("新抛竿继承了旧时间或排期错误: cast=%v due=%v", cast, due)
+	}
+	// 提前触发一次真实 timer 回调，落水保护应顺延到本杆的 10 秒窗口。
+	restarted.onRodBiteTimerTicket(uid, st, ticket)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.biteTimer == nil || st.biteTicket == ticket.sequence || st.BiteAt.Before(cast.Add(9*time.Second)) || st.BiteAt.After(cast.Add(11*time.Second)) {
+		t.Fatalf("落水保护没有按本杆重排: cast=%v due=%v", cast, st.BiteAt)
 	}
 }

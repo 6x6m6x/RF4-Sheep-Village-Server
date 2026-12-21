@@ -78,6 +78,7 @@ type FishingState struct {
 	CastM          float64
 	CastActive     bool
 	PVAReady       bool
+	CastID         string
 	CastTS         time.Time
 	FallTS         time.Time
 	FallSeen       bool
@@ -101,7 +102,7 @@ type FishingState struct {
 const fishingStateCols = `
 		uid, COALESCE(gear_guid,''), COALESCE(rig_type,0), COALESCE(loc,''),
 		COALESCE(spot,0), COALESCE(depth_cm,0), COALESCE(cast_m,0), COALESCE(cast_active,0),
-		COALESCE(pva_ready,0),
+		COALESCE(pva_ready,0), cast_id,
 		COALESCE(cast_ts_ns,0), COALESCE(fall_ts_ns,0), COALESCE(fall_seen,0),
 		COALESCE(rig_settled,0), COALESCE(tick_seen,0), COALESCE(tick_seq,0),
 		COALESCE(last_anim,0),
@@ -156,7 +157,7 @@ func scanFishingState(row interface{ Scan(...any) error }) (*FishingState, error
 	)
 	err := row.Scan(
 		&st.UID, &st.GearGUID, &st.RigType, &st.Loc, &spot, &st.DepthCM, &st.CastM, &cast,
-		&pvaReady, &castNS, &fallNS, &fallSeen, &settled, &tickSeen, &tickSeq, &st.LastAnim,
+		&pvaReady, &st.CastID, &castNS, &fallNS, &fallSeen, &settled, &tickSeen, &tickSeq, &st.LastAnim,
 		&pushSent, &hooked, &resolved, &pending, &st.Bait, &st.LastSkill, &armed,
 		&st.BiteSpeed, &st.TrophyLuck, &st.FightTolerance, &biteNS, &st.RodGUID,
 	)
@@ -212,11 +213,11 @@ func (d *DB) SaveFishingState(ctx context.Context, st *FishingState) error {
 	_, err = d.SQL.ExecContext(ctx, `
 		INSERT INTO fishing_state(
 			uid, gear_guid, rig_type, loc, spot, depth_cm, cast_m, cast_active,
-			pva_ready, cast_ts_ns, fall_ts_ns, fall_seen, rig_settled, tick_seen,
+			pva_ready, cast_id, cast_ts_ns, fall_ts_ns, fall_seen, rig_settled, tick_seen,
 			tick_seq, last_anim, push_sent, hooked, resolved, pending_json, bait,
 			last_skill, armed_json, bite_speed, trophy_luck, fight_tolerance,
 			bite_at_ns, updated_ts, rod_guid
-		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(uid,rod_guid) DO UPDATE SET
 			gear_guid=excluded.gear_guid,
 			rig_type=excluded.rig_type,
@@ -226,6 +227,7 @@ func (d *DB) SaveFishingState(ctx context.Context, st *FishingState) error {
 			cast_m=excluded.cast_m,
 			cast_active=excluded.cast_active,
 			pva_ready=excluded.pva_ready,
+			cast_id=excluded.cast_id,
 			cast_ts_ns=excluded.cast_ts_ns,
 			fall_ts_ns=excluded.fall_ts_ns,
 			fall_seen=excluded.fall_seen,
@@ -246,7 +248,7 @@ func (d *DB) SaveFishingState(ctx context.Context, st *FishingState) error {
 			bite_at_ns=excluded.bite_at_ns,
 			updated_ts=excluded.updated_ts`,
 		st.UID, st.GearGUID, st.RigType, st.Loc, int64(st.Spot), st.DepthCM, st.CastM,
-		fishingBoolInt(st.CastActive), fishingBoolInt(st.PVAReady), fishingTimeNS(st.CastTS),
+		fishingBoolInt(st.CastActive), fishingBoolInt(st.PVAReady), st.CastID, fishingTimeNS(st.CastTS),
 		fishingTimeNS(st.FallTS), fishingBoolInt(st.FallSeen),
 		fishingBoolInt(st.RigSettled), fishingBoolInt(st.TickSeen), int64(st.TickSeq), st.LastAnim,
 		fishingBoolInt(st.PushSent), fishingBoolInt(st.Hooked),

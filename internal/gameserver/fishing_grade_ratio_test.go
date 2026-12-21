@@ -289,3 +289,132 @@ func TestGradeRatioSamplingUsesSettlementGradeLines(t *testing.T) {
 		t.Fatalf("最终判档使用了抽样线而不是 settleStatics，出现 %d 尾未达标", below)
 	}
 }
+
+func TestGradeRatioRoundedBands(t *testing.T) {
+	s := huntWeightsTestServer(map[string]float64{"grade_ratio_enabled": 1})
+	lines := cachedGradeLines{val: ptrI64(15), trophy: ptrI64(24), blue: ptrI64(28)}
+	keys := []string{"grade_pct_below", "grade_pct_qualified", "grade_pct_trophy", "grade_pct_super"}
+	for i, key := range keys {
+		for _, k := range keys {
+			s.tunCache[k] = 0
+		}
+		s.tunCache[key] = 100
+		// 各基础档在 31.9g 装备上限下可出的最小和最大整克数，空区间不得回退。
+		for _, tc := range []struct {
+			scale float64
+			grams [4][2]int64
+		}{
+			{.5, [4][2]int64{{1, 7}, {8, 12}, {12, 14}, {14, 16}}},
+			{1, [4][2]int64{{2, 14}, {15, 23}, {24, 27}, {28, 31}}},
+			{1.25, [4][2]int64{{3, 18}, {19, 29}, {30, 31}, {}}},
+			{1.5, [4][2]int64{{3, 22}, {23, 31}, {}, {}}},
+			{2, [4][2]int64{{4, 29}, {30, 31}, {}, {}}},
+		} {
+			want := tc.grams[i]
+			model, handled := s.gradeRatioModel(lines, 2, tc.scale, 31.9)
+			if !handled || (model.total == 0) != (want == [2]int64{}) {
+				t.Fatalf("第 %d 档 scale=%g 可用性错误: %+v", i+1, tc.scale, model)
+			}
+			if model.total == 0 {
+				continue
+			}
+			low := model.sample(func() float64 { return 0 })
+			high := model.sample(func() float64 { return math.Nextafter(1, 0) })
+			if [2]int64{low, high} != want {
+				t.Fatalf("第 %d 档 scale=%g 得到 [%d,%d]g，期望 %v", i+1, tc.scale, low, high, want)
+			}
+		}
+	}
+	// 上限不足蓝冠线时，不能靠取整放出蓝冠或改走旧体重模型。
+	s = huntWeightsTestServer(map[string]float64{
+		"grade_ratio_enabled": 1, "grade_pct_below": 0, "grade_pct_qualified": 0,
+		"grade_pct_trophy": 0, "grade_pct_super": 100,
+	})
+	if w, ok := s.sampleWeightByGradeRatio(lines, 1, 1, 27.99); !ok || w != 0 {
+		t.Errorf("蓝冠不可达时应无鱼，实得 (%d, %v)", w, ok)
+	}
+	s = huntWeightsTestServer(map[string]float64{"grade_ratio_enabled": 1})
+	for _, scale := range []float64{1, 2} {
+		seen := [4]bool{}
+		for range 1000 {
+			w, ok := s.sampleWeightByGradeRatio(lines, 1, scale, 27.99)
+			if !ok || w <= 0 || w >= 28 {
+				t.Fatalf("默认比例下限重 27.99g 应只出前三档，实得 %dg", w)
+			}
+			seen[gradeRatioGradeOf(w, 15, 24, 28)-1] = true
+		}
+		if seen != [4]bool{true, true, true, false} {
+			t.Errorf("scale=%g 可达档不全: %v", scale, seen)
+		}
+	}
+	if weights, _ := s.gradeRatioGradeWeights(lines, 1, 1, 24); weights != [4]float64{3, 87.5, 0, 0} {
+		t.Errorf("限重正好等于奖杯线，奖杯档仅剩 24g，应排除: %v", weights)
+	}
+}
+
+func TestGradeRatioScaleMultipliesWeight(t *testing.T) {
+	s := huntWeightsTestServer(map[string]float64{
+		"grade_ratio_enabled": 1, "grade_pct_below": 0, "grade_pct_qualified": 100,
+		"grade_pct_trophy": 0, "grade_pct_super": 0,
+	})
+	lines := cachedGradeLines{val: ptrI64(100), trophy: ptrI64(1000), blue: ptrI64(2000)}
+	// 合格档的对数均匀中位数为 sqrt(100 * 999.5)，先乘倍率再取整。
+	for _, tc := range []struct {
+		scale float64
+		want  int64
+	}{{.5, 158}, {1, 316}, {1.25, 395}, {1.5, 474}, {2, 632}} {
+		model, ok := s.gradeRatioModel(lines, 1, tc.scale, 0)
+		if !ok || model.total <= 0 {
+			t.Fatalf("scale=%g 合格档不可用", tc.scale)
+		}
+		if got := model.sample(func() float64 { return .5 }); got != tc.want {
+			t.Errorf("scale=%g 中位数 %dg，期望 %dg", tc.scale, got, tc.want)
+		}
+	}
+	model, _ := s.gradeRatioModel(lines, 1, 2, 0)
+	if got := model.sample(func() float64 { return .9 }); gradeRatioGradeOf(got, 100, 1000, 2000) != 3 {
+		t.Errorf("2 倍合格档的高分位应升为奖杯，实得 %dg", got)
+	}
+	// 2 倍后的区间为 [200,1999)，999.5g 起取整为奖杯。
+	want := math.Log(1999/999.5) / math.Log(1999.0/200)
+	if got := model.survival(1000); math.Abs(got-want) > 1e-12 {
+		t.Errorf("查鱼的奖杯概率 %g，期望 %g", got, want)
+	}
+	// 比例模式经过鱼猎入口时，也必须按最终克重判档，不能沿用抽取的合格档。
+	c := fishRollContext{cache: newFishingRollCache()}
+	c.cache.settleStatics["test"] = [6]int64{1000, 1500, 2000}
+	for _, tc := range []struct {
+		scale float64
+		grade int64
+	}{{.5, 1}, {1, 2}, {2, 4}} {
+		w, g, _, _ := s.sampleHuntWeight(t.Context(), "test", 1, tc.scale, 0, c, nil)
+		if w <= 0 || g != tc.grade || g != s.rollGradeForRoll(t.Context(), "test", w, c) {
+			t.Fatalf("scale=%g 合格档得到 %dg grade=%d，期望档位 %d", tc.scale, w, g, tc.grade)
+		}
+	}
+}
+
+func TestGradeRatioSingleGramQualifiedBand(t *testing.T) {
+	s := huntWeightsTestServer(map[string]float64{"grade_ratio_enabled": 1})
+	lines := cachedGradeLines{val: ptrI64(13999), trophy: ptrI64(14000), blue: ptrI64(20000)}
+	weights, ok := s.gradeRatioGradeWeights(lines, 1, 1, 0)
+	if !ok || weights != [4]float64{90.5, 0, 9, .5} {
+		t.Fatalf("只有一克的合格档应并入普通鱼，保持奖杯和蓝冠比例: %v", weights)
+	}
+	lines.lureSizeCM = 38
+	if weights, ok = s.gradeRatioGradeWeights(lines, 1, 1, 0); !ok || weights != [4]float64{87.5, 0, 9, .5} {
+		t.Fatalf("长拟饵不能把普通鱼压到占位线: %v", weights)
+	}
+}
+
+func TestGradeRatioLureAvoidsSingleGramFloor(t *testing.T) {
+	if hasWeightSpread(33.5, 34.5) || !hasWeightSpread(33, 34.5) || !hasWeightSpread(33.6, 34.6) {
+		t.Fatal("半克端点取整后只剩一个克重时应排除该档")
+	}
+	s := huntWeightsTestServer(map[string]float64{"grade_ratio_enabled": 1})
+	lines := cachedGradeLines{val: ptrI64(15), trophy: ptrI64(24), blue: ptrI64(28), minG: ptrI64(12), lureSizeCM: 10}
+	weights, ok := s.gradeRatioGradeWeights(lines, 1, 1, 0)
+	if !ok || weights != [4]float64{0, 87.5, 9, .5} {
+		t.Fatalf("拟饵抬升后只剩 14g 的未达标档应退出抽样: %v", weights)
+	}
+}

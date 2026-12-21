@@ -1001,10 +1001,15 @@ func (s *Server) consumeNibbleBait(sess *Session, f *RolledFish, rod string) err
 
 func (s *Server) consumeCastBait(sess *Session, st *FishState) error {
 	st.mu.Lock()
-	rod, cast := st.GearGuid, st.CastTs
+	rod, cast, castID := st.GearGuid, st.CastTs, st.CastID
 	st.mu.Unlock()
 	if s.DB == nil || rod == "" || cast.IsZero() {
 		return nil
+	}
+	event := rod + ":cast:" + castID
+	if castID == "" {
+		// 升级前的在途快照可能已经扣料，重放必须命中原流水。
+		event = fmt.Sprintf("%s:%d", rod, cast.UnixNano())
 	}
 	seen := map[string]bool{rod: true}
 	queue := []string{rod}
@@ -1025,10 +1030,10 @@ func (s *Server) consumeCastBait(sess *Session, st *FishState) error {
 			queue = append(queue, row.GUID)
 		}
 	}
-	change, err := s.consumeBaitEvent(sess.pushCtx(), sess.Userid, rod, fmt.Sprintf("%s:%d", rod, cast.UnixNano()), ids, true)
+	change, err := s.consumeBaitEvent(sess.pushCtx(), sess.Userid, rod, event, ids, true)
 	if err == nil {
 		sess.pushBaitChange(change)
-		s.depositCastGroundbait(sess, st, change, fmt.Sprintf("%s:%d", rod, cast.UnixNano()))
+		s.depositCastGroundbait(sess, st, change, event)
 		// 本杆入水真正扣掉品类 30 的 PVA 棒，才算「抛掷了装备 PVA 棒的钓组」。
 		// 重放时 consumeBaitEvent 返回的是同一份扣料回执，标记结果一致。
 		pva := false
@@ -1039,7 +1044,10 @@ func (s *Server) consumeCastBait(sess *Session, st *FishState) error {
 			}
 		}
 		st.mu.Lock()
-		st.PVAReady = pva
+		// 查库期间可能已重抛，不能把旧回执写到下一杆。
+		if st.GearGuid == rod && st.CastID == castID && st.CastTs.Equal(cast) {
+			st.PVAReady = pva
+		}
 		st.mu.Unlock()
 	}
 	return err

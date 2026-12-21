@@ -59,7 +59,7 @@ func hSocialMembers(ctx *Ctx) ([]byte, bool) {
 	return encodeSocialTree(ctx, proto.U32Arr(ids))
 }
 
-const fishQueryHelp = "发送：鱼名 [地图]\n例如：河鲈；河鲈 下通古斯卡河。\n鱼名支持拼音前缀，如“圆腹”或“yuanfu”；多种匹配直接取第一种。\n默认当前地图，只回该鱼在管理后台「鱼饵偏好」里设置的喜爱饵和可用钓组，不回内置推荐饵、地点和收益。该鱼未设置喜爱饵时会明确提示。信息仅供参考。\n查询一般很快；复杂地图请预留约3秒，结果通过个人消息返回。"
+const fishQueryHelp = "发送：鱼名 [地图]\n例如：河鲈；河鲈 下通古斯卡河。\n鱼名支持拼音前缀，如“圆腹”或“yuanfu”；多种匹配直接取第一种。\n默认当前地图，只回该鱼在管理后台「鱼饵偏好」里设置的喜爱饵和可用钓组，不回内置推荐饵、地点和收益。该鱼未设置喜爱饵时会明确提示。信息仅供参考。\n查询一般很快；复杂地图请预留约8秒，结果通过个人消息返回。"
 const fishQueryMemberOnlyReply = "查鱼助手现在仅对高级会员开放，开通会员后即可使用。"
 
 // fishQueryMemberActive 直接读档案判定会员资格（限时未过期或永久），不依赖会话缓存。
@@ -77,8 +77,8 @@ func (s *Server) fishQueryMemberActive(ctx context.Context, uid int64) bool {
 	return store.MembershipAt(kind, exp, time.Now().Unix()).Active
 }
 
-const fishQueryBudget = 3 * time.Second
-const fishQueryTimeoutReply = "查询超时（计算预算3秒），请稍后重试。"
+const fishQueryBudget = 8 * time.Second
+const fishQueryTimeoutReply = "查询超时（计算预算8秒），请稍后重试。"
 
 func (s *Server) fishQueryReply(ctx context.Context, sess *Session, text string) (reply string) {
 	defer func() {

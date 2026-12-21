@@ -28,7 +28,7 @@ Status: done
   - `flag` 收窄到 `u16`（掩码 `0xFFFF`，与 `pfapfdlnfbj` 的字段宽度一致），置位只允许已知实义位：`1`=收藏、`16`=禁用删除/出售、`256`=钓鱼游；越界位或未知位的置位请求直接拒绝并记日志，清位仍须处于 `u16` 范围，但不受已知位白名单限制。
   - 标记位写 `dbgaheblmei`（`pfapfdlnfbj`，位 1 = 收藏），不写 `hgaijieklek`（服务端状态位：复古/限量/手工/损坏）。字段语义见 `internal/wiregen/tables.go` 中 `pfapfdlnfbj` 的说明。
   - 写库成功后逐件推 `4/21`（删旧）+ `4/22`（新树）；响应保持 `800` 容器快照（`dlbahppbdad`）。
-  - 标记位已是目标值且无需截断时不写库，但仍补发一轮 `4/21` + `4/22`（含 `flag=0` 的空请求）：客户端丢帧导致界面与库失步时，再点一次即可自愈。若存量含越界高位，即使低 16 位不变也会截断写库，只有写库成功后才记「已截断写回」`Warn`；若计算结果恰好是 `0xFFFF` null 哨兵，则拒绝写回与推送并记 `Warn`。字段解析、序列化或落库失败时记 `Warn`（带 `guid` 与 `err`），不写库也不推送。读库故障、写库后重读/构树失败，以及 `4/21`、`4/22` 推送返回 0 时同样记 `Warn`，带 `guid` 与命令号；物品不存在和非本人物品保持静默跳过。
+  - 标记位已是目标值且无需截断时，同样推进版本戳并写回，再补发一轮 `4/21` + `4/22`（含 `flag=0` 的空请求）：客户端按 GUID 比较版本，同版本的 `4/22` 会被跳过，只有推进版本才能让修复前已失步的收藏靠再次点击自愈。若存量含越界高位，即使低 16 位不变也会截断写库，只有写库成功后才记「已截断写回」`Warn`；若计算结果恰好是 `0xFFFF` null 哨兵，则拒绝写回与推送并记 `Warn`。字段解析、序列化或落库失败时记 `Warn`（带 `guid` 与 `err`），不写库也不推送。读库故障、写库后重读/构树失败，以及 `4/21`、`4/22` 推送返回 0 时同样记 `Warn`，带 `guid` 与命令号；物品不存在和非本人物品保持静默跳过。
 - `internal/gameserver/csnames.go`：常量 `csSubtype` 更名 `csItemMarks`（同一字段 `dbgaheblmei`，名称改为实际语义），调用点同步。
 - 数据与迁移：不改表结构，不需要旧库升级。
 - 协议与兼容：不改 `args code`、不改字段形状；客户端基线 `4.0.25034`。回滚口径见 Testing Decisions：只回滚实现、保留测试会整包编译失败；完整恢复旧实现则没有自动信号，需人工回归。
@@ -39,9 +39,10 @@ Status: done
   - `4_9_suflag`：位写入 / 清位 / 单参缺省置位，未知位与越界位的置位请求被拒绝，obj 字段号不干扰 flag/op 定位，多组 GUID 共用同一组参数，响应为 `800`。
   - `4_9_suflag_real_args`：实机三参形态 `[0, 1, 1]` 能置收藏位。
   - `4_9_suflag_resync_push`：连续三轮「收藏 → 取消 → 再收藏」，逐帧断言先 `4/21`（只带目标 GUID）再 `4/22`（树里收藏位等于本次操作），且背包物品数不变。
-  - `4_9_suflag_same_value_resync`：同值不写库仍补发一轮 `4/21` + `4/22`，置位、清位与空 `flag` 三种方向各自用 `SELECT total_changes()` 断言「未写库」（连接池固定为 1），并用真实清位反向验证计数会增长，避免假阳性。
+  - `4_9_suflag_same_value_resync`：同值也推进版本、写库并补发一轮 `4/21` + `4/22`，置位、清位与空 `flag` 三种方向各自用 `SELECT total_changes()` 断言确实写库，并校验推送树中的版本严格递增。
   - `4_9_suflag_duplicate_guid_last_arg_group`：同一 GUID 以数组和 `GUID16` obj 重复出现，且顶层有 4 个整数时按末组取 flag/op，只推一轮 `4/21` + `4/22`。
 - 存储层（真实 SQLite）：`internal/gameserver/item_marks_test.go`
+  - `TestItemMarksFavoriteVersion`：连续「收藏 → 再收藏 → 取消 → 再取消 → 收藏」时，每次 `4/9` 的 `4/22` 版本都严格递增，确保重复同状态也能刷新客户端缓存。
   - `TestSetItemMarksWritesFavoriteBit` / `TestSetItemMarksKeepsOtherBits`：收藏位落在 `dbgaheblmei`、不改动 `hgaijieklek`，落库后重读仍在，清位不误伤其它位。
   - `TestSetItemMarksRejectsUnknownBits`：未知位与越界位的置位请求被拒绝，越界位的清位请求同样被拒绝，存量越界位写回时截断。
   - `TestItemMarksTruncationPersistsOnSameValue`：通过 `4/9` 将同值请求的存量 `0x10003` 截断为 `3`，再重读 SQLite 确认写回，并断言「已截断写回」`Warn`。

@@ -112,7 +112,7 @@ func TestFishQueryReplyLimitedAndNoInventedCoordinate(t *testing.T) {
 }
 
 func TestFishQueryHelpWaitNotice(t *testing.T) {
-	if !strings.Contains(fishQueryHelp, "约3秒") || !strings.Contains(fishQueryHelp, "个人消息返回") {
+	if !strings.Contains(fishQueryHelp, "约8秒") || !strings.Contains(fishQueryHelp, "个人消息返回") {
 		t.Fatalf("help does not explain query wait: %s", fishQueryHelp)
 	}
 }
@@ -184,7 +184,7 @@ func TestFishQueryReplyExpiredDeadline(t *testing.T) {
 	defer cancel()
 	// A timeout during name resolution must not be reported as unavailable data.
 	got := s.fishQueryReply(ctx, &Session{Srv: s, Userid: 1000001}, "常见拟鲤")
-	if want := "查询超时（计算预算3秒），请稍后重试。"; got != want {
+	if want := "查询超时（计算预算8秒），请稍后重试。"; got != want {
 		t.Fatalf("timeout reply=%q, want %q", got, want)
 	}
 }

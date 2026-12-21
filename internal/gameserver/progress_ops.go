@@ -407,6 +407,9 @@ func (s *Server) fishingEndSettle(ctx *Ctx) ([]byte, bool) {
 	settlement := reelInSettlement{
 		uid: uid, pending: pending, rigType: rigType, gearGUID: gearGUID, hasFish: hasFish,
 	}
+	if hasFish && floatRigTypes[rigType] {
+		settlement.sandwichBaits = s.sandwichBaitsForCatch(cctx, pending)
+	}
 	if hasFish {
 		if !s.settlePrimaryOnReelIn(ctx, cctx, st, &settlement) {
 			return nil, true
@@ -468,11 +471,12 @@ type reelInSettlement struct {
 	gearGUID string
 	hasFish  bool
 
-	res          *settleXpResult
-	stats813     *proto.Value
-	profileTree  *proto.Value
-	skill312     *proto.Value
-	qualChanges  map[int64]store.QualificationState
+	res           *settleXpResult
+	stats813      *proto.Value
+	profileTree   *proto.Value
+	skill312      *proto.Value
+	sandwichBaits bool
+	qualChanges   map[int64]store.QualificationState
 	extraResults []*settleXpResult
 	qualCups     []*store.Item
 	stageGifts   []*store.Item
@@ -738,10 +742,25 @@ func (s *Server) evaluateReelInAchievements(ctx *Ctx, cctx context.Context, r *r
 			// 读取/累加故障不能当成 0 或沿用旧值判定，否则会静默漏判或误判 904。
 			ctx.Log.Warn("连续上鱼计数读取失败，跳过成就判定", "uid", uid, "err", streakErr)
 		} else {
+			// 901-903 的已用钓组集合：上鱼成功路径落库本杆钓组类型，再读回
+			// 全量集合装配事件（Check 不查库）。回执重放不重复记一条集合。
+			if res == nil || !res.replayed {
+				s.recordRigUsed(cctx, uid, rigType)
+			}
+			usedRigs := s.usedRigTypes(cctx, uid)
+			// 106/108 浮钓技能解锁型能力：浮钓族钓组上，按本次竿上的饵/浮漂判。
+			var achFloatMastery float64
+			achFloatMastery, _ = s.DB.GetSkillPoints(cctx, uid, 1) // cat=1 浮钓
+			sandwich, glowBobber := false, false
+			if floatRigTypes[rigType] {
+				sandwich = r.sandwichBaits
+				glowBobber = s.rodGlowBobber(cctx, r.gearGUID)
+			}
 			s.evaluateAchievements(ctx, achievementEvent{
 				Kind: evFishLanded, WeightG: pending.WeightG, RigType: rigType, Bait: bait,
 				RodType: achRodType, ReelType: achReelType,
-				Streak: streak, PVALoaded: pvaLoaded,
+				Streak: streak, PVALoaded: pvaLoaded, UsedRigs: usedRigs,
+				FloatMastery: achFloatMastery, SandwichBaits: sandwich, GlowBobber: glowBobber,
 			})
 		}
 	}

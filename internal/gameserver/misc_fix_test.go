@@ -265,7 +265,7 @@ func TestMiscHandlerContracts(t *testing.T) {
 		}
 	})
 
-	// ---- 4/9 同值重推：位已是目标值时仍补发 4/21+4/22，界面可自愈 ----
+	// ---- 4/9 同值重推：位已是目标值时仍推进版本、写库并补发 4/21+4/22，界面可自愈 ----
 	t.Run("4_9_suflag_same_value_resync", func(t *testing.T) {
 		srv3, sess3, _ := newMiscProbe(t)
 		all, _ := srv3.DB.ItemGUIDsByContainers(context.Background(), 1000001, []string{"backpack"})
@@ -289,13 +289,22 @@ func TestMiscHandlerContracts(t *testing.T) {
 		toggle() // 先置收藏位；此时还没有测试通道，推送被丢弃。
 		gc := attachTestTunnel(t, srv3, sess3)
 		before := miscItemMarks(t, srv3, g)
+		rowBefore, err := srv3.DB.GetItemByGUID(context.Background(), g)
+		if err != nil || rowBefore == nil {
+			t.Fatalf("读取收藏前物品失败: %v", err)
+		}
+		treeBefore, err := srv3.ItemToTree(context.Background(), rowBefore)
+		if err != nil || treeBefore == nil {
+			t.Fatalf("构建收藏前物品树失败: %v", err)
+		}
+		versionBefore := treeCreatedVersion(t, treeBefore)
 		changesBefore := sqliteTotalChanges(t, srv3)
-		toggle() // 同值再点一次：不写库，但必须补发一轮推送。
+		toggle() // 同值再点一次：必须推进版本并写回，同时补发一轮推送。
 		if after := miscItemMarks(t, srv3, g); after != before {
 			t.Fatalf("同值请求不应改写标记位: %d -> %d", before, after)
 		}
-		if got := sqliteTotalChanges(t, srv3); got != changesBefore {
-			t.Fatalf("同值请求不应写库: total_changes %d -> %d", changesBefore, got)
+		if got := sqliteTotalChanges(t, srv3); got <= changesBefore {
+			t.Fatalf("同值请求应推进版本并写库，total_changes 未增长: %d -> %d", changesBefore, got)
 		}
 		if del := readPushEnvelope(t, gc, 1); del.Main != 4 || del.Sub != 21 {
 			t.Fatalf("同值重推应先 4/21，实得 %d/%d", del.Main, del.Sub)
@@ -308,12 +317,15 @@ func TestMiscHandlerContracts(t *testing.T) {
 		if item == nil || item.Kind != proto.KindObj {
 			t.Fatal("4/22 应带物品树")
 		}
+		if version := treeCreatedVersion(t, item); version <= versionBefore {
+			t.Fatalf("同值请求后 4/22 仍是旧版本：%d -> %d", versionBefore, version)
+		}
 		idx := fieldIdxByCS(item.Class, csItemMarks)
 		if idx < 0 || idx >= len(item.Fields) || u64Of(item.Fields[idx].Num)&1 != 1 {
 			t.Fatalf("4/22 树里的收藏位应为 1（类 %s，idx=%d）", item.Class, idx)
 		}
 
-		// 清位方向：收藏位已是 0 时再点取消，同样不写库但必须补发。
+		// 清位方向：收藏位已是 0 时再点取消，同样推进版本、写库并补发。
 		clear := func(label string, ints ...*proto.Value) {
 			args := append([]*proto.Value{proto.GuidArr([]string{g})}, ints...)
 			if _, ok := hItemSetFlag(miscCtx(sess3, 4, 9, proto.Args524(args...))); !ok {
@@ -336,15 +348,15 @@ func TestMiscHandlerContracts(t *testing.T) {
 		expectResync(3, 4, "真实清位")
 		clearBefore = sqliteTotalChanges(t, srv3)
 		clear("同值清位", proto.U32(0), proto.U32(1), proto.U32(0))
-		if got := sqliteTotalChanges(t, srv3); got != clearBefore {
-			t.Fatalf("同值清位不应写库: total_changes %d -> %d", clearBefore, got)
+		if got := sqliteTotalChanges(t, srv3); got <= clearBefore {
+			t.Fatalf("同值清位应推进版本并写库，total_changes 未增长: %d -> %d", clearBefore, got)
 		}
 		expectResync(5, 6, "同值清位")
-		// 空 flag 请求没有指定目标位，但仍按同值路径补发，保持与规格一致。
+		// 空 flag 请求没有指定目标位，但仍按同值路径推进版本、写库并补发。
 		changesBefore = sqliteTotalChanges(t, srv3)
 		clear("空 flag 同值", proto.U32(0), proto.U32(0), proto.U32(0))
-		if got := sqliteTotalChanges(t, srv3); got != changesBefore {
-			t.Fatalf("空 flag 同值请求不应写库: total_changes %d -> %d", changesBefore, got)
+		if got := sqliteTotalChanges(t, srv3); got <= changesBefore {
+			t.Fatalf("空 flag 同值请求应推进版本并写库，total_changes 未增长: %d -> %d", changesBefore, got)
 		}
 		expectResync(7, 8, "空 flag 同值")
 	})

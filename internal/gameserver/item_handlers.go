@@ -96,14 +96,12 @@ func hItemSetFlag(ctx *Ctx) ([]byte, bool) {
 			}
 			continue // 该类没有标记位字段，或结果无法在线协议中表示
 		}
-		// 截断会改变持久化值，即使低 16 位不变也必须走写库，不能只重推。
+		// 同值也要推进版本并写回：客户端按 GUID 比较版本，沿用旧版本会被跳过，
+		// 修复前已经失步的收藏就无法靠再次点击自愈。截断同样需要写回。
 		if before == after && !truncated {
-			// 位本来就是这个值：不写库，但仍补发一轮 4/21+4/22。客户端丢帧导致
-			// 界面与库失步时，再点一次即可自愈（4/9 本身幂等）。
 			resync++
-			pushGuids = append(pushGuids, row.GUID)
-			continue
 		}
+		bumpCreatedTicks(fields, row.WireClass)
 		fj, jerr := FieldsToJSON(fields)
 		if jerr != nil {
 			ctx.Log.Warn("4/9 标记位序列化失败", "guid", shortGUID(row.GUID), "err", jerr)

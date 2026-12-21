@@ -312,6 +312,8 @@ type sonarSchool struct {
 	fishKey      string
 	gradeWeights [4]float64
 	lines        cachedGradeLines
+	ratio        fishGradeRatioModel
+	scale        float64
 }
 
 func randomSonarSchools(cols, rows int, profile *sonarProfile, rng *rand.Rand) []sonarSchool {
@@ -550,45 +552,11 @@ func sonarTriangularLogRand(rng *rand.Rand, low, high, mode float64) float64 {
 	return sampleLogTriangular(low, high, mode, rng.Float64)
 }
 
-func sonarSampleGradeGrams(rng *rand.Rand, lines cachedGradeLines, grade int64) float64 {
-	var low, high, mode float64
-	switch grade {
-	case 1:
-		if lines.val == nil || *lines.val <= 0 {
-			return 0
-		}
-		q := float64(*lines.val)
-		low, high, mode = math.Max(1, .15*q), .98*q, .45*q
-	case 2:
-		if lines.val == nil || lines.trophy == nil || *lines.trophy <= *lines.val {
-			return 0
-		}
-		q, t := float64(*lines.val), float64(*lines.trophy)
-		low, high, mode = 1.02*q, .98*t, math.Min(1.25*q, .92*t)
-	case 3:
-		if lines.trophy == nil || lines.blue == nil || *lines.blue <= *lines.trophy {
-			return 0
-		}
-		t, b := float64(*lines.trophy), float64(*lines.blue)
-		low, high, mode = 1.02*t, .98*b, math.Min(1.15*t, .92*b)
-	case 4:
-		if lines.blue == nil || *lines.blue <= 0 {
-			return 0
-		}
-		b := float64(*lines.blue)
-		low, high, mode = 1.02*b, 1.60*b, 1.10*b
-	default:
+func sonarSampleGradeGrams(rng *rand.Rand, lines cachedGradeLines, grade int64, scale float64) int64 {
+	if lines.val == nil || lines.trophy == nil || lines.blue == nil {
 		return 0
 	}
-	if high < low {
-		return 0
-	}
-	return sonarTriangularLogRand(rng, low, high, mode)
-}
-
-func sonarSettlementGradeLines(statics [6]int64) cachedGradeLines {
-	val, trophy, blue := statics[0], statics[1], statics[2]
-	return cachedGradeLines{val: &val, trophy: &trophy, blue: &blue}
+	return sampleHuntBandGrams(*lines.val, *lines.trophy, *lines.blue, grade, 1, scale, 0, rng.Float64)
 }
 
 // sonarEchoDepthBand 保证同一鱼群的所有回波围绕学校主深度连续分布；
@@ -601,17 +569,13 @@ func sonarEchoDepthBand(school sonarSchool) (low, high float64) {
 }
 
 func sampleSonarSchoolWeightKg(rng *rand.Rand, school sonarSchool, profile *sonarProfile) float64 {
+	if school.ratio.total > 0 {
+		return float64(school.ratio.sample(rng.Float64)) / 1000
+	}
 	if school.fishKey != "" {
-		grade := sonarGradeFromWeights(rng, school.gradeWeights, false)
-		for attempts := int64(0); attempts < 4; attempts++ {
-			if grams := sonarSampleGradeGrams(rng, school.lines, grade); grams > 0 {
-				return math.Max(.001, grams/1000)
-			}
-			if attempts == 0 {
-				grade--
-				if grade < 1 {
-					break
-				}
+		for grade := sonarGradeFromWeights(rng, school.gradeWeights, false); grade >= 1; grade-- {
+			if grams := sonarSampleGradeGrams(rng, school.lines, grade, school.scale); grams > 0 {
+				return float64(grams) / 1000
 			}
 		}
 	}
@@ -717,14 +681,14 @@ func (s *Server) rosterSonarSchools(ctx context.Context, systemID string, grid s
 		if scale <= 0 {
 			scale = 1
 		}
-		if s.gradeRatioEnabled() {
-			lines := s.cachedSettleStatics(ctx, c, key)
-			ratioLines := sonarSettlementGradeLines(lines)
-			ratioLines.lureSizeCM = lureLengthCM(c)
-			if weights, handled := s.gradeRatioGradeWeights(ratioLines, 1, scale, 0); handled {
-				gradeWeights = weights
-				forceTrophy = false
+		lines := s.ratioLinesForRoll(ctx, key, c)
+		ratio, handled := s.gradeRatioModel(lines, 1, scale, 0)
+		if handled {
+			if ratio.total <= 0 {
+				continue
 			}
+			gradeWeights = ratio.gradeWeights()
+			forceTrophy = false
 		} else if strength := s.effectiveHookSpawnMatchStrength(); strength > 0 && !forceTrophy {
 			compat := s.hookSpawnCompatibilityByGrade(ctx, c, key, scale, 1)
 			applyHookSpawnMatch(&w1, &w2, &w3, &w4, compat, strength)
@@ -755,7 +719,7 @@ func (s *Server) rosterSonarSchools(ctx context.Context, systemID string, grid s
 		schools = append(schools, sonarSchool{
 			centerX: centerX, centerY: centerY, radiusX: radiusX, radiusY: radiusY,
 			depthM: depthM, depthJitterM: depthJitter, fishKey: key,
-			gradeWeights: gradeWeights, lines: sonarSettlementGradeLines(s.cachedSettleStatics(ctx, c, key)),
+			gradeWeights: gradeWeights, lines: lines, ratio: ratio, scale: scale,
 		})
 	}
 	return schools
@@ -845,7 +809,8 @@ func (s *Server) sonarResponse(ctx context.Context, systemID string, c fishRollC
 		return nil, err
 	}
 	if grid, ok := grids[systemID]; ok {
-		if schools := s.rosterSonarSchools(ctx, systemID, grid, profile, c, rng); len(schools) > 0 {
+		if schools := s.rosterSonarSchools(ctx, systemID, grid, profile, c, rng); schools != nil {
+			// 有名册但配置档位均不可达时保留空网格，不能再随机生成禁用档。
 			details := make([]string, 0, len(schools))
 			for _, school := range schools {
 				details = append(details, fmt.Sprintf("%s@%.1fm", school.fishKey, school.depthM))

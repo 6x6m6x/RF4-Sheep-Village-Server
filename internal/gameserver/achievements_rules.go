@@ -52,6 +52,17 @@ type achievementEvent struct {
 	PVALoaded    bool
 	Streak       int64 // 连续上鱼数（player_counters.catch_streak，中断即归零）
 	RareReleased int64 // 累计已放生的稀有鱼条数（player_counters）
+
+	// 集合型成就的累计值，由成功路径装配（achievements_collection.go）：
+	// 这些成就原先没有判定逻辑，缺的就是「用过哪些钓组 / 做过哪些菜」的落库。
+	UsedRigs       map[int64]bool  // 已用钓组类型集合（ach_rig_used:*）
+	CookedRecipes  map[string]bool // 已制作成功的配方集合（ach_cook_made:*）
+	CookSameStreak int64           // 连续做同一道菜的次数（ach_cook_same:本次配方）
+	FeedTiers      map[int64]bool  // 本次制作用的基础料等级集合（1..12，见 achievements_feed_tier.go）
+	// 106/108 浮钓技能解锁型能力（见 achievements_float_skills.go）
+	FloatMastery  float64 // 浮钓技能熟练度（skill.skill_id=1，0..100）
+	SandwichBaits bool    // 浮钓族同一钩上挂 ≥2 种普通饵（三明治）
+	GlowBobber    bool    // 竿上浮漂带 neolnaefemk=true（发光浮标）
 }
 
 type achievementRule struct {
@@ -144,6 +155,74 @@ func cookAtLeast(p float64) func(achievementEvent) bool {
 	return func(ev achievementEvent) bool { return ev.CookPoints >= p }
 }
 
+// 集合型成就的配方族。全部来自 recipe 表 craft_cook_* 的真实配方 ID
+// （见 achievements_collection.go 的 achKnownCookRecipes）。
+var (
+	achCaviarRecipes = achRecipeSet(
+		"craft_cook_caviar_black", "craft_cook_caviar_pike", "craft_cook_caviar_red")
+	achDriedFishRecipes = achRecipeSet(
+		"craft_cook_dry_chehon", "craft_cook_dry_plotva", "craft_cook_dry_taran", "craft_cook_dry_vobla")
+	achSmokedRecipes = achRecipeSet(
+		"craft_cook_smoked_lesh", "craft_cook_smoked_salmon", "craft_cook_smoked_som", "craft_cook_smoked_sudak")
+	achFriedRecipes = achRecipeSet(
+		"craft_cook_fried_bichki", "craft_cook_fried_carp", "craft_cook_fried_karas",
+		"craft_cook_fried_nalim", "craft_cook_fried_potato", "craft_cook_fried_sosiska",
+		"craft_cook_fried_sudak", "craft_cook_fried_zefir")
+	achMeatFishRecipes = achRecipeSet(
+		"craft_cook_baked_potato_w_fish", "craft_cook_kotleti_pike", "craft_cook_grecha_nalim",
+		"craft_cook_makaron_flot", "craft_cook_pelmeni", "craft_cook_raki",
+		"craft_cook_salmon_steak", "craft_cook_shashlik")
+	achSoupRecipes = achRecipeSet(
+		"craft_cook_uha_nalim", "craft_cook_uha_red", "craft_cook_uha_troynaya")
+)
+
+// allRecipesCooked：配方族内每个配方都做过才成立（411-416 全集型）。
+func allRecipesCooked(want map[string]bool) func(achievementEvent) bool {
+	return func(ev achievementEvent) bool {
+		for id := range want {
+			if !ev.CookedRecipes[id] {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// cookSameStreakAtLeast：连续做同一道菜达到 n 次（409）。
+func cookSameStreakAtLeast(n int64) func(achievementEvent) bool {
+	return func(ev achievementEvent) bool { return ev.CookSameStreak >= n }
+}
+
+// allRigsUsed：钓组族内每个类型都上过鱼才成立（901-903）。
+func allRigsUsed(want map[int64]bool) func(achievementEvent) bool {
+	return func(ev achievementEvent) bool {
+		for rt := range want {
+			if !ev.UsedRigs[rt] {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// 901 全浮子钓组 / 902 全纺车竿钓组 / 903 全沉底钓组：族定义取 rigmeta.go
+// 的权威分族——浮钓用 floatRigTypes，纺车用纺车竿(rodType=1)的 rodRigAllowed，
+// 沉底用 bottomRigTypes。海钓族（50-60）不算进来：它是独立玩法，不属于这三条。
+var (
+	achFloatRigs  = intSet(1, 2, 3, 4, 21, 30, 31)
+	achSpinRigs   = intSet(5, 6, 7, 8, 9, 10, 11, 19, 20, 35)
+	achBottomRigs = intSet(12, 13, 14, 15, 16, 17, 18,
+		23, 24, 25, 26, 27, 28, 29, 32, 34)
+)
+
+func intSet(xs ...int64) map[int64]bool {
+	out := make(map[int64]bool, len(xs))
+	for _, x := range xs {
+		out[x] = true
+	}
+	return out
+}
+
 // 每增加一条成就，只加一行：绑定事件 + 一个布尔判断。
 var achievementRules = []achievementRule{
 	// ---- 101-110 浮钓：按 rigmeta.go 的 rigTypeNames ----
@@ -155,6 +234,13 @@ var achievementRules = []achievementRule{
 	{ID: 107, Event: evFishLanded, Check: rigIs(4)},      // 饵鱼浮钓
 	{ID: 109, Event: evFishLanded, Check: rigIs(19, 20)}, // Sbirolino
 	{ID: 110, Event: evFishLanded, Check: rigIs(30)},     // 浮漂发丝（鲤鱼）
+	// 106/108 浮钓技能解锁型能力：熟练度达标 + 对应钓法（三明治多饵 / 发光浮标）。
+	{ID: 106, Event: evFishLanded, Check: func(ev achievementEvent) bool {
+		return ev.FloatMastery >= achSandwichMastery && ev.SandwichBaits
+	}},
+	{ID: 108, Event: evFishLanded, Check: func(ev achievementEvent) bool {
+		return ev.FloatMastery >= achGlowBobberMastery && ev.GlowBobber
+	}},
 
 	// ---- 151-162 路亚 ----
 	{ID: 151, Event: evFishLanded, Check: baitPrefix("spoon", "spinner")},                          // 勺子/旋转饵
@@ -176,7 +262,9 @@ var achievementRules = []achievementRule{
 	{ID: 203, Event: evFishLanded, Check: rigIs(14)},     // in-line
 	{ID: 204, Event: evFishLanded, Check: rodTypeIs(9)},  // PICKER 竿
 	{ID: 205, Event: evFishLanded, Check: rigIs(15)},     // 环型
-	{ID: 206, Event: evFishLanded, Check: rigIs(18)},     // 诱饵笼 FeedRocket
+	// 206「直奔主题：抛掷诱饵笼」文案写的是抛掷动作，抛竿即判，不等上鱼。
+	// 旧版绑 evFishLanded + rigIs(18) 导致抛了诱饵笼没上鱼就不亮。
+	{ID: 206, Event: evCast, Check: rigIs(18)}, // 诱饵笼 FeedRocket（抛投时带 RigType）
 	{ID: 207, Event: evFishLanded, Check: rigIs(16)},     // method
 	{ID: 208, Event: evFishLanded, Check: rigIs(17)},     // 饵鱼底部
 	{ID: 209, Event: evFishLanded, Check: rodTypeIs(11)}, // 鲤鱼竿
@@ -184,7 +272,9 @@ var achievementRules = []achievementRule{
 	// 不是钓组类型，所以不能像 206/211 那样近似成 rigIs；判据是本杆入水确实
 	// 消耗掉一份 PVA 棒，由上鱼事件的装配点从入水扣料回执里带过来。
 	{ID: 210, Event: evFishLanded, Check: func(ev achievementEvent) bool { return ev.PVALoaded }},
-	{ID: 211, Event: evFishLanded, Check: rigIs(23)}, // 测竿 Marker
+	// 211「追踪者：用测竿探查水底」文案是探查动作，抛竿即判，不等上鱼。
+	// 旧版绑 evFishLanded + rigIs(23) 导致抛了测竿探底没上鱼就不亮（同 206）。
+	{ID: 211, Event: evCast, Check: rigIs(23)}, // 测竿 Marker（抛投时带 RigType）
 	{ID: 212, Event: evFishLanded, Check: rigIs(24)}, // 传统发丝
 	{ID: 213, Event: evFishLanded, Check: rigIs(26)}, // Pop-up
 	{ID: 214, Event: evFishLanded, Check: rigIs(25)}, // 雪人
@@ -223,6 +313,19 @@ var achievementRules = []achievementRule{
 
 	// ---- 320 PVA 棒 ----
 	{ID: 320, Event: evCraftOK, Check: recipePrefix("craft_feed_pva_")},
+	// ---- 300-311 供养人 1~12 级：用第 N 级基础成分做诱饵（tier 见 achievements_feed_tier.go）----
+	{ID: 300, Event: evCraftOK, Check: feedTierIs(1)},
+	{ID: 301, Event: evCraftOK, Check: feedTierIs(2)},
+	{ID: 302, Event: evCraftOK, Check: feedTierIs(3)},
+	{ID: 303, Event: evCraftOK, Check: feedTierIs(4)},
+	{ID: 304, Event: evCraftOK, Check: feedTierIs(5)},
+	{ID: 305, Event: evCraftOK, Check: feedTierIs(6)},
+	{ID: 306, Event: evCraftOK, Check: feedTierIs(7)},
+	{ID: 307, Event: evCraftOK, Check: feedTierIs(8)},
+	{ID: 308, Event: evCraftOK, Check: feedTierIs(9)},
+	{ID: 309, Event: evCraftOK, Check: feedTierIs(10)},
+	{ID: 310, Event: evCraftOK, Check: feedTierIs(11)},
+	{ID: 311, Event: evCraftOK, Check: feedTierIs(12)},
 
 	// ---- 350-365 自制路亚（recipe 表 craft_lure_* 161 条按系列前缀）----
 	{ID: 350, Event: evCraftOK, Check: recipePrefix("craft_lure_novg")},                                // 诺夫格勒
@@ -252,6 +355,14 @@ var achievementRules = []achievementRule{
 	{ID: 406, Event: evCraftOK, Check: recipeIs("craft_cook_kotleti_pike")},   // 狗鱼饼
 	{ID: 410, Event: evCraftOK, Check: recipeIs("craft_cook_blini")},          // 煎饼
 	{ID: 417, Event: evCraftOK, Check: recipeIs("craft_cook_sidr")},           // 苹果酒
+	// 409/411-416 连续与全集型：判定源是 achievements_collection.go 记录的制作历史。
+	{ID: 409, Event: evCraftOK, Check: cookSameStreakAtLeast(5)},              // 连续五次煮同一道菜
+	{ID: 411, Event: evCraftOK, Check: allRecipesCooked(achSoupRecipes)},      // 煮三种不同的汤
+	{ID: 412, Event: evCraftOK, Check: allRecipesCooked(achCaviarRecipes)},    // 做各种鱼子酱
+	{ID: 413, Event: evCraftOK, Check: allRecipesCooked(achDriedFishRecipes)}, // 所有鱼类的鱼干
+	{ID: 414, Event: evCraftOK, Check: allRecipesCooked(achSmokedRecipes)},    // 所有烟熏菜
+	{ID: 415, Event: evCraftOK, Check: allRecipesCooked(achFriedRecipes)},     // 各种油炸食品
+	{ID: 416, Event: evCraftOK, Check: allRecipesCooked(achMeatFishRecipes)},  // 各种肉鱼类菜肴
 
 	// ---- 420-422 烹饪技能（skill.points，skill_id=6，上限 100）----
 	{ID: 420, Event: evCraftOK, Check: cookAtLeast(40)},
@@ -267,6 +378,10 @@ var achievementRules = []achievementRule{
 	{ID: 907, Event: evFishKept, Check: distinctBaitsAtLeast(50)},  // 50 种
 	{ID: 908, Event: evFishKept, Check: distinctBaitsAtLeast(10)},  // 10 种鱼饵
 	{ID: 909, Event: evFishKept, Check: distinctBaitsAtLeast(30)},  // 30 种
+	// 901-903 每种浮子/纺车/沉底钓组各钓一条：族定义见上方 ach*Rigs。
+	{ID: 901, Event: evFishLanded, Check: allRigsUsed(achFloatRigs)},
+	{ID: 902, Event: evFishLanded, Check: allRigsUsed(achSpinRigs)},
+	{ID: 903, Event: evFishLanded, Check: allRigsUsed(achBottomRigs)},
 	// 911 大放水! 快逃吧!：累计释放 10 条稀有鱼。稀有沿用全仓口径
 	// grade>=recordTrophyGrade（上星及以上），与 912 的「超级稀有 = 蓝冠」不同。
 	{ID: 911, Event: evFishReleased, Check: func(ev achievementEvent) bool {
@@ -351,18 +466,12 @@ func (s *Server) evaluateAchievements(ctx *Ctx, ev achievementEvent) {
 }
 
 // ============================================================================
-// 留空成就（24 条）= achievement_def 的 130 个 id − 规则表的 106 条。
-// 完整清单与 achievements_registry_test.go 的 unimplementedAchievementIDs 一致：
+// 留空成就：无。130 个 id 全部实装。
 //
-//   106, 108,
-//   300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311,
-//   409, 411, 412, 413, 414, 415, 416,
-//   901, 902, 903
-//
-// 待对应功能落地后，按「绑定事件 + 一个布尔判断」在规则表各补一行即可。
-// 依赖的缺失能力按组说明：
-//
-// 106/108 三明治挂饵、夜光浮标：无「同钩多饵」枚举与发光浮漂标识。
+// 106/108 三明治挂饵、夜光浮标已于 2026-12 实装：它们是浮钓技能树 cat=1 的
+//   解锁型能力（ability_509 unlock_pct=80 / ability_512 unlock_pct=25），判定按
+//   熟练度阈值 + 玩法口径（同一钩 ≥2 种饵 / 浮漂 neolnaefemk=true），见
+//   achievements_float_skills.go。
 //
 // 251/265/266/267/269/270/271/275 红蚯蚓、地龙、水蛭、蛲螂、土蚕、蝼蛄、
 //   水生甲虫、水藻：原先阻挡它们的是「挖饵池不发这些饵」，现已由 baitdig.go 的
@@ -370,20 +479,18 @@ func (s *Server) evaluateAchievements(ctx *Ctx, ev achievementEvent) {
 //   267 成就文本作「蛲螂」、静态库无该名，绑定甲虫类饵料 dorbeetle（蜣螂）；
 //   271 的「水生甲虫」绑定龙虱甲虫 waterbug。
 //
-// 300-311 供养人 1~12 级（共 12 条）：craft_feed_* 配方存在，但没有
-//   「成分等级」概念——recipe.materials_json 无等级列、
-//   item_def.attrs_json 无 tier/level。待服务端实现成分等级数据。
+// 300-311 供养人 1~12 级已于 2026-12 实装：成分等级取静态库 eomaojpappj
+//   （窝料制作技能解锁百分比）的 12 档，覆盖混合物/添加剂/增香剂三类。
+//   判定取制作成功时实际扣掉的原料等级（见 achievements_feed_tier.go）。
 //
-// 409/411/412/413/414/415/416 连续五次同一道菜、三种汤、各种鱼子酱/鱼干/
-//   烟熏菜/油炸食品/肉鱼类菜肴：配方齐备，但无制作历史（txn 只在 note 里
-//   带 recipe=，且可计件产物并堆不产生新行），无法做连续/全集去重。
+// 409/411-416 的制作历史、901-903 的已用钓组集合落在 player_counters
+//   （achievements_collection.go），装配点分别在上鱼成功路径与制作成功路径；
+//   这是可持久化的真判定；历史库没有这些集合记录，统计从本改动上线后开始累计。
 //
-// 901/902/903 每种浮子/纺车/沉底钓组各钓一条：需要「已用钓组集合」持久化，
-//   player_achievements 无集合列。
+// 420-422 技能等级成就在登录档案路径做幂等巡检（achievements_reconcile.go），
+//   覆盖后台改技能点/旧档迁移绕开制作事件的漏判。
 //
-// 912 单次放流已实装。
-//
-// ---- 以下已实装，不属于上面 24 条，仅记录近似判定的已知差距 ----
+// ---- 以下已实装（含 2026-12 补的 300-311/409/411-416/901-903），仅记录近似判定的已知差距 ----
 // 210 抛掷 PVA 棒钓组：PVA 不是钓组类型而是饵料载荷（品类 30），判据取「本杆
 //   入水确实消耗掉一份 PVA 棒」，与 206 抛饵笼/211 测竿的 rigType 近似不同。
 //   局限：只认挂在竿上抛投这一条路径；手动抛投（12/1 手抛）的 PVA 不进本杆

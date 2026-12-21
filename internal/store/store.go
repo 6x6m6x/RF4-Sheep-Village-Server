@@ -340,6 +340,8 @@ var renumberedColumnMigrations = map[string]struct {
 	// 咖啡厅三迁移因上游 00074(fishing_state_pva_ready) 占号改到 00080~00083。
 	// quantity 列可能已由旧 00075 建过，重放时跳过 ALTER（DELETE 在 00081 里照常）。
 	"migrations/00083_cafe_bounty_pool_quantity.sql": {table: "cafe_bounty_pool", columns: []string{"quantity"}},
+	// 00135 CastID：列可能已由上游同号迁移建过（我方独立库重放时），跳过 ALTER 只登记。
+	"migrations/00135_fishing_state_cast_id.sql": {table: "fishing_state", columns: []string{"cast_id"}},
 }
 
 // catchTackleCatBackfillSQL 是 00055 迁移里除 ALTER TABLE 之外的部分（回填 + 索引）。

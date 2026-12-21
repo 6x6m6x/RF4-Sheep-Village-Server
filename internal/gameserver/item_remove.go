@@ -139,7 +139,7 @@ func (s *Server) removeItemsAndRepairRigs(ctx context.Context, uid int64, guids 
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE fishing_state SET
-		gear_guid='', rig_type=0, depth_cm=0, cast_active=0, cast_ts_ns=0, fall_ts_ns=0,
+		gear_guid='', rig_type=0, depth_cm=0, cast_active=0, cast_id='', pva_ready=0, cast_ts_ns=0, fall_ts_ns=0,
 		fall_seen=0, rig_settled=0, tick_seen=0, tick_seq=0, last_anim=0,
 		push_sent=0, hooked=0, resolved=1, pending_json=NULL, bite_at_ns=0
 		WHERE uid=? AND gear_guid<>'' AND NOT EXISTS
@@ -157,6 +157,7 @@ func (s *Server) removeItemsAndRepairRigs(ctx context.Context, uid int64, guids 
 		st.persist.recoverPending, st.persist.recoverCompleted = false, false
 		st.GearGuid, st.RigType, st.DepthCM = "", 0, 0
 		st.CastActive, st.InWater, st.NeedBite = false, false, false
+		st.CastID, st.PVAReady = "", false
 		st.CastTs, st.FallTs, st.BiteAt = time.Time{}, time.Time{}, time.Time{}
 		st.FallSeen, st.RigSettled, st.TickSeen = false, false, false
 		st.TickSeq, st.LastAnim = 0, 0

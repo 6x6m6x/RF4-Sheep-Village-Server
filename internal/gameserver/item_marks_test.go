@@ -9,6 +9,69 @@ import (
 	"rf4server/internal/proto"
 )
 
+// 客户端按 GUID 比较物品版本，4/22 的版本必须比点击前高才能替换缓存。
+func TestItemMarksFavoriteVersion(t *testing.T) {
+	for _, id := range []string{"spinnerbaits_1710", "tele_10012_tl16"} {
+		t.Run(id, func(t *testing.T) {
+			srv, _ := newRigTestServer(t)
+			sess, peer := newTunnelProbe(t, srv)
+			item, err := srv.CreateItem(t.Context(), sess.Userid, id, "backpack", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			guids := []string{item.GUID}
+			singleItem := func(body []byte) *proto.Value {
+				t.Helper()
+				list := decodeTreeValue(t, srv, body)
+				if list.ArgCodeStr() != "61" || list.ArgCount() != 1 ||
+					list.ArgItem(0).Field(fieldIdxByCS(item.WireClass, csGUID)).Hex != item.GUID {
+					t.Fatal("物品列表应只包含目标物品")
+				}
+				return list.ArgItem(0)
+			}
+			details := func() *proto.Value {
+				t.Helper()
+				body, ok := hItemDetails(miscCtx(newProbeSess(srv), 4, 5, probeArgsGuids(guids)))
+				if !ok {
+					t.Fatal("4/5 读取物品详情失败")
+				}
+				return singleItem(body)
+			}
+			prev := treeCreatedVersion(t, details())
+			ops := []uint32{1, 1, 0, 0, 1}
+			for i, op := range ops {
+				call := uint32(i + 1)
+				req := proto.Args524(proto.U32(0), proto.GuidArr(guids), proto.U32(1), proto.U32(op))
+				body, err := proto.EncodeValue(req, srv.Table())
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv.handleEnvelopePayload(sess, proto.BuildRequestEnvelope(call, 4, 9, append(body, 0)))
+				del := awaitPushEnvelope(t, peer)
+				add := awaitPushEnvelope(t, peer)
+				resp := awaitPushEnvelope(t, peer)
+				if del.Main != 4 || del.Sub != 21 || add.Main != 4 || add.Sub != 22 || resp.Marker != -2 || resp.CallID != call {
+					t.Fatalf("第 %d 次操作应依次收到 4/21、4/22 和 4/9 响应", call)
+				}
+				pushed := singleItem(add.Body)
+				version := treeCreatedVersion(t, pushed)
+				if version <= prev {
+					t.Fatalf("收藏 op=%d 后 4/22 仍是旧版本：%d → %d", op, prev, version)
+				}
+				snapshot := snapshotTreeAt(t, resp.Body, 0, item.GUID)
+				for source, tree := range map[string]*proto.Value{"4/22": pushed, "4/9": snapshot, "4/5": details()} {
+					got := treeCreatedVersion(t, tree)
+					marks := tree.Field(fieldIdxByCS(tree.Class, csItemMarks))
+					if got != version || marks.Num == nil || marks.U64()&1 != uint64(op) {
+						t.Fatalf("%s 版本=%d 标记=%d，期望版本=%d 收藏=%d", source, got, marks.U64(), version, op)
+					}
+				}
+				prev = version
+			}
+		})
+	}
+}
+
 // TestSetItemMarksWritesFavoriteBit 收藏标记必须落在 dbgaheblmei（位1）而不是
 // hgaijieklek：客户端星标读前者，写进状态位会表现为「点了收藏没反应」。
 func TestSetItemMarksWritesFavoriteBit(t *testing.T) {

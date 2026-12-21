@@ -25,6 +25,7 @@ const (
 const (
 	fishHuntCompWindowSeconds = 10 * 60
 	fishHuntSpotResetM        = 20.0
+	fishHuntBlueMaxFactor     = 1.60
 )
 
 const (
@@ -88,11 +89,15 @@ func (s *Server) gradeRatioGradeWeights(lines cachedGradeLines, modeMult, scale,
 	if !handled {
 		return [4]float64{}, false
 	}
+	return model.gradeWeights(), true
+}
+
+func (model fishGradeRatioModel) gradeWeights() [4]float64 {
 	var weights [4]float64
 	for i, band := range model.bands {
 		weights[band.grade-1] = model.weights[i]
 	}
-	return weights, true
+	return weights
 }
 
 type fishHuntState struct {
@@ -647,11 +652,13 @@ func (s *Server) hookSpawnCompatibilityByGrade(ctx context.Context, c fishRollCo
 	}
 	lines := s.cachedSettleStatics(ctx, c, key)
 	for grade := int64(1); grade <= 3; grade++ {
-		_, _, mode, ok := huntBandBounds(float64(lines[0]), float64(lines[1]), float64(lines[2]), grade)
+		lo, hi, mode, ok := huntBandBounds(float64(lines[0]), float64(lines[1]), float64(lines[2]), grade)
 		if !ok {
 			continue
 		}
-		weight := int64(math.Round(mode * scale * mult))
+		// 先在基础档内应用饵效，再按全局倍率换算钩型实际承受的重量。
+		scaled := clampFloat(mode*mult, lo, hi) * scale
+		weight := int64(math.Round(math.Min(scaled, huntWeightLimit(lines[2], 0))))
 		compat[grade-1] = hookSpawnCompatibility(weight, c.hook)
 	}
 	return compat
@@ -850,67 +857,55 @@ func chooseHuntGrade(w1, w2, w3, w4 float64, forceTrophy bool) int64 {
 	}
 }
 
-func triangularLog(lo, hi, mode float64) float64 {
-	return sampleLogTriangular(lo, hi, mode, rand.Float64)
-}
-
 func huntBandBounds(q, t, b float64, grade int64) (lo, hi, mode float64, ok bool) {
 	if q <= 0 || t <= q || b <= t {
 		return 0, 0, 0, false
 	}
+	// 小鱼的 2% 间隔可能不足半克，取整后仍须留在本档。
+	upper := func(line float64) float64 { return math.Min(.98*line, line-1) }
 	switch grade {
 	case 1:
-		lo, hi, mode = math.Max(1, .15*q), .98*q, .45*q
+		lo, hi, mode = math.Max(1, .15*q), upper(q), .45*q
 	case 2:
-		lo, hi, mode = 1.02*q, .98*t, math.Min(1.25*q, .92*t)
+		lo, hi, mode = 1.02*q, upper(t), math.Min(1.25*q, .92*t)
 	case 3:
-		lo, hi, mode = 1.02*t, .98*b, math.Min(1.15*t, .92*b)
+		lo, hi, mode = 1.02*t, upper(b), math.Min(1.15*t, .92*b)
 	default:
-		lo, hi, mode = 1.02*b, 1.60*b, 1.10*b
+		lo, hi, mode = 1.02*b, fishHuntBlueMaxFactor*b, 1.10*b
 	}
-	return lo, hi, mode, true
-}
-
-func clampHuntBandWeight(weight, low, high, modeMult, capG float64) float64 {
-	if modeMult > 1 {
-		weight *= math.Min(modeMult, 2)
-	}
-	if weight < low {
-		weight = low
-	}
-	if weight > high {
-		weight = high
-	}
-	if capG > 0 && weight > capG {
-		weight = capG
-	}
-	return weight
+	return lo, hi, mode, hi > lo
 }
 
 func (s *Server) sampleHuntBand(ctx context.Context, key string, grade int64, modeMult, scale, capG float64, c fishRollContext) int64 {
 	lines := s.cachedSettleStatics(ctx, c, key)
-	lo, hi, mode, ok := huntBandBounds(float64(lines[0]), float64(lines[1]), float64(lines[2]), grade)
+	return sampleHuntBandGrams(lines[0], lines[1], lines[2], grade, modeMult, scale, capG, rand.Float64)
+}
+
+func huntWeightLimit(blue int64, capG float64) float64 {
+	if blue > 0 {
+		maxBlue := math.Round(float64(blue) * fishHuntBlueMaxFactor)
+		if capG <= 0 || maxBlue < capG {
+			return maxBlue
+		}
+	}
+	return capG
+}
+
+func sampleHuntBandGrams(q, t, b, grade int64, modeMult, scale, capG float64, next func() float64) int64 {
+	lo, hi, mode, ok := huntBandBounds(float64(q), float64(t), float64(b), grade)
+	if !ok || !(scale > 0 && scale < math.MaxInt64) {
+		return 0
+	}
+	lo, hi, ok = scaledWeightBand(lo, hi, scale, huntWeightLimit(b, capG))
 	if !ok {
 		return 0
 	}
-	if capG > 0 {
-		cap := capG / math.Max(scale, .0001)
-		if cap < lo {
-			return 0
-		}
-		if hi > cap {
-			hi = cap
-		}
-		if mode > hi {
-			mode = hi
-		}
-	}
-	w := triangularLog(lo, hi, mode) * scale
-	if w < 1 {
-		w = 1
-	}
-	w = clampHuntBandWeight(w, lo*scale, hi*scale, modeMult, capG)
-	return int64(math.Round(w))
+	// 饵效移动分布峰值，抽完再乘会把所有超限样本堆到同一克重。
+	// 对数三角采样器把端点视为无效峰值，因此最高取上界内侧。
+	mode *= clampFloat(modeMult, 1, 2) * scale
+	mode = math.Min(mode, math.Nextafter(hi, lo))
+	w := sampleLogTriangular(lo, hi, mode, next)
+	return int64(math.Round(clampFloat(w, lo, math.Nextafter(hi, lo))))
 }
 
 func (s *Server) sampleHuntWeight(ctx context.Context, key string, modeMult, scale, capG float64, c fishRollContext,
@@ -931,24 +926,20 @@ func (s *Server) sampleHuntWeight(ctx context.Context, key string, modeMult, sca
 		applyHookSpawnMatch(&w1, &w2, &w3, &w4, compat, strength)
 		hookMatched = true
 	}
+	lines := s.cachedSettleStatics(ctx, c, key)
 	if capG > 0 {
-		lines := s.cachedSettleStatics(ctx, c, key)
-		if capG/math.Max(scale, .0001) < float64(lines[2]) {
+		baseCap := math.Floor(capG) / scale
+		if baseCap < float64(lines[2]) {
 			w4 = 0
 		}
-		if capG/math.Max(scale, .0001) < float64(lines[1]) {
+		if baseCap < float64(lines[1]) {
 			w3, w4 = 0, 0
 		}
 	}
 	grade := chooseHuntGrade(w1, w2, w3, w4, force)
 	weight := int64(0)
-	selectedGrade := grade
-	for _, candidate := range []int64{grade, 3, 2, 1} {
-		if candidate > grade {
-			continue
-		}
+	for candidate := grade; candidate >= 1; candidate-- {
 		if weight = s.sampleHuntBand(ctx, key, candidate, modeMult, scale, capG, c); weight > 0 {
-			selectedGrade = candidate
 			break
 		}
 	}
@@ -958,19 +949,12 @@ func (s *Server) sampleHuntWeight(ctx context.Context, key string, modeMult, sca
 		if modeMult > 1 {
 			fallbackMult = math.Min(modeMult, 2)
 		}
-		weight = s.sampleWeightDB(ctx, key, fallbackMult, scale, capG, c)
-		selectedGrade = s.rollGradeForRoll(ctx, key, weight, c)
+		weight = s.sampleWeightDB(ctx, key, fallbackMult, scale, huntWeightLimit(lines[2], capG), c)
 	}
-	lines := s.cachedSettleStatics(ctx, c, key)
-	if weight > 0 && lines[2] > 0 {
-		if maxBlue := int64(math.Round(float64(lines[2]) * 1.60)); weight > maxBlue {
-			weight = maxBlue
-		}
+	if weight <= 0 {
+		return 0, 0, readiness, hookMatched
 	}
-	if capG > 0 && weight > int64(capG) {
-		weight = int64(capG)
-	}
-	return weight, selectedGrade, readiness, hookMatched
+	return weight, gradeFromLines(&lines[0], &lines[1], &lines[2], weight), readiness, hookMatched
 }
 
 func (s *Server) recordHuntBite(ctx context.Context, h *fishHuntState) {

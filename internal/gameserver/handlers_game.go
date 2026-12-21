@@ -32,6 +32,8 @@ func hProfile(ctx *Ctx) ([]byte, bool) {
 	ctx.Sess.Srv.ensureDeckLaminatePoints(ctx.Sess.pushCtx(), ctx.Sess.Userid)
 	// 稀有鱼 / 超级稀有鱼鱼种数里程碑：覆盖离线期间跨档与历史存档，幂等。
 	pushRarityMilestoneItems(ctx.Sess, ctx.Sess.Srv.ensureRarityMilestones(ctx.Sess.pushCtx(), ctx.Sess.Userid))
+	// 技能等级成就（420-422）巡检：覆盖后台改技能点/旧档迁移绕开制作事件的漏判，幂等。
+	ctx.Sess.Srv.ensureSkillLevelAchievements(ctx)
 	p, err := ctx.Sess.Srv.BuildProfile307W(ctx.Sess.pushCtx(), ctx.Sess.Userid,
 		ctx.Sess.Srv.profileClockBase(ctx.Sess.pushCtx(), ctx.Sess.Userid))
 	if err != nil {
@@ -1127,7 +1129,12 @@ func hCast(ctx *Ctx) ([]byte, bool) {
 	}
 	// 抛投事件交给成就规则判断一次；2/8 弹窗排在 800 应答之后。
 	// 距离用 castM：与资格判定（st.CastM）同一个值，避免成就与资格两套口径。
-	srv.evaluateAchievements(ctx, achievementEvent{Kind: evCast, DistanceM: castM})
+	// RigType 一并带上：206「抛掷诱饵笼」等文案写「抛掷」的成就应抛竿即判，
+	// 不必等上鱼（旧版绑 evFishLanded 导致抛了诱饵笼没上鱼就不亮）。
+	st.mu.Lock()
+	castRigType := st.RigType
+	st.mu.Unlock()
+	srv.evaluateAchievements(ctx, achievementEvent{Kind: evCast, DistanceM: castM, RigType: castRigType})
 	return body, true
 }
 
