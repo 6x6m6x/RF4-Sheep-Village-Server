@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -80,7 +81,22 @@ const baitTailMinFishSamples = 100
 // 提高它会让兴趣直接贴到 0.1 上限、技能失效，所以集中度问题不从这里改。
 const legalAlternativeShare = 0.05
 
+// ruleNameCache 缓存鱼名/饵名的归一化结果。ruleName 是纯函数：输入相同
+// 输出恒定，且 ruleVariantRune 只在包初始化时写入、运行时从不改动。查鱼助手
+// 一次查询要对名册每条鱼反复归一化（profile 里 strings.Map 占两位数百分比），
+// 缓存后同一名字只算一次，不改变任何结果。
+var ruleNameCache sync.Map // map[string]string
+
 func ruleName(s string) string {
+	if v, ok := ruleNameCache.Load(s); ok {
+		return v.(string)
+	}
+	v := normalizeRuleName(s)
+	ruleNameCache.Store(s, v)
+	return v
+}
+
+func normalizeRuleName(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch r {
 		case '\ufeff', '(', ')', '（', '）':

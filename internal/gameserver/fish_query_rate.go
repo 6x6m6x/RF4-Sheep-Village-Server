@@ -55,8 +55,13 @@ func meanBiteDelay(cfg biteDelaySettings, lure bool, weather, speed, lmin, lmax,
 	return sum / (lmax - lmin)
 }
 
-func (s *Server) fishQueryMeanDelay(st *FishState, weather fishingWeather, at time.Time, pace fishPaceState) float64 {
-	cfg := s.effectiveBiteDelaySettings(st)
+func (s *Server) fishQueryMeanDelay(st *FishState, weather fishingWeather, at time.Time, pace fishPaceState, queryCaches ...fishRollContext) float64 {
+	var cfg biteDelaySettings
+	if len(queryCaches) > 0 {
+		cfg = s.cachedBiteDelaySettingsForQuery(queryCaches[0], st)
+	} else {
+		cfg = s.effectiveBiteDelaySettings(st)
+	}
 	if cfg.fixed > 0 {
 		return meanBiteDelay(cfg, false, 1, 1, 0, 0, 0)
 	}
@@ -94,7 +99,7 @@ func (s *Server) fishQueryPaceState(ctx context.Context, c fishRollContext, st *
 		// fishQueryMotion 的 drift/jig 口径（查询不知道玩家实际手法，st.LureAction
 		// 即该假设）；路亚类型按候选饵实时加载，读不到按 ""（动作分中性）。
 		lureType := ""
-		if lure, ok := s.loadLureAttributes(ctx, st.Bait); ok && lure.TypeID != lureTypeAttraction {
+		if lure, ok := s.cachedLureAttributes(ctx, c, st.Bait); ok && lure.TypeID != lureTypeAttraction {
 			lureType = lure.Type
 		}
 		pace = s.paceLureStateFor(score, lureType, st.LureAction, 1)

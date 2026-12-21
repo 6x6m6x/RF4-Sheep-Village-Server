@@ -553,6 +553,28 @@ type biteDelaySettings struct {
 	lureMax  float64
 }
 
+// cachedBiteDelaySettingsForQuery 仅供查鱼助手使用：按地点缓存咬钩延迟设置。
+// 一次 QueryFish 内地图不变，海图 6 个落点原本每点都查 ResolveStatLoc +
+// GetFishBiteSetting 两次 DB，这里合并成一次。c.cache 为 nil 时退回直查。
+// 生产判鱼仍走 effectiveBiteDelaySettings，不受缓存影响、后台改设置立即生效。
+func (s *Server) cachedBiteDelaySettingsForQuery(c fishRollContext, st *FishState) biteDelaySettings {
+	cache := rollCache(c)
+	if cache == nil || st == nil || st.Loc == "" {
+		return s.effectiveBiteDelaySettings(st)
+	}
+	cache.mu.Lock()
+	if v, ok := cache.biteDelayCfg[st.Loc]; ok {
+		cache.mu.Unlock()
+		return v
+	}
+	cache.mu.Unlock()
+	cfg := s.effectiveBiteDelaySettings(st)
+	cache.mu.Lock()
+	cache.biteDelayCfg[st.Loc] = cfg
+	cache.mu.Unlock()
+	return cfg
+}
+
 func (s *Server) effectiveBiteDelaySettings(st *FishState) biteDelaySettings {
 	cfg := biteDelaySettings{
 		fixed:    s.tunableF("bite_delay_fixed", 0),

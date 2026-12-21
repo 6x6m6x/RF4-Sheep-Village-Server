@@ -69,6 +69,33 @@ type fishingRollCache struct {
 	gbFishDiet           map[string]map[string]float64
 	speciesMinG          map[string]int64
 	speciesMinGLoaded    map[string]bool
+	// lureAttrs 缓存拟饵属性：item_def/item_catalog 是静态道具表，一次查询内
+	// 同一饵 id 属性不变。海图查询在多个落点间反复解析同一批拟饵，加缓存避免
+	// 每落点重查 DB + 重做字符串归一化（profile 显示这是主要热点之一）。
+	lureAttrs map[string]cachedLureAttribute
+	// spotPrefs 按 (地点, 声呐区号) 复用钓点观测；spot_fish 是静态观测表。
+	spotPrefs map[spotPrefCacheKey]cachedSpotPreference
+	// biteDelayCfg 按地点缓存咬钩延迟设置。查鱼助手在海图多落点间反复解析
+	// 同一地图的 bite 设置；ResolveStatLoc + GetFishBiteSetting 每落点查两次 DB，
+	// profile 显示是优化后最大的单点热点。查询级缓存不影响生产路径的热更新。
+	biteDelayCfg map[string]biteDelaySettings
+}
+
+type cachedLureAttribute struct {
+	attr lureAttributes
+	ok   bool
+}
+
+// spotPrefCacheKey 让钓点观测按 (地点, 声呐区号) 复用：海图多个落点可能落在
+// 同一标注区，spot_fish 是静态观测表，一次查询内不变。
+type spotPrefCacheKey struct {
+	loc  string
+	spot int
+}
+
+type cachedSpotPreference struct {
+	pref map[string]float64
+	ok   bool
 }
 
 func newFishingRollCache() *fishingRollCache {
@@ -88,6 +115,9 @@ func newFishingRollCache() *fishingRollCache {
 		gbFishDiet:        map[string]map[string]float64{},
 		speciesMinG:       map[string]int64{},
 		speciesMinGLoaded: map[string]bool{},
+		lureAttrs:         map[string]cachedLureAttribute{},
+		spotPrefs:         map[spotPrefCacheKey]cachedSpotPreference{},
+		biteDelayCfg:      map[string]biteDelaySettings{},
 	}
 }
 

@@ -105,7 +105,7 @@ func (s *Server) prepareFishRollRuntime(ctx context.Context, c *fishRollContext,
 		*c.audit = fishRollAudit{statLoc: statLoc, runtime: c.runtime}
 	}
 	if c.runtime.spotPref == nil {
-		c.runtime.spotPref, c.runtime.spotData = s.loadFishSpotPreference(ctx, statLoc, c)
+		c.runtime.spotPref, c.runtime.spotData = s.cachedFishSpotPreference(ctx, statLoc, c)
 	}
 	// 拟饵属性必须跟当前这组饵对应：rollFishForRig 会逐钩换 c.baits，
 	// 只按 lureKnown 算一次会让后续钩位继续沿用第一钩的拟饵。
@@ -119,7 +119,7 @@ func (s *Server) prepareFishRollRuntime(ctx context.Context, c *fishRollContext,
 			var lure lureAttributes
 			lureKnown := false
 			for _, id := range c.baits {
-				item, ok := s.loadLureAttributes(ctx, id)
+				item, ok := s.cachedLureAttributes(ctx, *c, id)
 				if !ok || item.TypeID == lureTypeAttraction {
 					continue
 				}
@@ -170,6 +170,28 @@ func fnvHash(s string) uint64 {
 
 // loadFishSpotPreference 按已定位的挪威海攻略钓点读取渔获观测。
 // 缺少图上标深的定位证据或只有内陆网格文本（如 "67:57"）时保持中性。
+// cachedFishSpotPreference 按 (地点, 声呐区号) 复用钓点观测。key 取
+// c.runtime.guideSpot（由落点坐标算出），同一标注区多落点共享一次 DB 查询；
+// c.cache 为 nil 时退化为直查，保持旧行为。
+func (s *Server) cachedFishSpotPreference(ctx context.Context, statLoc string, c *fishRollContext) (map[string]float64, bool) {
+	cache := rollCache(*c)
+	if cache == nil || c.runtime == nil {
+		return s.loadFishSpotPreference(ctx, statLoc, c)
+	}
+	key := spotPrefCacheKey{loc: statLoc, spot: c.runtime.guideSpot}
+	cache.mu.Lock()
+	if v, ok := cache.spotPrefs[key]; ok {
+		cache.mu.Unlock()
+		return v.pref, v.ok
+	}
+	cache.mu.Unlock()
+	pref, ok := s.loadFishSpotPreference(ctx, statLoc, c)
+	cache.mu.Lock()
+	cache.spotPrefs[key] = cachedSpotPreference{pref: pref, ok: ok}
+	cache.mu.Unlock()
+	return pref, ok
+}
+
 func (s *Server) loadFishSpotPreference(ctx context.Context, statLoc string, c *fishRollContext) (map[string]float64, bool) {
 	out := map[string]float64{}
 	if s == nil || s.DB == nil || statLoc == "" || c == nil || c.runtime == nil ||
@@ -335,6 +357,26 @@ func lureTypeBaseline(typeID int64) (dive, reflectivity, vibration float64) {
 		return .78, .35, .20
 	}
 	return 0, 0, 0
+}
+
+// cachedLureAttributes 在一次查鱼/判鱼会话内复用拟饵属性。c.cache 为 nil 时
+// 退化为直查（与旧行为一致），保证单测里直接调用 loadLureAttributes 不受影响。
+func (s *Server) cachedLureAttributes(ctx context.Context, c fishRollContext, id string) (lureAttributes, bool) {
+	cache := rollCache(c)
+	if cache == nil {
+		return s.loadLureAttributes(ctx, id)
+	}
+	cache.mu.Lock()
+	if v, ok := cache.lureAttrs[id]; ok {
+		cache.mu.Unlock()
+		return v.attr, v.ok
+	}
+	cache.mu.Unlock()
+	attr, ok := s.loadLureAttributes(ctx, id)
+	cache.mu.Lock()
+	cache.lureAttrs[id] = cachedLureAttribute{attr: attr, ok: ok}
+	cache.mu.Unlock()
+	return attr, ok
 }
 
 // lureCoreForGear 取竿上当前装配拟饵的名义泳层（DiveDepth）与类型名。

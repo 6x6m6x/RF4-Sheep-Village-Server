@@ -238,9 +238,9 @@ func (s *Server) QueryFish(ctx context.Context, req FishQueryRequest) (*FishQuer
 		if pace.Known {
 			plan.Chance = clampFloat(plan.Chance*pace.probForRig(rig), 0, 1)
 		}
-		delay := s.fishQueryMeanDelay(state, w, at, pace)
+		delay := s.fishQueryMeanDelay(state, w, at, pace, c)
 		if pace.Known && !rigTypeLureFamily[rig] {
-			if cfg := s.effectiveBiteDelaySettings(state); cfg.fixed <= 0 {
+			if cfg := s.cachedBiteDelaySettingsForQuery(c, state); cfg.fixed <= 0 {
 				delay = s.meanPaceStandardDelay(cfg, s.weatherBiteDelayFactor(state, w, at),
 					bonus.BiteSpeed, pace.Factor, pace.Tier, pace.Ground, marineRigType(rig))
 			}
