@@ -131,7 +131,7 @@ func main() {
 	appCtx, appCancel := context.WithCancel(context.Background())
 	app := &app{
 		cfg: cfg, cfgPath: *configPath, log: panelLogger{f: launcherLog}, ctx: appCtx, cancel: appCancel,
-		trayColor: 3, trayTip: "fish-localserver 本地服务器", // 3=灰（初始化中）
+		trayColor: 3, trayTip: "RF4羊村服 本地服务器", // 3=灰（初始化中）
 		updates: updatecheck.New(updatecheck.DefaultSources, updateStateFile),
 	}
 	defer app.closeAdmin()
@@ -286,8 +286,8 @@ var (
 
 func (a *app) onTrayReady() {
 	systray.SetIcon(iconColor(3)) // 初始灰色由状态回调刷新
-	systray.SetTitle("fish-localserver")
-	systray.SetTooltip("fish-localserver 本地服务器")
+	systray.SetTitle("RF4羊村服")
+	systray.SetTooltip("RF4羊村服 本地服务器")
 
 	mItemPanel = systray.AddMenuItem("打开控制中心", "进程状态、日志与游戏管理")
 	mItemAdmin = systray.AddMenuItem("打开管理后台", "直接进入统一控制中心的管理页面")
@@ -354,11 +354,11 @@ func updateTrayIcon(a *app) {
 	a.adminMu.RUnlock()
 	switch {
 	case running == 2 && adminReady:
-		a.setTray(0, "fish-localserver：全部就绪") // 绿
+		a.setTray(0, "RF4羊村服：全部就绪") // 绿
 	case running > 0 || adminReady:
-		a.setTray(1, fmt.Sprintf("fish-localserver：%d/2 游戏服务，管理后台=%v", running, adminReady)) // 黄
+		a.setTray(1, fmt.Sprintf("RF4羊村服：%d/2 游戏服务，管理后台=%v", running, adminReady)) // 黄
 	default:
-		a.setTray(2, "fish-localserver：已停止") // 红
+		a.setTray(2, "RF4羊村服：已停止") // 红
 	}
 }
 
