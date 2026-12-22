@@ -58,7 +58,8 @@ type Session struct {
 	fishPushAt   time.Time
 
 	stateMu      sync.Mutex
-	state        map[string]any // 会话级业务状态（选图、抛竿状态等）
+	state        map[string]any       // 会话级业务状态（选图、抛竿状态等）
+	castSupplies map[string][]rigComp // stateMu 保护。按竿保留本杆已扣的小药/PVA 显示引用，本杆结束才移除（978）
 	weatherMu    sync.RWMutex
 	weatherPlans map[string]fishingWeatherPlan
 	happyMu      sync.RWMutex

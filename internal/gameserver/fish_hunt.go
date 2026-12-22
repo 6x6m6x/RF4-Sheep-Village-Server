@@ -313,7 +313,7 @@ type marineFishTraits struct {
 // marineTraits 是海图 v1 的鱼群习性代理值。现有生态表没有单独的社会性字段，
 // 先用活动度、攻击性、水层和稀有度推导，后续可由后台覆盖。
 func (s *Server) marineTraits(ctx context.Context, key string, c fishRollContext) marineFishTraits {
-	p := s.cachedFishEcology(ctx, c, key)
+	p := s.effectiveFishEcology(ctx, c, key)
 	activity := clampFloat(p.Activity, .5, 1.5)
 	aggression := clampFloat(p.Aggression, .5, 1.5)
 	layer := clampFloat(p.LayerPref, 0, 1)

@@ -39,7 +39,8 @@ const (
 )
 
 type gearBreakOutcome struct {
-	OverloadProtected bool // 取消破坏，不生成成功断件响应或改变当前鱼
+	retiredSupplies   []string // 本杆结束后仅清理客户端小药/PVA 图标，不计入断件损失
+	OverloadProtected bool     // 取消破坏，不生成成功断件响应或改变当前鱼
 	LineBroken        bool
 	ReelDamaged       bool
 	ReelBroken        bool // 轮子耐久本次被打到 0：已损坏，须修理才能再抛投。

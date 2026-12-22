@@ -14,11 +14,10 @@ package gameserver
 //
 // 缺口（qGapCounted，恒返回空键、保留静态分母，不造假进度）：
 //   - 「以下/所列/指定/下列水域」名单不在文案里：12603 13602 13603 14703 15603 16002
-//     16103 17202 17302 17501 17602 17603 18302 18703 19101 19103 19202 19301
-//     19603 20002 20101 20102 20104 20203。
-//   - 「下列鱼种/四个鱼类/6 种鱼类」名单未知：12401 12403 16401 20401。
+//     16103 17202 17302 17501 17602 17603 18302 18703。
+//   - 「下列鱼种/四个鱼类/6 种鱼类」名单未知：12401 12403 16401。
 //   - 累计总重 30 公斤需重量累加计数器，现有集合长度机制不支持：13502 17502。
-//   - 渔线轮尺寸字段未确认，且唯一需要它的 19603 水域名单本就未知：整体留空。
+//   - 九周年分支 19/20 的 11 条原缺口已按 4.0.25034 的 28/1 规则表补齐（见 qualification_anniversary.go）。
 
 // 活动任务水域 key（loc_alias 实测）。
 const (
@@ -46,17 +45,15 @@ const (
 // 分母让面板正常显示 0/N。缺失信号见文件头与各任务注释，补齐后替换为真过滤。
 func qGapCounted(qualificationEvent) string { return "" }
 
-// eventGapRuleIDs 是 30 条缺口任务（Counted=qGapCounted）。这些任务当前没有任何
-// 能推进进度的事件，若下发到面板会表现为永久 0/N，故 eventTaskList 跳过它们、
+// eventGapRuleIDs 是仍无真实信号的缺口任务（Counted=qGapCounted）。这些任务当前
+// 没有任何能推进进度的事件，若下发到面板会表现为永久 0/N，故 eventTaskList 跳过它们、
 // 不作为可完成任务下发；规则表仍保留注册，待真实信号补齐后替换 qGapCounted
-// 并从本表移除即可开放。追踪见 issue #379。
+// 并从本表移除即可开放。追踪见 issue #379。九周年 11 条已补齐，从本表移除。
 var eventGapRuleIDs = map[int64]bool{
 	12401: true, 12403: true, 12603: true, 13502: true, 13602: true, 13603: true,
 	14703: true, 15603: true, 16002: true, 16103: true, 16401: true,
 	17202: true, 17302: true, 17501: true, 17502: true, 17602: true, 17603: true,
-	18302: true, 18703: true, 19101: true, 19103: true, 19202: true,
-	19301: true, 19603: true, 20002: true, 20101: true, 20102: true, 20104: true,
-	20203: true, 20401: true,
+	18302: true, 18703: true,
 }
 
 // 活动任务竿型限制（celffbjpmma）；未收录=任意竿型。与 5007.Idx5 同源。
@@ -75,7 +72,7 @@ var eventRodTypes = map[int64][]int64{
 	17201: {3}, 17302: {3}, 17402: {3}, 17501: {1, 2},
 	18001: {1, 2}, 18401: {1, 2}, 18402: {3}, 18403: {3}, 18503: {3},
 	18602: {1, 2}, 18603: {1, 2, 3}, 18802: {3}, 18902: {1, 2},
-	19201: {3}, 19202: {1, 2}, 19303: {1, 2}, 19603: {9, 10, 11},
+	19201: {3}, 19202: {1, 2}, 19303: {1, 2},
 	20103: {3}, 20104: {1, 2}, 20201: {9, 10, 11}, 20403: {3},
 }
 
@@ -97,7 +94,7 @@ var eventRigClass = map[int64]int64{
 	12501: 2, 12601: 2, 13401: 3, 13503: 2, 14003: 3, 14203: 3,
 	14501: 2, 14701: 2, 15103: 2, 15202: 2, 15203: 3, 15303: 2,
 	16501: 3, 17102: 1, 17401: 3, 17503: 1, 18002: 1, 18003: 3,
-	18102: 1, 18702: 3, 19001: 1, 19202: 2, 19203: 3, 19303: 2,
+	18102: 1, 18702: 3, 19001: 1, 19203: 3, 19303: 2, 19603: 3,
 	20501: 3,
 }
 
@@ -397,17 +394,17 @@ var eventQualificationRules = []qualificationRuleDef{
 	{ID: 19002, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocVyunok), qSpeciesIn("gudgeon"), qWeightAtLeast(80))},
 	{ID: 19003, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocBelaya), qSpeciesIn("sig_p"), qWeightAtLeast(300))},
 	// 19101 缺口：「以下水域」名单未知（红蚓=muckworm 红蚯蚓，待实机核对）。
-	{ID: 19101, Event: qevFishLanded, Counted: qGapCounted},
+	anniversaryRule(19101),
 	{ID: 19102, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocBelaya), qSpeciesIn("perch"), qWeightAtLeast(1000))},
 	// 19103 缺口：「以下水域」名单未知。
-	{ID: 19103, Event: qevFishLanded, Counted: qGapCounted},
+	anniversaryRule(19103),
 	// 19201 树皮甲虫幼虫=scolytinae。
 	{ID: 19201, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocOstrog, evLocElk), qBaitPrefix("scolytinae"))},
 	// 19202 缺口：「以下水域」名单未知（带须铅头钩=rig 35）。
-	{ID: 19202, Event: qevFishLanded, Counted: qGapCounted},
+	anniversaryRule(19202),
 	{ID: 19203, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocMedvezhye), qBottomRig(), qBaitClassIn(13))},
 	// 19301 缺口：「以下水域」名单未知。
-	{ID: 19301, Event: qevFishLanded, Counted: qGapCounted},
+	anniversaryRule(19301),
 	{ID: 19302, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocMedvezhye, evLocOstrog), qSpeciesIn("tench", "g_tench"), qWeightAtLeast(1200))},
 	{ID: 19303, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocVolkhov), qLight(), qJigRig())},
 	{ID: 19401, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocKuori), qLineStrengthAtMost(5))},
@@ -420,29 +417,29 @@ var eventQualificationRules = []qualificationRuleDef{
 	{ID: 19601, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocVolkhov), qSpeciesIn("l_salmon"), qWeightAtLeast(4000))},
 	{ID: 19602, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocSevDon), qSpeciesIn("shemaya_cha"), qWeightAtLeast(250))},
 	// 19603 缺口：「以下水域」名单未知 + 渔线轮尺寸字段未确认。
-	{ID: 19603, Event: qevFishLanded, Counted: qGapCounted},
+	anniversaryRule(19603),
 
 	// ---- 分支 20 IX EXTRA（23）----
 	{ID: 20001, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocBelaya), qBaitClassIn(2, 7), qWeightAtLeast(1200))},
 	// 20002 缺口：「以下水域」名单未知。
-	{ID: 20002, Event: qevFishLanded, Counted: qGapCounted},
+	anniversaryRule(20002),
 	{ID: 20003, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocKuori), qMediumLightOrLight(), qSpeciesIn("riv_brown_trout", "sevan_trout", "riv_rb_trout", "gc_smelt"))},
 	// 20101 缺口：「以下水域」名单未知（圆腹雅罗鱼 >=2kg 或诸子鲦 >=3kg）。
-	{ID: 20101, Event: qevFishLanded, Counted: qGapCounted},
+	anniversaryRule(20101),
 	// 20102 缺口：同 20101。
-	{ID: 20102, Event: qevFishLanded, Counted: qGapCounted},
+	anniversaryRule(20102),
 	{ID: 20103, Event: qevFishLanded, Counted: qCountSpecies(qLineStrengthAtMost(2))},
 	// 20104 缺口：「以下水域」名单未知。
-	{ID: 20104, Event: qevFishLanded, Counted: qGapCounted},
+	anniversaryRule(20104),
 	{ID: 20201, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocSura, evLocSevDon), qSpeciesIn("c_nase"), qWeightAtLeast(500))},
 	{ID: 20202, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocSevDon), qSpeciesIn("rudd"), qWeightAtLeast(800))},
 	// 20203 缺口：「以下任意水域」名单未知。
-	{ID: 20203, Event: qevFishLanded, Counted: qGapCounted},
+	anniversaryRule(20203),
 	{ID: 20301, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocElk), qSpeciesIn("fwdrum"), qWeightAtLeast(4000))},
 	{ID: 20302, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocMedvezhye, evLocSura), qWeightAtLeast(5000))},
 	{ID: 20303, Event: qevFishLanded, Counted: qCountSingle(qLocLevelIn(evLocSevDon), qSpeciesIn("asp"), qWeightAtLeast(5000))},
 	// 20401 缺口：「下列四个鱼类」名单未知。
-	{ID: 20401, Event: qevFishLanded, Counted: qGapCounted},
+	anniversaryRule(20401),
 	{ID: 20402, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocElk), qSpeciesIn("s_bass", "hs_bass"))},
 	{ID: 20403, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocSevDon), qWeightAtMost(100))},
 	{ID: 20501, Event: qevFishLanded, Counted: qCountSpecies(qLocLevelIn(evLocMedvezhye), qBottomRig())},

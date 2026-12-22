@@ -298,14 +298,8 @@ func (r *settleXpResult) freshSkillGain(extras ...*settleXpResult) float64 {
 func (s *Server) buildSettle813(ctx context.Context, uid int64, f *RolledFish, r *settleXpResult) *proto.Value {
 	statics := s.settleStatics(ctx, f.Species)
 	f4 := int64(float64(statics[4]) * (0.9 + rand.Float64()*0.2)) // 向下取整
-	// 813.f7 是该鱼银价（分），由单位重量价格计算。
-	_, silverRate := 0.4, 0.0
-	if rate, ok := valueRates[vgKey{f.Species, f.Grade}]; ok {
-		silverRate = rate[1]
-	} else if f.Grade >= 2 {
-		silverRate = 0.1
-	}
-	silverCents := int64(math.Round(silverRate * math.Max(1, float64(f.WeightG))))
+	// 813.f7(iageilabecd) 客户端在结算弹窗「放生」按钮旁显示成 "+xx XP"，
+	// 是放生可得经验预览，不是银币分。用结算经验 × release_xp_ratio，与实际入账一致。
 
 	// 310 经验块：f0=总经验，f1=升级数，f2=钓法大类，f3=熟练度增量，f6=加成分解。
 	// 重放回执只还原事实，不能再次触发熟练度提示；满级后尤其会误弹旧的 +0.x = 100%。
@@ -354,6 +348,15 @@ func (s *Server) buildSettle813(ctx context.Context, uid int64, f *RolledFish, r
 		6: bonuses,
 	})
 	keep25 := s.buildPending25(f, s.fishingStateForFish(uid, f), s.currentLevel(uid))
+	// 鱼卡 f14 必须与 obj310.f0（r.totalXP，含 xp_gain/会员/加成）同口径，
+	// 否则重放路径可能显示旧的裸经验值。f14 是 U16，防溢出回绕。
+	if r.totalXP > 0 {
+		xpForCard := r.totalXP
+		if xpForCard > 0xffff {
+			xpForCard = 0xffff
+		}
+		keep25.Fields[14].Num = ptrU64(uint64(xpForCard))
+	}
 	// ndiejnnioni.f0..f6 必须按 U32 克重编码；写成 F32 位型会导致客户端显示错误。
 	return wiregen.MustMakeObj("ndiejnnioni", map[int]*proto.Value{
 		0: proto.U32(uint32(statics[0])),
@@ -363,7 +366,7 @@ func (s *Server) buildSettle813(ctx context.Context, uid int64, f *RolledFish, r
 		4: proto.U32(uint32(f4)),
 		5: proto.U32(uint32(statics[5])),
 		6: proto.U32(uint32(r.prevBest)),
-		7: proto.U64(uint64(silverCents)),
+		7: proto.U64(uint64(releaseXPForCard(s, r.totalXP))), // 放生经验预览，不是银币分
 		8: obj310,
 		9: keep25,
 	})

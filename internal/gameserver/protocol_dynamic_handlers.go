@@ -406,6 +406,8 @@ func (s *Server) applyGearBreakState(ctx *Ctx, st *FishState, outcome *gearBreak
 	}
 	pending := st.Pending
 	if !outcome.KeepFight {
+		// 本杆结束：取走小药/PVA 显示引用（978），断件推送时一并清图标。
+		outcome.retiredSupplies = ctx.Sess.takeCastSupplies(st.GearGuid)
 		st.Pending = nil
 		st.CastActive = false
 		st.Hooked = false
@@ -448,6 +450,9 @@ func (s *Server) pushGearBreakVisuals(ctx *Ctx, outcome *gearBreakOutcome) {
 		syncGUIDs = append(syncGUIDs, g)
 	}
 	ctx.Sess.Push4_22Items(syncGUIDs)
+	if len(outcome.retiredSupplies) > 0 {
+		ctx.Sess.Push4_21(outcome.retiredSupplies)
+	}
 	switch {
 	case outcome.KeepFight:
 		// 官服断轮：鱼还咬着钩，只是收不动线。
@@ -556,9 +561,10 @@ func hRodCutLine(ctx *Ctx) ([]byte, bool) {
 		"removed", len(outcome.RemovedGUIDs))
 	removed := append([]string(nil), outcome.RemovedGUIDs...)
 	stackRefresh := append([]string(nil), outcome.StackRefreshGUIDs...)
+	retired := ctx.Sess.takeCastSupplies(rodGUID)
 	ctx.AfterResponse(func() {
-		if len(removed) > 0 {
-			ctx.Sess.Push4_21(removed)
+		if len(removed)+len(retired) > 0 {
+			ctx.Sess.Push4_21(append(removed, retired...))
 		}
 		if len(stackRefresh) > 0 {
 			// 与正常吃饵一致：4/22 只推变更的背包堆，不能夹带全套竿线。

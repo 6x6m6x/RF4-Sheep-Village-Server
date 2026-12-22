@@ -659,7 +659,7 @@ func (s *Server) rosterSonarSchools(ctx context.Context, systemID string, grid s
 		}
 		weights[idx] = 0
 
-		eco := s.cachedFishEcology(ctx, c, key)
+		eco := s.effectiveFishEcology(ctx, c, key)
 		layerMin := math.Max(0, math.Min(1, eco.LayerMin))
 		layerPref := math.Max(0, math.Min(1, eco.LayerPref))
 		layerMax := math.Max(0, math.Min(1, eco.LayerMax))

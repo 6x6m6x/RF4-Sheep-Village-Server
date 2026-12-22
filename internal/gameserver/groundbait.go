@@ -960,11 +960,19 @@ func (s *Server) applyGroundbaitWeight(ctx context.Context, c *fishRollContext, 
 	}
 	S := s.groundbaitStrength(st.units)
 	P := s.groundbaitOverdoseP(st.units)
+	// PR987：按窝料真实配方的原料占比微调鱼种加成。窝效底数、商品先验和
+	// 掠食鱼冻结仍由原规则决定，食谱不会把空载体变成鱼饵。
+	foodOn := s.tunableF("fish_ecology_enabled", 0) == 1 && len(st.diet) > 0
+	cap := 1 + (s.tunableF("groundbait_cap", 2.60)-1)*P
 	for i, key := range keys {
 		if wts[i] <= 0 {
 			continue
 		}
 		if m := s.groundbaitSpeciesMultiplier(ctx, *c, st, key, S, P); m > 1 {
+			if foodOn {
+				dietScale := naturalGroundbaitScale(s.cachedFishEcology(ctx, *c, key), st.diet)
+				m = min(cap, 1+(m-1)*dietScale)
+			}
 			wts[i] *= m
 		}
 	}

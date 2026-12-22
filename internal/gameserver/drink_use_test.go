@@ -439,10 +439,10 @@ func TestConsumableRestoreClassification(t *testing.T) {
 		"ab_tea_can": "tea", "thermos_tea": "tea",
 		"food_cacao": "cocoa", "thermos_cacao": "cocoa",
 		"carrot": "food", "apples": "food", "cake_rf4": "food", "cf_squid": "food",
-		// 瓶装无酒精成品饮料：软饮口径（饱食度），不能两头落空
-		//（酒表与消耗品表都不收录 → 4/8 落通用 handler 不扣不恢复）。
-		"lb_bottle_lim": "food", "lim_ny25_bottle": "food",
-		"AV_shamp_tsr_a0": "food", "pm_medovuha_alcfree": "food", "lb_bottle_ale_ny_a0": "food",
+		// 乳饮/软饮：软饮口径（饱食度），满饱食仍可饮用（979）。
+		"farm_milk": "soft_drink", "ff_pack_kefir": "soft_drink", "mc_can_cola": "soft_drink",
+		"lb_bottle_lim": "soft_drink", "lim_ny25_bottle": "soft_drink",
+		"AV_shamp_tsr_a0": "soft_drink", "pm_medovuha_alcfree": "soft_drink", "lb_bottle_ale_ny_a0": "soft_drink",
 	} {
 		if got, ok := consumableRestoreForItem(item); !ok || got != want {
 			t.Fatalf("%s 分类错误: got=%q ok=%v", item, got, ok)

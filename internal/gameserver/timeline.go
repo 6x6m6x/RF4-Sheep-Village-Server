@@ -297,7 +297,13 @@ func qualificationRule(ruleID uint64) *proto.Value {
 		if ruleID < 9000 {
 			panic("missing permanent qualification wire rule")
 		}
-		return qualificationEventRule(ruleID)
+		// 九周年 11 条按 4.0.25034 的 5007 条件下发真实面板，不再是缺口占位。
+		if c, found := anniversaryConditions[int64(ruleID)]; found {
+			rule = c.wire(int64(ruleID))
+			ok = true
+		} else {
+			return qualificationEventRule(ruleID)
+		}
 	}
 	fields := map[int]*proto.Value{
 		0:  proto.U32(uint32(ruleID)),

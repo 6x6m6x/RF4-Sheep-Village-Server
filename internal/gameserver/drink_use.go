@@ -165,7 +165,9 @@ func (s *Server) useAlcoholDrink(ctx *Ctx) ([]byte, bool) {
 			// 状态条推不动。只要这瓶还有恢复之外的价值（经验加成、鱼口/奖杯/蓝冠，
 			// 或后台为它配过经验），就不能整瓶拒绝——那会连经验一起吞掉；
 			// 只跳过恢复部分，物品照常消耗。
-			hasNonRestoreValue := isDrink || (hasConfiguredEffect &&
+			// 乳饮/软饮（soft_drink）本质是饮品，饱食度满也不该被「已吃饱」拦下，
+			// 与上游 979「只有进食受饱食度限制」同口径。
+			hasNonRestoreValue := isDrink || restoreKind == "soft_drink" || (hasConfiguredEffect &&
 				(effectCfg.XPPeak > 0 || effectCfg.BiteBonus > 0 ||
 					effectCfg.TrophyBonus > 0 || effectCfg.BlueBonus > 0))
 			if hasNonRestoreValue {

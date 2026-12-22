@@ -3,12 +3,79 @@ package gameserver
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
 	"rf4server/internal/proto"
 	"rf4server/internal/store"
 )
+
+// naturalBaitHookTx 在装配事务内只读当前钩饵归属，不通过独立连接修复映射（982）。
+func naturalBaitHookTx(ctx context.Context, tx *sql.Tx, rod string, rt int64, comps map[int64]rigComp, bait rigComp) (string, error) {
+	if branch, fixed := fixedMarineBranchOrdinal(rt, catBait, bait.Extra); fixed {
+		return comps[rigCompKey(catHook, branch)].GUID, nil
+	}
+	hooks := rigCompKeysOfCategory(comps, catHook)
+	if len(hooks) == 0 {
+		return "", nil
+	}
+	if hookPositionsIn(rt, comps) == 1 {
+		return comps[hooks[0]].GUID, nil
+	}
+	if anchors, ok := hookAnchorsFromComps(comps, hooks); ok {
+		if hook, found := anchors.anchorOf(bait.Extra); found {
+			return hook, nil
+		}
+	}
+	var hook string
+	err := tx.QueryRowContext(ctx, "SELECT value FROM rod_setting WHERE guid=? AND key=?", rod, "bait_hook:"+bait.GUID).Scan(&hook)
+	if err != nil && err != sql.ErrNoRows {
+		return "", err
+	}
+	if hook == "" && len(rigCompKeysOfCategory(comps, catBait)) == len(hooks) {
+		hook = comps[rigCompKey(catHook, bait.Ordinal)].GUID
+	}
+	return hook, nil
+}
+
+var errHookTooLarge = errors.New("鱼钩超过该鱼饵允许的最大钩号")
+
+// checkMountedHookSizeTx 按最终装配校验钩号上限，拒绝时整个装配回滚（982）。
+func checkMountedHookSizeTx(ctx context.Context, tx *sql.Tx, rod string, rig *proto.Value, mounted string) error {
+	_, rt, _ := rigIdentity(rig)
+	comps := rigCompsOf(rig)
+	for _, key := range rigCompKeysOfCategory(comps, catBait) {
+		bait := comps[key]
+		hook, err := naturalBaitHookTx(ctx, tx, rod, rt, comps, bait)
+		if err != nil {
+			return err
+		}
+		if hook == "" || (hook != mounted && bait.GUID != mounted) {
+			continue
+		}
+		hookRow, err := getItemTx(ctx, tx, hook)
+		if err != nil {
+			return err
+		}
+		baitRow, err := getItemTx(ctx, tx, bait.GUID)
+		if err != nil {
+			return err
+		}
+		hookDef, err := store.LookupItemDefForItem(ctx, tx, hookRow)
+		if err != nil {
+			return err
+		}
+		baitDef, err := store.LookupItemDefForItem(ctx, tx, baitRow)
+		if err != nil {
+			return err
+		}
+		if limit := itemDefInt(baitDef, baitAttrFlavor); limit > 0 && itemDefInt(hookDef, gearAttrHookSize) > limit {
+			return errHookTooLarge
+		}
+	}
+	return nil
+}
 
 // mountStack 只处理计件物品。换装可能要先把旧子件并回同一堆，
 // 所以退回、取用、父件引用和投影共用一个事务。
@@ -105,6 +172,11 @@ func (s *Server) mountStack(ctx context.Context, uid int64, parentGUID, itemGUID
 	comp := rigComp{Category: slot, Ordinal: ordinal, GUID: mounted.GUID, Extra: extra}
 	if err := s.saveStackMountTx(ctx, tx, current, def, fields, rt, comp, oldGUID, opts, res); err != nil {
 		return nil, err
+	}
+	if field != nil && (slot == catHook || slot == catBait) {
+		if err := checkMountedHookSizeTx(ctx, tx, current.GUID, field.Val, mounted.GUID); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

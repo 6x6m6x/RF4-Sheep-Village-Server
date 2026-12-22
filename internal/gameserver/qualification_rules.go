@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +40,8 @@ type qualificationEvent struct {
 	WeightG        int64         // 体重（克）
 	LengthM        float64       // 体长（米）
 	RigType        int64         // 本杆钓组类型（rigmeta.go:rigTypeNames）
+	ReelType       int64         // 轮型（1=纺车轮）
+	ReelSize       int64         // 轮尺寸枚举（1/2/3=1000/2000/3000）
 	RodType        int64         // 竿型（celffbjpmma）
 	RodPower       string        // 竿硬度档（UL/L/ML/…）
 	Bait           string        // 钩上饵/拟饵 item_id
@@ -584,7 +587,7 @@ func evaluateQualificationsTx(ctx context.Context, tx *sql.Tx, uid int64, ev qua
 			continue // 竿型不符（事件未带竿型时不拦）
 		}
 		st := states[r.ID]
-		if st.CompletedTS > 0 {
+		if qualificationTaskCompleted(states, r.ID) {
 			continue // 已达标封顶，不再计数
 		}
 		if r.AlternateCounted != nil {
@@ -673,6 +676,14 @@ func (s *Server) qualificationEventForCatch(ctx context.Context, f *RolledFish, 
 	ev.MainLine, ev.LeaderMat = mainLine, leaderMat
 	ev.CastM = f.CastM
 	ev.LineStrengthKG = lineStrength
+	// 19603 限定轮型与轮尺寸，只在候选命中时读原竿挂载的轮，避免每尾鱼都查库。
+	if c, found := anniversaryConditions[19603]; found && bottomRigTypes[rigType] &&
+		f.WeightG >= c.minG && slices.Contains(c.waters, f.LocLevel) {
+		if reel := s.qualificationRodPartDef(ctx, f.GearGUID, csReel); reel != nil {
+			ev.ReelType = itemDefInt(reel, castAttrReelType)
+			ev.ReelSize = itemDefInt(reel, castAttrSpoolSize)
+		}
+	}
 	return ev
 }
 
@@ -817,6 +828,28 @@ func (s *Server) qualificationMainLineDef(ctx context.Context, rodGUID string) *
 		return nil
 	}
 	def, _ := s.DB.GetItemDef(ctx, line.NumericID)
+	return def
+}
+
+// qualificationRodPartDef 返回竿上指定子件的物品定义（轮型/轮尺寸判定用）。
+// 用原竿的挂载快照定位，避免玩家中途换轮后把新轮条件算到旧鱼上。
+func (s *Server) qualificationRodPartDef(ctx context.Context, rodGUID, csName string) *store.ItemDef {
+	if s.DB == nil || rodGUID == "" {
+		return nil
+	}
+	rod, err := s.DB.GetItemByGUID(ctx, rodGUID)
+	if err != nil || rod == nil {
+		return nil
+	}
+	guid, err := s.storedRigItemGUID(ctx, rod, csName)
+	if err != nil || guid == "" {
+		return nil
+	}
+	part, err := s.DB.GetItemByGUID(ctx, guid)
+	if err != nil || part == nil || part.UID != rod.UID {
+		return nil
+	}
+	def, _ := s.DB.GetItemDef(ctx, part.NumericID)
 	return def
 }
 

@@ -209,7 +209,7 @@ func (s *Server) ensureEventStageGifts(ctx context.Context, uid int64) []*store.
 		}
 		complete := true
 		for _, id := range rules {
-			if states[id].CompletedTS <= 0 {
+			if !qualificationTaskCompleted(states, id) {
 				complete = false
 				break
 			}

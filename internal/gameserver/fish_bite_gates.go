@@ -172,7 +172,7 @@ func (s *Server) applyBiteGates(ctx context.Context, keys []string, wts []float6
 		if wts[i] <= 0 {
 			continue
 		}
-		p := s.cachedFishEcology(ctx, c, key)
+		p := s.effectiveFishEcology(ctx, c, key)
 		diet := fishEcologyJSONMap(p.DietJSON)
 		if baits.lure && diet["lure"] < cfg.lureDietMin {
 			continue

@@ -14,6 +14,9 @@ type fishFightProfile struct {
 	RestScale     float64
 	StaminaScale  float64
 	SizeRatio     float64
+	// MotionSizeRatio 专用于 PR987 的新动作节奏：相对体型只影响动作时长与
+	// 收力，绝对拉力/耐力仍由 SizeRatio 与鱼重字段承担。
+	MotionSizeRatio float64
 }
 
 type fishFightArchetype struct {
@@ -163,21 +166,31 @@ func (s *Server) fishFightProfileFor(f *RolledFish) fishFightProfile {
 			ratio = 1.0
 		}
 	}
+	motionRatio := ratio
 	if f != nil && f.WeightG > 0 && s != nil && s.DB != nil {
-		var maxG int64
+		var maxG, referenceG int64
 		if err := s.DB.SQL.QueryRowContext(s.dbCtx(),
-			`SELECT COALESCE(max_g,0) FROM species_weight WHERE fish_key=?`,
-			f.Species).Scan(&maxG); err == nil && maxG > 0 {
-			ratio = float64(f.WeightG) / float64(maxG)
+			`SELECT COALESCE(max_g,0), COALESCE(NULLIF(trophy_line_g,0),trophy_g,0)
+			FROM species_weight WHERE fish_key=?`, f.Species).Scan(&maxG, &referenceG); err == nil {
+			if maxG > 0 {
+				ratio = float64(f.WeightG) / float64(maxG)
+				motionRatio = ratio
+			} else if referenceG > 0 {
+				// 发布库不少鱼只有奖杯参考线。平滑过渡，让同档不同体重的鱼
+				// 也能分出节奏，并给奖杯以上的体重留下空间。
+				g := float64(f.WeightG)
+				motionRatio = g / (g + .45*float64(referenceG))
+			}
 		}
 	}
 	ratio = math.Max(0.03, math.Min(1.0, ratio))
 	root := math.Sqrt(ratio)
 	return fishFightProfile{
-		ForceScale:    arch.Burst * (0.84 + 0.28*root),
-		DurationScale: arch.Duration * (0.72 + 0.58*ratio),
-		RestScale:     arch.Rest * (0.82 + 0.30*root),
-		StaminaScale:  arch.Stamina * (0.66 + 0.58*root),
-		SizeRatio:     ratio,
+		ForceScale:      arch.Burst * (0.84 + 0.28*root),
+		DurationScale:   arch.Duration * (0.72 + 0.58*ratio),
+		RestScale:       arch.Rest * (0.82 + 0.30*root),
+		StaminaScale:    arch.Stamina * (0.66 + 0.58*root),
+		SizeRatio:       ratio,
+		MotionSizeRatio: clampFloat(motionRatio, .03, 1),
 	}
 }

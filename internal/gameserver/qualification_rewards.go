@@ -93,7 +93,7 @@ func (s *Server) ensureQualificationCups(ctx context.Context, uid int64) []*stor
 		}
 		complete := true
 		for _, id := range branchRules[branch] {
-			if states[id].CompletedTS <= 0 {
+			if !qualificationTaskCompleted(states, id) {
 				complete = false
 				break
 			}

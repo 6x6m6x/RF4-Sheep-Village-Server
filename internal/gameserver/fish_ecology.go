@@ -299,7 +299,7 @@ func (s *Server) rigWaterLayer(c fishRollContext) (float64, bool) {
 // fishLayerWeight 按当前钓法水层与鱼种范围计算软匹配权重。
 // 底层杆对明显不属于底层水层的鱼保留极小杂口，而不是绝对删除。
 func (s *Server) fishLayerWeight(ctx context.Context, key string, c fishRollContext) float64 {
-	p := s.cachedFishEcology(ctx, c, key)
+	p := s.effectiveFishEcology(ctx, c, key)
 	if !p.Enabled {
 		return 0
 	}
@@ -335,7 +335,7 @@ func (s *Server) fishBiteEnvironmentWeight(ctx context.Context, key string, c fi
 	if s.tunableF("fish_ecology_enabled", 0) != 1 {
 		return 1
 	}
-	p := s.cachedFishEcology(ctx, c, key)
+	p := s.effectiveFishEcology(ctx, c, key)
 	if !p.Enabled {
 		return 0
 	}
@@ -456,8 +456,9 @@ func fishDielWeight(profile fishEcologyProfile, hour int64) float64 {
 	if half := dielHalf(bit); half != "" && fishDielBlockedFor(profile.FishKey, half) {
 		weight = math.Min(weight, fishDielBlockedCap)
 	}
-	// 少数夜行鱼种在图鉴里没有条目，但白天基本不咬，单独兜住昼段。
-	if bit == 2 && strictNocturnalFish[profile.FishKey] {
+	// 少数夜行鱼种在图鉴里没有条目，但白天基本不咬，兜住整个白天段
+	// （晨/昼/昏三段），不能只压 bit==2 那一段。
+	if dielHalf(bit) == "day" && strictNocturnalFish[profile.FishKey] {
 		weight = math.Min(weight, fishDielNocturnalDayCap)
 	}
 	return weight

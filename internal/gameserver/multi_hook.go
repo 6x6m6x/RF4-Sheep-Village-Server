@@ -207,6 +207,10 @@ func (s *Server) rollExtraFishForRig(ctx context.Context, uid int64, gearGUID, l
 	if primary == nil || !cfg.Enabled || cfg.MaxTotal <= 1 || gearGUID == "" {
 		return nil
 	}
+	// 主鱼 rollBiteFishLocked 的原始上下文尚未补入 uid/loc。副钩也必须以
+	// 同一玩家和水域记录鱼猎咬口，否则鱼能生成但 HuntLoc/HuntSpot 为空、
+	// 有效咬口数漏记。
+	c.uid, c.loc = uid, loc
 	groups := s.baitedHookSets(ctx, gearGUID)
 	if len(groups) < 2 {
 		// 多钩钓组已装好但只有一个钩位挂了饵：给一条诊断日志，

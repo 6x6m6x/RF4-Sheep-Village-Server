@@ -2,7 +2,6 @@ package gameserver
 
 import (
 	"context"
-	"math"
 
 	"rf4server/internal/proto"
 	"rf4server/internal/store"
@@ -68,8 +67,8 @@ func (s *Server) qualificationFishObject(f store.QualificationFish) *proto.Value
 		0: proto.Guid(f.GUID),
 		1: proto.StrVal(f.Species),
 		2: proto.U32(uint32(f.Grade)),
-		3: proto.U32(uint32(f.WeightG)),
-		4: proto.U32(uint32(math.Round(f.LengthM * 100))),
+		3: proto.U32(proto.F32Bits(float32(f.WeightG) / 1000)), // 任务鱼表 f3 按 float32 千克读
+		4: proto.U32(proto.F32Bits(float32(f.LengthM))),        // f4 按 float32 米读
 		5: proto.StrVal(key),
 		6: proto.Str(name),
 		7: proto.U32(uint32(f.RodType)),

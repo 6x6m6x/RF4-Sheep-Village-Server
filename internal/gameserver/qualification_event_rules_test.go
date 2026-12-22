@@ -90,8 +90,7 @@ func TestEventGapRulesNeverCount(t *testing.T) {
 	gaps := []int64{
 		12401, 12403, 12603, 13502, 13602, 13603, 14703, 15603,
 		16002, 16103, 16401, 17202, 17302, 17501, 17502, 17602, 17603,
-		18302, 18703, 19101, 19103, 19202, 19301, 19603,
-		20002, 20101, 20102, 20104, 20203, 20401,
+		18302, 18703,
 	}
 	byID := make(map[int64]qualificationRuleDef)
 	for _, r := range eventQualificationRules {
@@ -298,10 +297,10 @@ func TestEventRodentLureSpecies(t *testing.T) {
 	}
 }
 
-// 缺口任务不下发到面板：30 条缺口被跳过，全分支实际下发 243 条可完成任务。
+// 缺口任务不下发到面板：19 条缺口被跳过（九周年 11 条已补齐）。
 func TestEventGapTasksNotEmitted(t *testing.T) {
-	if len(eventGapRuleIDs) != 30 {
-		t.Fatalf("缺口任务应为 30 条，实得 %d", len(eventGapRuleIDs))
+	if len(eventGapRuleIDs) != 19 {
+		t.Fatalf("缺口任务应为 19 条，实得 %d", len(eventGapRuleIDs))
 	}
 	byID := make(map[int64]bool)
 	for _, r := range eventQualificationRules {
@@ -340,8 +339,8 @@ func TestEventGapTasksNotEmitted(t *testing.T) {
 	if rodentTasks != 2 {
 		t.Fatalf("应下发两条假啮齿动物拟饵任务，实得 %d", rodentTasks)
 	}
-	if emitted != 243 {
-		t.Fatalf("实际下发应为 243 条可完成任务，实得 %d", emitted)
+	if emitted != 254 {
+		t.Fatalf("实际下发应为 254 条可完成任务，实得 %d", emitted)
 	}
 }
 

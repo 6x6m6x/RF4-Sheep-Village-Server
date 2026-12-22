@@ -7,7 +7,7 @@ import (
 )
 
 // TestReportedReelBreakDamagesReel 复刻海图实测：轻纺车竿（Arrow S60UL）
-// 竿身 3.08kg、摩擦片额定 3.2kg 折算后锁轮承力 3.89kg、主线 6.8kg，竿身是最弱环。
+// 竿身 3.08kg、摩擦片额定 3.2kg 锁轮承力 3.4kg、主线 6.8kg，竿身是最弱环。
 // 客户端 UI 显示 1~30，17/14 上报 0~29（UI = 线上值 + 1）。17/9 上报渔轮断件时，
 // 服务端按上报件损坏渔轮本体，不再改判成“无损坏的泄力打滑”，也不改断最弱的竿身。
 func TestReportedReelBreakDamagesReel(t *testing.T) {
@@ -32,13 +32,13 @@ func TestReportedReelBreakDamagesReel(t *testing.T) {
 	mountGearForTest(t, srv, sess, rod.GUID, reel.GUID)
 	mountGearForTest(t, srv, sess, rod.GUID, line.GUID)
 
-	// 线上 28（UI 29）：制动力低于竿身承力，但客户端上报断件后仍要断。
-	if err := db.UpsertRodSetting(ctx, rod.GUID, reelDragSettingKey, "28"); err != nil {
+	// UI 28 的制动力低于竿身承力。即使未锁轮且可以打滑，客户端上报断件后仍要断。
+	if err := db.UpsertRodSetting(ctx, rod.GUID, reelDragSettingKey, "27"); err != nil {
 		t.Fatal(err)
 	}
 	spec := srv.loadGearSpecForRig(ctx, srv.rigGearIDs(ctx, uid, rod.GUID), rod.GUID)
 	if !(spec.ReelCurrentDragKg > 0 && spec.ReelCurrentDragKg < spec.RodPowerKg) {
-		t.Fatalf("UI 29 档制动力应低于竿身承力: drag=%f rod=%f", spec.ReelCurrentDragKg, spec.RodPowerKg)
+		t.Fatalf("UI 28 档制动力应低于竿身承力: drag=%f rod=%f", spec.ReelCurrentDragKg, spec.RodPowerKg)
 	}
 	if !(spec.RodPowerKg < spec.ReelDragKg && spec.LineStrengthKg > spec.RodPowerKg) {
 		t.Fatalf("测试钓组应满足 线>锁轮>竿: line=%f lock=%f rod=%f",

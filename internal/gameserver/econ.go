@@ -52,6 +52,21 @@ func catchValue(species string, grade, weightG int64) (xp, silver int64) {
 	return
 }
 
+// releaseXPForCard 计算 813.f7（iageilabecd）在结算弹窗「放生」按钮旁显示的
+// "+xx XP"：与放生实际入账同口径 = 结算经验 × release_xp_ratio。
+// 结算经验已含 xp_gain/会员/加成，这里只再乘放生比例，避免气泡数字和实际到手不一致。
+func releaseXPForCard(s *Server, settledXP int64) int64 {
+	if settledXP <= 0 {
+		return 0
+	}
+	ratio := s.tunableF("release_xp_ratio", 0.5)
+	xp := int64(math.Round(float64(settledXP) * ratio))
+	if xp < 0 {
+		return 0
+	}
+	return xp
+}
+
 // grantXp 增加经验并重算等级，返回新等级、累计经验和提升级数。
 func (s *Server) grantXp(ctx context.Context, uid, xp int64) (int64, int64, int64) {
 	p, err := s.DB.EnsureProfile(ctx, uid)

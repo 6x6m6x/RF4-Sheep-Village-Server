@@ -150,7 +150,7 @@ func consumableRestoreForItem(itemID string) (string, bool) {
 		return "food", true
 	case "apples", "carrot", "cucumbers", "cucumbers_mc", "melon", "plum", "tangerin",
 		"wmelon_ast", "onion", "potatoes", "grilled_apple", "vinegret",
-		"boiled_egg", "food_egg", "farm_milk", "ff_pack_milk", "ff_pack_kefir",
+		"boiled_egg", "food_egg",
 		"food_sweetmilk", "farm_cheese", "ff_proc_cheese",
 		"baked_potato", "bowl_potato", "fried_potato", "fish_potato",
 		"buckwheat_porridge", "borshch", "fish_soup_nal", "fish_soup_red", "fish_soup_tr",
@@ -170,7 +170,10 @@ func consumableRestoreForItem(itemID string) (string, bool) {
 		"pb_d_choc", "pb_d_choc25", "pb_d_choc26", "pb_d_choc_8", "pb_d_choc_g", "pb_d_chocg",
 		"pb_m_choc", "pb_m_choc25", "pb_m_choc26", "pb_m_choc_8", "pb_m_choc_g", "pb_m_chocg",
 		"sd_shoc_bar", "pryanik_ny26", "pack_marshm", "grilled_marshm",
-		"christmas_dish", "fishcookie",
+		"christmas_dish", "fishcookie":
+		return "food", true
+	// 乳饮和软饮沿用食品的恢复量，但不触发「已吃饱」：饱食度满时仍可饮用。
+	case "farm_milk", "ff_pack_milk", "ff_pack_kefir",
 		"mc_bottle_cola", "mc_can_cola", "brand_softdrink", "mors_bottle_hm", "kisel_jug",
 		// 瓶装无酒精成品饮料：柠檬汽水/节日柠檬水、无酒精香槟（_a0）、
 		// 无酒精蜜酒/麦芽（alcfree/_a0）。原料（ff_black_tea 等）与酒类
@@ -178,7 +181,7 @@ func consumableRestoreForItem(itemID string) (string, bool) {
 		"lb_bottle_lim", "lb_bottle_lim_ny", "lim_ny25_bottle",
 		"AV_shamp_p_a0", "AV_shamp_tsr_a0",
 		"pm_medovuha_alcfree", "pm_medovuha_alcfree_g", "lb_bottle_ale_ny_a0":
-		return "food", true
+		return "soft_drink", true
 	}
 	return "", false
 }

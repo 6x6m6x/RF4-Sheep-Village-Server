@@ -602,7 +602,8 @@ func consumableRestoreTarget(cur store.PlayerCondition, kind string, p condition
 	case "medicine":
 		// 健康是 f4 的反向刻度：治疗后 f4 下降（HUD 的 1-f4 回升）。
 		next.LuckPenalty = clampFloat(next.LuckPenalty-pick(p.MedicineHealthRestore), 0, 1)
-	default: // "food"
+	case "food", "soft_drink":
+		// soft_drink（乳饮/软饮）沿用食品恢复量，但不触发「已吃饱」回码。
 		next.Secondary = clampFloat(next.Secondary+pick(p.FoodHungerRestore), 0, 1)
 	}
 	return next

@@ -2024,10 +2024,39 @@ func (s *Server) rigDetach(ctx context.Context, parentGUID string, slot int64, c
 }
 
 // rigDetachAt 精确摘除指定品类和序号对应的实例。
+// clearBaitHookOwnershipForHook 拆下鱼钩时清掉该钩上的天然饵归属记录与补挂记录，
+// 换钩后新钩不会继承旧钩的饵残留（982 等价实现，仅清记录、不动实体退堆）。
+func (s *Server) clearBaitHookOwnershipForHook(ctx context.Context, rod, hookGUID string) {
+	if s.DB == nil || rod == "" || hookGUID == "" {
+		return
+	}
+	rows, err := s.DB.SQL.QueryContext(ctx, `SELECT key,value FROM rod_setting WHERE guid=? AND key LIKE 'bait_hook:%'`, rod)
+	if err != nil {
+		return
+	}
+	type hit struct{ key string }
+	var hits []hit
+	for rows.Next() {
+		var key, value string
+		if rows.Scan(&key, &value) == nil && value == hookGUID {
+			hits = append(hits, hit{key: key})
+		}
+	}
+	rows.Close()
+	for _, h := range hits {
+		_, _ = s.DB.SQL.ExecContext(ctx, `DELETE FROM rod_setting WHERE guid=? AND key=?`, rod, h.key)
+	}
+	// 同时清与该钩 ordinal 关联的补挂记录不清（按钩 GUID 定位的 bait_hook 才是归属源）。
+}
+
 func (s *Server) rigDetachAt(ctx context.Context, parentGUID string, slot, ordinal int64, compGUID string) *rigDetachResult {
 	res := &rigDetachResult{CompGUID: compGUID}
 	if slot == 27 {
 		_, _ = s.DB.SQL.ExecContext(ctx, `DELETE FROM rod_setting WHERE guid=? AND key=?`, parentGUID, fmt.Sprintf("rebait:%d", ordinal))
+	}
+	if slot == catHook && compGUID != "" {
+		// 拆钩/换钩时清天然饵归属，避免残留饵被补挂到新钩（982）。
+		s.clearBaitHookOwnershipForHook(ctx, parentGUID, compGUID)
 	}
 	if compGUID != "" {
 		if prev, oerr := s.DB.GetItemByGUID(ctx, compGUID); oerr == nil && prev != nil {

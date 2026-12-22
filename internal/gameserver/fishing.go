@@ -425,9 +425,10 @@ type RolledFish struct {
 	ModelVariant string
 	// NoEntity 表示客户端明确拒收过这尾鱼的实体（14/12 f0=3/5）。鱼确实咬了钩，
 	// 只是客户端画不出来：不再重派，但 14/4 照常结算，不能把渔获一起丢掉。
-	NoEntity      bool
-	SmallTopwater bool // 表水小饵（资格任务 3102/3301/3402 判定用，PR875）
-	SurfaceBite   bool // 咬口时的实测表层状态（表水扑饵动作判定）
+	NoEntity       bool
+	SmallTopwater  bool // 表水小饵（资格任务 3102/3301/3402 判定用，PR875）
+	SurfaceBite    bool // 咬口时的实测表层状态（表水扑饵动作判定）
+	FightBiteLayer float64 // 咬钩水层，0=未知，.01=水面，1=水底（PR987 搏鱼动作差异化）
 }
 
 // stateFor 按 uid 取/建状态。
@@ -3700,6 +3701,7 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 		}
 		f.QualBait = s.qualificationMountedBait(s.dbCtx(), f.BaitGUIDs)
 		f.SurfaceBite = st.surfaceBiteLocked(now)
+		f.FightBiteLayer = s.fightBiteLayerLocked(st, f, now)
 		st.Pending = f
 		st.PendingRepush = 0
 		gear, generation := st.GearGuid, st.castGeneration
@@ -3842,6 +3844,7 @@ func (s *Server) onRodBiteTimerTicket(uid int64, st *FishState, ticket fishingTi
 	f.BiteUnix = now.Unix()
 	f.QualBait = s.qualificationMountedBait(s.dbCtx(), f.BaitGUIDs)
 	f.SurfaceBite = st.surfaceBiteLocked(now)
+	f.FightBiteLayer = s.fightBiteLayerLocked(st, f, now)
 	// 多钩钓组：主鱼定下来后，其余已挂饵的钩位各自掷骰。
 	// 闸门在 rollExtraFishForRig 内部完成，返回的鱼已经绑定各自钩位。
 	cfg := s.multiHookConfig()

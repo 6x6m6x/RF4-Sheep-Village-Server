@@ -14,8 +14,10 @@ import (
 )
 
 type baitChange struct {
-	Updated []string `json:"updated,omitempty"`
-	Removed []string `json:"removed,omitempty"`
+	castSlots []rigComp // 仅本次入水推送使用，重放回执不能重新挂回旧图标（978）
+	retired   []string  // 收竿时先更新竿的引用，再移除旧挂件
+	Updated   []string `json:"updated,omitempty"`
+	Removed   []string `json:"removed,omitempty"`
 	// Groundbait 是本次入水被消耗的窝料/食笼/PVA 份数，用于把它们记进落点格子。
 	Groundbait []groundbaitUse `json:"groundbait,omitempty"`
 	// unfilledHook 补挂时有有效空饵位但库存不足（如双颗玉米只剩一颗）。
@@ -874,6 +876,12 @@ func (s *Server) consumeBaitEvent(ctx context.Context, uid int64, rod, event str
 			}
 		}
 		out.Removed = append(out.Removed, guid)
+		// 入水时被扣掉的小药/PVA 保留显示引用，本杆结束才推 4/21 移除（978）。
+		if cast && row.RigGUID == rod && (def.Category == catDip || def.Category == catPVAStick) {
+			if _, slot, ok := rigCompKeyForGUID(originalSlots, guid); ok {
+				out.castSlots = append(out.castSlots, slot)
+			}
+		}
 		owner := parent
 		if row.RigGUID != rod {
 			owner, err = getOwnedItemTx(ctx, tx, uid, row.RigGUID)
@@ -925,6 +933,9 @@ func (s *Session) pushBaitChange(change baitChange) {
 		s.Push4_21(change.Removed)
 	}
 	s.Push4_22ItemGUIDs(change.Updated)
+	if len(change.retired) > 0 {
+		s.Push4_21(change.retired)
+	}
 }
 
 // pushHookBaitChange 先让客户端从竿的 f5 解除旧饵引用（4/22 更新），再删除
@@ -1032,7 +1043,6 @@ func (s *Server) consumeCastBait(sess *Session, st *FishState) error {
 	}
 	change, err := s.consumeBaitEvent(sess.pushCtx(), sess.Userid, rod, event, ids, true)
 	if err == nil {
-		sess.pushBaitChange(change)
 		s.depositCastGroundbait(sess, st, change, event)
 		// 本杆入水真正扣掉品类 30 的 PVA 棒，才算「抛掷了装备 PVA 棒的钓组」。
 		// 重放时 consumeBaitEvent 返回的是同一份扣料回执，标记结果一致。
@@ -1047,8 +1057,12 @@ func (s *Server) consumeCastBait(sess *Session, st *FishState) error {
 		// 查库期间可能已重抛，不能把旧回执写到下一杆。
 		if st.GearGuid == rod && st.CastID == castID && st.CastTs.Equal(cast) {
 			st.PVAReady = pva
+			if st.CastActive {
+				sess.holdCastSupplies(rod, &change)
+			}
 		}
 		st.mu.Unlock()
+		sess.pushBaitChange(change)
 	}
 	return err
 }
@@ -1290,6 +1304,7 @@ func (s *Session) prepareBaitForCast(st *FishState, rod string) error {
 	}
 	change, err := s.Srv.reloadBaitForCast(s.pushCtx(), s.Userid, rod)
 	if err == nil {
+		s.finishCastSupplies(s.pushCtx(), rod, &change)
 		s.pushBaitChange(change)
 	}
 	return err

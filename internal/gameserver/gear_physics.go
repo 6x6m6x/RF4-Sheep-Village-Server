@@ -415,10 +415,17 @@ func reelDragAtSetting(perf *store.ReelPerformance, setting int64) float64 {
 	if setting >= maxReelDragStop {
 		return perf.LockedDragKg
 	}
-	if setting < 0 {
+	if setting < 0 || perf.BaseDragKg <= 0 {
 		return 0
 	}
-	return perf.BaseDragKg * float64(setting+1) / float64(fullReelDragStop) * perf.BearingFactor
+	// 4.0.25034 客户端实测普通档是 1.5 次方曲线，不是线性分档。
+	// 摩擦片快磨穿时，曲线起点不能反过来超过剩余制动力。
+	floorKg := math.Min(0.1, perf.BaseDragKg)
+	ratio := float64(setting+1) / fullReelDragStop
+	drag := floorKg + (perf.BaseDragKg-floorKg)*math.Pow(ratio, 1.5)
+	// 保留轴承磨损惩罚，但扣掉新轴承的固有品质差，避免满档刚出厂就打折。
+	wear := perf.BearingFactor / reelBearingFactor(perf.BearingQuality, 1)
+	return drag * clampUnit(wear)
 }
 
 // rodReelDragSetting 读取客户端 17/14 保存的摩擦档位；没有记录时使用默认
